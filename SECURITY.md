@@ -74,13 +74,37 @@ Auto-updates are strictly opt-in and never run unattended. The native apps will 
 
 Native release pipelines are being rebuilt ([#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241)). Until then, no new release is published; historical Tauri assets are not covered by the native update policy.
 
-## Known Dependency Advisories
+## Dependency Policy
 
-### `glib` < 0.20.0 — GHSA-wrw7-89jp-8q8g (historical)
+Both product dependency graphs are checked mechanically on every push, every pull request, daily, and on demand by `cargo deny` (`.github/workflows/supply-chain.yml`) against a single policy in `deny.toml` at the repository root. The policy is recorded in [ADR 0015](docs/decisions/0015-dependency-policy.md).
 
-This advisory affected the retired Tauri Linux build transitively through `tauri → gtk → glib`. ADR 0014 removed the Tauri shell and `gtk`/`webkit2gtk`/`wry` from `main`, so the advisory is no longer in the current dependency graph. Any alert against an old Tauri tag is historical and not a current product issue.
+What it enforces:
 
-The native desktop uses `eframe/egui/winit/wgpu`; the native Android app uses Compose and the Rust core. New dependency advisories are evaluated against those graphs.
+- **Advisories** — known vulnerabilities, withdrawn (yanked) releases and unmaintained crates fail the build. An exemption must name the advisory and carry a reason plus a linked issue, and is deleted in the change that fixes it.
+- **Licences** — a permissive allowlist; anything copyleft or otherwise restricted needs a recorded per-crate exception.
+- **Banned crates** — the retired Tauri/GTK/WebView stack (ADR 0014) cannot re-enter either graph; `*` version requirements are rejected.
+- **Sources** — crates.io only. Git dependencies and additional registries are refused.
+- **Lockfiles** — committed, and both builds run `--locked`, so what was reviewed is what is compiled.
+- **`unsafe`** — `core-network` and the desktop crate forbid it outright; `core-db` denies it except for one `#[allow]`-ed site, the sqlite-vec extension registration whose ABI is fixed by SQLite.
+
+Every release attaches signed CycloneDX 1.5 software bills of materials for the core and the desktop, so the contents of a build are inspectable and verifiable with the same Ed25519 release key as the installers.
+
+### Current exemptions
+
+These are open, tracked, and are the only advisories the gate will not fail on:
+
+| Advisory | Crate | Why it is exempt | Tracked in |
+| --- | --- | --- | --- |
+| RUSTSEC-2026-0459 (CVE-2026-119375) | `libsqlite3-sys` (bundled SQLCipher) | Requires a `rusqlite` 0.34 → 0.43 storage-engine upgrade; the intermediate 0.39 releases still bundled an affected SQLite. | [#242](https://github.com/Pranesh-Selvaraj/Enclave/issues/242) |
+| RUSTSEC-2026-0543 | `chrono` | Unmaintained crate with no patched version; used only to format RFC 3339 timestamps. | [#244](https://github.com/Pranesh-Selvaraj/Enclave/issues/244) |
+| RUSTSEC-2026-0192, -0370, -0371, -0372 | `ttf-parser`, `zvariant`, `zbus_names`, `zvariant_derive` | Unmaintained transitives behind the GUI/accessibility stack we do not own; no known vulnerability. They appear only in the desktop graph, so the core check reports them as "not detected" — expected, not stale. | [#245](https://github.com/Pranesh-Selvaraj/Enclave/issues/245) |
+| RUSTSEC-2026-0620 | `curve25519-dalek` | No fixed release exists (all of 1.1.0–5.0.0); the affected AVX-512 backend is selected only on nightly with AVX-512 hardware, both apps ship on stable, and Ed25519 is used here only to verify the pinned update key. | [#247](https://github.com/Pranesh-Selvaraj/Enclave/issues/247) |
+
+The first runs of the applied policy also cleared what the advisory database had moved underneath the lockfiles: `serde_json` was updated 1.0.154 → 1.0.157 for RUSTSEC-2026-0649/-0650/-0659, and the yanked `serde`/`serde_core`/`serde_derive` 1.0.229, `pin-project-lite` 0.2.17 and `owned_ttf_parser` 0.25.1 were advanced to non-yanked releases; `owned_ttf_parser` 0.25.3 required bumping `ab_glyph` 0.2.32 → 0.2.33 to its matching API.
+
+### Historical
+
+The retired Tauri Linux build was affected by GHSA-wrw7-89jp-8q8g (`glib` < 0.20.0) transitively through `tauri → gtk → glib`. ADR 0014 removed that stack from `main`; the crate is now denied by name in `deny.toml`. Any alert against an old Tauri tag is historical and not a current product issue.
 
 ## Supported Versions
 

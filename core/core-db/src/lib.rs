@@ -4,6 +4,12 @@
 //! initialization with SQLCipher encryption. The encryption key is
 //! passed in at vault creation / unlock time (never hardcoded).
 
+// Exactly one `unsafe` block exists in this crate: the sqlite-vec extension
+// registration below, whose ABI is fixed by SQLite. `deny` (not `forbid`) so
+// that the single audited site can carry its own `allow`; any addition without
+// one fails the build.
+#![deny(unsafe_code)]
+
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
@@ -295,6 +301,11 @@ static VEC_EXT: std::sync::Once = std::sync::Once::new();
 
 /// Register the sqlite-vec extension for every future connection. Must run
 /// before the first Connection is opened; safe to call repeatedly.
+// `allow` justified: sqlite-vec declares its init fn as `fn()` while SQLite
+// calls it through the extension entry-point ABI; `transmute` is the
+// registration form the crate's own tests use. This is the only unsafe site in
+// the crate (see the crate-level attribute).
+#[allow(unsafe_code)]
 pub fn ensure_vec_extension() {
     VEC_EXT.call_once(|| {
         // The crate declares the init fn as `fn()`; its real ABI is the

@@ -2,7 +2,7 @@
 
 Living handoff for anyone (human or agent) picking this up. Keep it current in the same change that moves a workstream forward. The narrative record is in [`HISTORY.md`](HISTORY.md), the decisions in [`decisions/`](decisions/README.md), the plan in [`plans/dedicated-native-apps.md`](plans/dedicated-native-apps.md) and the desktop feature migration in [`plans/desktop-feature-parity.md`](plans/desktop-feature-parity.md); the desktop user guide is [`desktop.md`](desktop.md).
 
-Last updated: 2026-11-18 — `main` is **native-only**. The Tauri/Svelte desktop and Tauri Android shell are retired (ADR 0014); the Rust desktop and native Android app are the products. The Rust desktop has a branded vault gate, list editing, writable tables and autosave through the in-house headless engine; the native editing bar (IME, screen-reader/keyboard-only acceptance, 2,000-block latency) is the open gate. Native release pipelines are the next release-level work.
+Last updated: 2026-11-29 — `main` is **native-only**. The Tauri/Svelte desktop and Tauri Android shell are retired (ADR 0014); the Rust desktop and native Android app are the products. Dependency and licence policy is now enforced mechanically by `cargo deny` on both workspaces, on a daily schedule, with signed SBOMs on release (ADR 0015); three advisory findings are open and tracked (#242, #244, #247), the transitive unmaintained set is #245, and the serde_json advisories plus a set of yanked releases that the gate surfaced were fixed in the same change. The Rust desktop has a branded vault gate, list editing, writable tables and autosave through the in-house headless engine; the native editing bar (IME, screen-reader/keyboard-only acceptance, 2,000-block latency) is the open gate. Native release pipelines are the next release-level work.
 
 ## Where we are
 
@@ -14,6 +14,7 @@ Last updated: 2026-11-18 — `main` is **native-only**. The Tauri/Svelte desktop
 | Rust desktop (`apps/desktop`) | 🟡 Editor prototype | branded vault gate, notes list, editable text/marks/tasks, list creation/nesting, table-cell navigation and row/column editing, AccessKit labels, split/merge, undo/redo, autosave; 36 tests; IME/accessibility and advanced blocks next |
 | Tauri/Svelte app | 🗄️ Retired from `main` | code in Git history and `v1.15.0`; historical installers remain; no new builds |
 | Public homepage (`site/`) | ✅ Static | no framework, no third-party requests, no analytics |
+| Supply chain | ✅ Enforced | `cargo deny` on both lockfiles (advisories, licences, bans, sources), daily schedule, Actions pinned by SHA, signed SBOMs per release (ADR 0015) |
 
 ## Rust desktop — done
 
@@ -61,7 +62,8 @@ Last updated: 2026-11-18 — `main` is **native-only**. The Tauri/Svelte desktop
 
 - Release pipelines are being rebuilt for the native apps ([#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241)). Until native Android signing/upload and Rust desktop packaging/updates land, **tag releases pause**; the historical Tauri releases remain installable.
 - `scripts/release-check.sh` validates the desktop Cargo version, Android `version.properties` and the CHANGELOG head before tagging.
-- CI: `.github/workflows/desktop.yml` (core + Rust desktop), `.github/workflows/android-app.yml` (native Android debug + tag release job), `.github/workflows/pages.yml` (homepage).
+- CI: `.github/workflows/desktop.yml` (core + Rust desktop), `.github/workflows/android-app.yml` (native Android debug + tag release job), `.github/workflows/supply-chain.yml` (`cargo deny` on both workspaces, daily), `.github/workflows/pages.yml` (homepage).
+- Releases attach signed CycloneDX SBOMs for the core and the desktop (`cargo-cyclonedx`); the gate and its exemptions are recorded in `deny.toml` and ADR 0015.
 - Changelog and release-note conventions live in `CONTRIBUTING.md`; the release body and `CHANGELOG.md` must carry the same detailed prose.
 
 ## Compatibility and known gaps
@@ -92,4 +94,8 @@ cd apps/android && ./gradlew assembleDebug testDebugUnitTest
 
 # release pre-flight
 bash scripts/release-check.sh
+
+# dependency policy (same checks CI runs)
+cargo deny --manifest-path core/Cargo.toml --locked check
+cargo deny --manifest-path apps/desktop/Cargo.toml --locked check
 ```
