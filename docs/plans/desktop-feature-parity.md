@@ -76,11 +76,12 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 
 | Feature | Status | Where it lands / issue |
 | --- | --- | --- |
-| Infinite whiteboard: pan/zoom/select | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
-| Sticky notes, rectangles, ellipses, arrows, text, frames, page embeds | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
-| Mind maps (Tab child), drag/align | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
-| Presentation mode, PNG export | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
-| Whiteboard layout persisted per page | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Infinite whiteboard: pan/zoom/select | ✅ | Paper/Whiteboard toggle on each page; drag the canvas to pan, scroll to zoom, **Fit** frames the content, click to select, drag to move, Delete/Backspace removes |
+| Sticky notes, rectangles, ellipses, text | ✅ | Toolbar adds the four basic elements; sticky text auto-sizes, double-click any element to edit it, and the selection gets an accent stroke |
+| Drag-to-create/resize, arrows, frames, page embeds | 🟡 | Elements use fixed default sizes and toolbar placement; the retired app's drag-to-size creation and remaining element types are [`#238`](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Mind maps (Tab child), drag/align | ⬜ | [`#238`](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Presentation mode, PNG export | ⬜ | [`#238`](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Whiteboard layout persisted per page | ✅ | One `whiteboard` block per document (`{docId}-whiteboard`, sort 1), block-JSON v1 compatible with the retired app; view mode resets to Paper on open |
 | Backlink graph, zoom/pan/focus | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 | Split view, draggable divider, autosave both panes | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 

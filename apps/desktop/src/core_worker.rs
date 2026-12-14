@@ -82,6 +82,10 @@ pub enum Command {
     CreateNote(String),
     FindOrCreateNote(String),
     LoadBacklinks(String),
+    SaveWhiteboard {
+        document_id: String,
+        json: String,
+    },
     SetPageMeta {
         id: String,
         icon: Option<String>,
@@ -155,6 +159,10 @@ pub enum Event {
         id: String,
         doc_json: Option<String>,
         meta: PageMeta,
+        whiteboard_json: Option<String>,
+    },
+    WhiteboardSaved {
+        id: String,
     },
     NoteMetaUpdated {
         id: String,
@@ -247,7 +255,16 @@ impl CoreWorker {
                                     .find(|block| block.block_type == "doc")
                                     .map(|block| block.content.to_string());
                                 let meta = page_meta(&blocks);
-                                let _ = event_tx.send(Event::NoteLoaded { id, doc_json, meta });
+                                let whiteboard_json = blocks
+                                    .iter()
+                                    .find(|block| block.block_type == "whiteboard")
+                                    .map(|block| block.content.to_string());
+                                let _ = event_tx.send(Event::NoteLoaded {
+                                    id,
+                                    doc_json,
+                                    meta,
+                                    whiteboard_json,
+                                });
                             }
                             Err(error) => {
                                 let _ = event_tx.send(Event::Error(error.to_string()));
@@ -383,6 +400,45 @@ impl CoreWorker {
                                 let _ = event_tx.send(Event::Error(error.to_string()));
                             }
                         },
+                        Command::SaveWhiteboard { document_id, json } => {
+                            match serde_json::from_str::<serde_json::Value>(&json) {
+                                Ok(content) => {
+                                    // Duplicating a page copies blocks under fresh ids,
+                                    // so reuse any existing whiteboard block instead of
+                                    // always writing the canonical id.
+                                    let block_id = core
+                                        .get_blocks(&document_id)
+                                        .ok()
+                                        .and_then(|blocks| {
+                                            blocks
+                                                .into_iter()
+                                                .find(|block| block.block_type == "whiteboard")
+                                                .map(|block| block.id)
+                                        })
+                                        .unwrap_or_else(|| format!("{document_id}-whiteboard"));
+                                    match core.upsert_block(
+                                        &block_id,
+                                        &document_id,
+                                        "whiteboard",
+                                        content,
+                                        1.0,
+                                    ) {
+                                        Ok(_) => {
+                                            let _ = event_tx
+                                                .send(Event::WhiteboardSaved { id: document_id });
+                                        }
+                                        Err(error) => {
+                                            let _ = event_tx.send(Event::Error(error.to_string()));
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(format!(
+                                        "could not serialise the whiteboard: {error}"
+                                    )));
+                                }
+                            }
+                        }
                         Command::SetPageMeta { id, icon, cover } => match core.get_blocks(&id) {
                             Ok(blocks) => {
                                 let icon_block = blocks
@@ -1380,6 +1436,91 @@ mod tests {
         assert!(!valid_appearance("desktop_theme", "neon"));
         assert!(!valid_appearance("desktop_accent", "chartreuse"));
         assert!(!valid_appearance("unknown", "light"));
+    }
+
+    #[test]
+    fn worker_saves_and_reloads_a_whiteboard() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+        worker.send(Command::CreateNote("Board".to_owned()));
+        let Event::NoteCreated { id } =
+            wait_for(&worker, |event| matches!(event, Event::NoteCreated { .. }))
+        else {
+            unreachable!()
+        };
+        wait_for(&worker, |event| matches!(event, Event::Notes(_)));
+
+        let board = serde_json::json!({
+            "elements": [{
+                "id": "el-1",
+                "type": "sticky",
+                "x": 40.0,
+                "y": 60.0,
+                "w": 180.0,
+                "h": 120.0,
+                "text": "First idea"
+            }]
+        });
+        worker.send(Command::SaveWhiteboard {
+            document_id: id.clone(),
+            json: board.to_string(),
+        });
+        wait_for(&worker, |event| {
+            matches!(event, Event::WhiteboardSaved { .. })
+        });
+
+        worker.send(Command::LoadNote(id.clone()));
+        let Event::NoteLoaded {
+            whiteboard_json, ..
+        } = wait_for(&worker, |event| matches!(event, Event::NoteLoaded { .. }))
+        else {
+            unreachable!()
+        };
+        let saved = whiteboard_json.expect("whiteboard block");
+        assert!(saved.contains("First idea"));
+        assert!(saved.contains("sticky"));
+
+        // A duplicated page receives fresh block ids; saving must update the
+        // copied whiteboard block rather than leaving a stale first copy.
+        worker.send(Command::DuplicateNote(id));
+        let Event::NoteCreated { id: copy } =
+            wait_for(&worker, |event| matches!(event, Event::NoteCreated { .. }))
+        else {
+            unreachable!()
+        };
+        wait_for(&worker, |event| matches!(event, Event::Notes(_)));
+        let second = serde_json::json!({
+            "elements": [{
+                "id": "el-2",
+                "type": "sticky",
+                "x": 0.0,
+                "y": 0.0,
+                "w": 180.0,
+                "h": 120.0,
+                "text": "Second idea"
+            }]
+        });
+        worker.send(Command::SaveWhiteboard {
+            document_id: copy.clone(),
+            json: second.to_string(),
+        });
+        wait_for(&worker, |event| {
+            matches!(event, Event::WhiteboardSaved { .. })
+        });
+        worker.send(Command::LoadNote(copy));
+        let Event::NoteLoaded {
+            whiteboard_json, ..
+        } = wait_for(&worker, |event| matches!(event, Event::NoteLoaded { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(whiteboard_json
+            .expect("copied whiteboard block")
+            .contains("Second idea"));
     }
 
     #[test]

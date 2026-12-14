@@ -137,6 +137,19 @@ pub struct EnclaveApp {
     page_icon: String,
     page_cover: String,
     meta_open: bool,
+    whiteboard_mode: bool,
+    whiteboard: Vec<WhiteboardElement>,
+    whiteboard_dirty: bool,
+    whiteboard_saving: bool,
+    whiteboard_last_edit: Option<Instant>,
+    whiteboard_pan: egui::Vec2,
+    whiteboard_zoom: f32,
+    whiteboard_selected: Option<String>,
+    whiteboard_drag: Option<WhiteboardDrag>,
+    whiteboard_edit: Option<WhiteboardEdit>,
+    whiteboard_fit_requested: bool,
+    whiteboard_edit_focus: bool,
+    pending_whiteboard_save: Option<(String, String)>,
     search_focus_pending: bool,
     search_last_edit: Option<Instant>,
     search_sent: String,
@@ -224,6 +237,19 @@ impl EnclaveApp {
             page_icon: String::new(),
             page_cover: String::new(),
             meta_open: false,
+            whiteboard_mode: false,
+            whiteboard: Vec::new(),
+            whiteboard_dirty: false,
+            whiteboard_saving: false,
+            whiteboard_last_edit: None,
+            whiteboard_pan: egui::Vec2::ZERO,
+            whiteboard_zoom: 1.0,
+            whiteboard_selected: None,
+            whiteboard_drag: None,
+            whiteboard_edit: None,
+            whiteboard_fit_requested: false,
+            whiteboard_edit_focus: false,
+            pending_whiteboard_save: None,
             search_focus_pending: false,
             search_last_edit: None,
             search_sent: String::new(),
@@ -352,6 +378,29 @@ impl EnclaveApp {
         });
     }
 
+    fn save_whiteboard(&mut self) {
+        if !self.whiteboard_dirty || self.whiteboard_saving {
+            return;
+        }
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let doc = WhiteboardDoc {
+            elements: self.whiteboard.clone(),
+            extra: serde_json::Map::new(),
+        };
+        let Ok(json) = serde_json::to_string(&doc) else {
+            return;
+        };
+        self.whiteboard_dirty = false;
+        self.whiteboard_saving = true;
+        self.pending_whiteboard_save = Some((id.clone(), json.clone()));
+        self.worker.send(Command::SaveWhiteboard {
+            document_id: id,
+            json,
+        });
+    }
+
     fn save_before_switch(&mut self) {
         if self.saving || !self.dirty {
             return;
@@ -372,6 +421,7 @@ impl EnclaveApp {
     fn lock_now(&mut self) {
         self.flush_title();
         self.save_selected();
+        self.save_whiteboard();
         self.busy = true;
         self.worker.send(Command::Lock);
     }
@@ -387,6 +437,7 @@ impl EnclaveApp {
         if self.selected.as_deref() == Some(id.as_str()) && self.editor.is_some() {
             return;
         }
+        self.save_whiteboard();
         self.flush_title();
         self.save_before_switch();
         self.clear_title_state();
@@ -405,6 +456,7 @@ impl EnclaveApp {
     /// Apply a sidebar click after the panel closure has released its borrows.
     /// Leave the editor and return to the dashboard, flushing pending edits.
     fn go_home(&mut self) {
+        self.save_whiteboard();
         self.flush_title();
         self.save_before_switch();
         self.clear_title_state();
@@ -417,6 +469,11 @@ impl EnclaveApp {
         self.page_icon.clear();
         self.page_cover.clear();
         self.meta_open = false;
+        self.whiteboard_mode = false;
+        self.whiteboard.clear();
+        self.whiteboard_dirty = false;
+        self.whiteboard_selected = None;
+        self.whiteboard_edit_focus = false;
         self.slash = None;
         self.focused_rect = None;
         self.pending_focus = None;
@@ -429,6 +486,7 @@ impl EnclaveApp {
     }
 
     fn go_trash(&mut self) {
+        self.save_whiteboard();
         self.flush_title();
         self.save_before_switch();
         self.clear_title_state();
@@ -439,6 +497,11 @@ impl EnclaveApp {
         self.page_icon.clear();
         self.page_cover.clear();
         self.meta_open = false;
+        self.whiteboard_mode = false;
+        self.whiteboard.clear();
+        self.whiteboard_dirty = false;
+        self.whiteboard_selected = None;
+        self.whiteboard_edit_focus = false;
         self.slash = None;
         self.focused_rect = None;
         self.pending_focus = None;
@@ -777,7 +840,7 @@ impl EnclaveApp {
     }
 
     fn editor_tools(&mut self, ui: &mut egui::Ui) {
-        if self.editor.is_none() {
+        if self.editor.is_none() || self.whiteboard_mode {
             return;
         }
         let mut undo = false;
@@ -1185,7 +1248,12 @@ impl EnclaveApp {
                     self.search_results = hits;
                 }
             }
-            Event::NoteLoaded { id, doc_json, meta } => {
+            Event::NoteLoaded {
+                id,
+                doc_json,
+                meta,
+                whiteboard_json,
+            } => {
                 if self.selected.as_deref() != Some(id.as_str()) {
                     return;
                 }
@@ -1214,6 +1282,22 @@ impl EnclaveApp {
                 self.page_cover = meta.cover.unwrap_or_default();
                 self.meta_open = false;
                 self.slash = None;
+                self.whiteboard = whiteboard_json
+                    .as_deref()
+                    .and_then(|json| serde_json::from_str::<WhiteboardDoc>(json).ok())
+                    .map(|doc| doc.elements)
+                    .unwrap_or_default();
+                self.whiteboard_mode = false;
+                self.whiteboard_dirty = false;
+                self.whiteboard_saving = false;
+                self.whiteboard_last_edit = None;
+                self.whiteboard_pan = egui::Vec2::ZERO;
+                self.whiteboard_zoom = 1.0;
+                self.whiteboard_selected = None;
+                self.whiteboard_drag = None;
+                self.whiteboard_edit = None;
+                self.whiteboard_edit_focus = false;
+                self.whiteboard_fit_requested = !self.whiteboard.is_empty();
                 self.editor = match doc_json {
                     Some(json) => match Editor::from_json_str(&json) {
                         Ok(editor) => Some(editor),
@@ -1232,6 +1316,16 @@ impl EnclaveApp {
                 if !self.backlinks_title.is_empty() {
                     self.worker
                         .send(Command::LoadBacklinks(self.backlinks_title.clone()));
+                }
+            }
+            Event::WhiteboardSaved { id } => {
+                if self
+                    .pending_whiteboard_save
+                    .as_ref()
+                    .is_some_and(|(pending, _)| pending == &id)
+                {
+                    self.pending_whiteboard_save = None;
+                    self.whiteboard_saving = false;
                 }
             }
             Event::NoteMetaUpdated { id, meta } => {
@@ -1315,6 +1409,11 @@ impl EnclaveApp {
                 self.page_icon.clear();
                 self.page_cover.clear();
                 self.meta_open = false;
+                self.whiteboard_mode = false;
+                self.whiteboard.clear();
+                self.whiteboard_dirty = false;
+                self.whiteboard_selected = None;
+                self.whiteboard_edit_focus = false;
                 self.slash = None;
                 self.clear_secrets();
                 self.clear_mnemonic();
@@ -1328,6 +1427,11 @@ impl EnclaveApp {
                 self.error = Some(error);
                 self.busy = false;
                 self.loading_note = None;
+                if self.whiteboard_saving {
+                    self.whiteboard_saving = false;
+                    self.whiteboard_dirty = true;
+                    self.pending_whiteboard_save = None;
+                }
                 if was_saving {
                     self.saving = false;
                     self.dirty = true;
@@ -2233,7 +2337,8 @@ impl EnclaveApp {
     }
 
     fn mark_bubble_ui(&mut self, ctx: &egui::Context) {
-        if self.slash.is_some()
+        if self.whiteboard_mode
+            || self.slash.is_some()
             || self.meta_open
             || self.settings_open
             || self.palette_open
@@ -2504,6 +2609,433 @@ impl EnclaveApp {
         }
     }
 
+    fn whiteboard_ui(&mut self, ui: &mut egui::Ui) {
+        let mut add: Option<&str> = None;
+        let mut delete = false;
+        let mut edit_selected = false;
+        let mut fit = false;
+        let mut zoom_in = false;
+        let mut zoom_out = false;
+        ui.horizontal(|ui| {
+            if ui.button("+ Sticky").clicked() {
+                add = Some("sticky");
+            }
+            if ui.button("+ Rect").clicked() {
+                add = Some("rect");
+            }
+            if ui.button("+ Ellipse").clicked() {
+                add = Some("ellipse");
+            }
+            if ui.button("+ Text").clicked() {
+                add = Some("text");
+            }
+            ui.separator();
+            if ui.button("Fit").clicked() {
+                fit = true;
+            }
+            if ui.small_button("−").clicked() {
+                zoom_out = true;
+            }
+            ui.label(format!("{:.0}%", self.whiteboard_zoom * 100.0));
+            if ui.small_button("+").clicked() {
+                zoom_in = true;
+            }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    self.whiteboard_selected.is_some(),
+                    egui::Button::new("Edit"),
+                )
+                .clicked()
+            {
+                edit_selected = true;
+            }
+            if ui
+                .add_enabled(
+                    self.whiteboard_selected.is_some(),
+                    egui::Button::new("Delete"),
+                )
+                .clicked()
+            {
+                delete = true;
+            }
+        });
+
+        if zoom_in {
+            self.whiteboard_zoom = (self.whiteboard_zoom * 1.15).clamp(0.35, 2.5);
+        }
+        if zoom_out {
+            self.whiteboard_zoom = (self.whiteboard_zoom / 1.15).clamp(0.35, 2.5);
+        }
+
+        let size = ui.available_size();
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0, ui.bg());
+
+        let zoom = self.whiteboard_zoom;
+        let pan = self.whiteboard_pan;
+        let spacing = (40.0 * zoom).max(12.0);
+        let grid = egui::Stroke::new(1.0, ui.outline().gamma_multiply(0.45));
+        let mut x = rect.left() + pan.x.rem_euclid(spacing);
+        while x < rect.right() {
+            painter.vline(x, rect.y_range(), grid);
+            x += spacing;
+        }
+        let mut y = rect.top() + pan.y.rem_euclid(spacing);
+        while y < rect.bottom() {
+            painter.hline(rect.x_range(), y, grid);
+            y += spacing;
+        }
+
+        if fit || self.whiteboard_fit_requested {
+            self.whiteboard_fit_requested = false;
+            if let Some(bounds) = whiteboard_bounds(&self.whiteboard) {
+                let width = (bounds.width()).max(120.0);
+                let height = (bounds.height()).max(120.0);
+                let next = ((rect.width() - 80.0) / width)
+                    .min((rect.height() - 80.0) / height)
+                    .clamp(0.35, 2.0);
+                self.whiteboard_zoom = next;
+                let center = bounds.center();
+                self.whiteboard_pan =
+                    rect.center() - rect.min - egui::vec2(center.x * next, center.y * next);
+            } else {
+                self.whiteboard_zoom = 1.0;
+                self.whiteboard_pan = egui::Vec2::ZERO;
+            }
+        }
+
+        let pointer = ui.input(|input| input.pointer.interact_pos());
+        let hit = pointer.and_then(|point| {
+            if !rect.contains(point) {
+                return None;
+            }
+            self.whiteboard
+                .iter()
+                .rev()
+                .find(|element| {
+                    whiteboard_rect(element, rect.min, self.whiteboard_pan, self.whiteboard_zoom)
+                        .contains(point)
+                })
+                .map(|element| element.id.clone())
+        });
+
+        if response.clicked() || response.drag_started() {
+            response.request_focus();
+        }
+        if response.drag_started() {
+            if let Some(point) = pointer {
+                if let Some(id) = hit.clone() {
+                    self.whiteboard_selected = Some(id.clone());
+                    self.whiteboard_drag = Some(WhiteboardDrag::Element { id, last: point });
+                } else {
+                    self.whiteboard_selected = None;
+                    self.whiteboard_drag = Some(WhiteboardDrag::Pan { last: point });
+                }
+            }
+        }
+        if response.dragged() {
+            if let Some(point) = ui.input(|input| input.pointer.interact_pos()) {
+                if let Some(drag) = &mut self.whiteboard_drag {
+                    match drag {
+                        WhiteboardDrag::Pan { last } => {
+                            self.whiteboard_pan += point - *last;
+                            *last = point;
+                        }
+                        WhiteboardDrag::Element { id, last } => {
+                            let delta = (point - *last) / self.whiteboard_zoom;
+                            if let Some(element) =
+                                self.whiteboard.iter_mut().find(|element| &element.id == id)
+                            {
+                                element.x += delta.x;
+                                element.y += delta.y;
+                            }
+                            *last = point;
+                            self.whiteboard_dirty = true;
+                            self.whiteboard_last_edit = Some(Instant::now());
+                        }
+                    }
+                }
+            }
+        }
+        if response.drag_stopped() {
+            self.whiteboard_drag = None;
+        }
+        let double_clicked = response.double_clicked()
+            || ui.input(|input| {
+                input
+                    .pointer
+                    .button_double_clicked(egui::PointerButton::Primary)
+            });
+        if double_clicked {
+            if let Some(point) = pointer.filter(|point| rect.contains(*point)) {
+                if let Some(id) = hit.clone() {
+                    if let Some(element) = self.whiteboard.iter().find(|element| element.id == id) {
+                        self.whiteboard_selected = Some(id.clone());
+                        self.whiteboard_edit = Some(WhiteboardEdit {
+                            id,
+                            text: element.text.clone(),
+                        });
+                        self.whiteboard_edit_focus = true;
+                    }
+                } else {
+                    let world = (point - rect.min - self.whiteboard_pan) / self.whiteboard_zoom;
+                    let element = WhiteboardElement {
+                        id: whiteboard_id(),
+                        kind: "sticky".to_owned(),
+                        x: world.x - 90.0,
+                        y: world.y - 60.0,
+                        w: 180.0,
+                        h: 120.0,
+                        text: "New note".to_owned(),
+                        extra: serde_json::Map::new(),
+                    };
+                    let id = element.id.clone();
+                    self.whiteboard.push(element);
+                    self.whiteboard_selected = Some(id.clone());
+                    self.whiteboard_edit = Some(WhiteboardEdit {
+                        id,
+                        text: "New note".to_owned(),
+                    });
+                    self.whiteboard_edit_focus = true;
+                    self.whiteboard_dirty = true;
+                    self.whiteboard_last_edit = Some(Instant::now());
+                }
+            }
+        } else if response.clicked() {
+            self.whiteboard_selected = hit.clone();
+        }
+        if response.hovered() {
+            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 {
+                let old = self.whiteboard_zoom;
+                let next = (old * (1.0 + scroll * 0.0015)).clamp(0.35, 2.5);
+                if let Some(point) = pointer {
+                    let before = (point - rect.min - self.whiteboard_pan) / old;
+                    self.whiteboard_pan = point - rect.min - before * next;
+                }
+                self.whiteboard_zoom = next;
+            }
+        }
+        response.context_menu(|ui| {
+            if let Some(id) = hit.clone().or_else(|| self.whiteboard_selected.clone()) {
+                self.whiteboard_selected = Some(id.clone());
+                if ui.button("Edit text").clicked() {
+                    if let Some(element) = self.whiteboard.iter().find(|element| element.id == id) {
+                        self.whiteboard_edit = Some(WhiteboardEdit {
+                            id: id.clone(),
+                            text: element.text.clone(),
+                        });
+                        self.whiteboard_edit_focus = true;
+                    }
+                    ui.close();
+                }
+                if ui.button("Delete element").clicked() {
+                    self.whiteboard.retain(|element| element.id != id);
+                    self.whiteboard_selected = None;
+                    self.whiteboard_dirty = true;
+                    self.whiteboard_last_edit = Some(Instant::now());
+                    ui.close();
+                }
+            }
+        });
+
+        let canvas_focused = ui
+            .ctx()
+            .memory(|memory| memory.focused() == Some(response.id));
+        if canvas_focused
+            && self.whiteboard_edit.is_none()
+            && ui.input(|input| {
+                input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace)
+            })
+        {
+            delete = true;
+        }
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.whiteboard_selected = None;
+        }
+        if edit_selected {
+            if let Some(id) = self.whiteboard_selected.clone() {
+                if let Some(element) = self.whiteboard.iter().find(|element| element.id == id) {
+                    self.whiteboard_edit = Some(WhiteboardEdit {
+                        id,
+                        text: element.text.clone(),
+                    });
+                    self.whiteboard_edit_focus = true;
+                }
+            }
+        }
+        if delete {
+            if let Some(id) = self.whiteboard_selected.take() {
+                self.whiteboard.retain(|element| element.id != id);
+                self.whiteboard_dirty = true;
+                self.whiteboard_last_edit = Some(Instant::now());
+            }
+        }
+        if let Some(kind) = add {
+            let center = (rect.center() - rect.min - self.whiteboard_pan) / self.whiteboard_zoom;
+            let (w, h) = match kind {
+                "sticky" => (180.0, 120.0),
+                "text" => (200.0, 30.0),
+                _ => (160.0, 100.0),
+            };
+            let element = WhiteboardElement {
+                id: whiteboard_id(),
+                kind: kind.to_owned(),
+                x: center.x - w / 2.0,
+                y: center.y - h / 2.0,
+                w,
+                h,
+                text: if kind == "sticky" {
+                    "New note".to_owned()
+                } else {
+                    String::new()
+                },
+                extra: serde_json::Map::new(),
+            };
+            let id = element.id.clone();
+            let text = element.text.clone();
+            self.whiteboard.push(element);
+            self.whiteboard_selected = Some(id.clone());
+            if matches!(kind, "sticky" | "text") {
+                self.whiteboard_edit = Some(WhiteboardEdit { id, text });
+                self.whiteboard_edit_focus = true;
+            }
+            self.whiteboard_dirty = true;
+            self.whiteboard_last_edit = Some(Instant::now());
+        }
+
+        let zoom = self.whiteboard_zoom;
+        let pan = self.whiteboard_pan;
+        for element in &self.whiteboard {
+            let element_rect = whiteboard_rect(element, rect.min, pan, zoom);
+            let selected = self.whiteboard_selected.as_deref() == Some(element.id.as_str());
+            match element.kind.as_str() {
+                "sticky" => {
+                    painter.rect_filled(element_rect, 8, egui::Color32::from_rgb(255, 224, 138));
+                    painter.rect_stroke(
+                        element_rect,
+                        8,
+                        egui::Stroke::new(1.0, egui::Color32::from_rgb(232, 199, 102)),
+                        egui::StrokeKind::Inside,
+                    );
+                    paint_whiteboard_text(
+                        ui,
+                        &painter,
+                        &element.text,
+                        element_rect.shrink(8.0),
+                        13.0 * zoom,
+                        egui::Color32::from_rgb(58, 46, 20),
+                    );
+                }
+                "rect" => {
+                    painter.rect_filled(element_rect, 6, ui.accent().gamma_multiply(0.22));
+                    painter.rect_stroke(
+                        element_rect,
+                        6,
+                        egui::Stroke::new(1.0, ui.accent()),
+                        egui::StrokeKind::Inside,
+                    );
+                    paint_whiteboard_text(
+                        ui,
+                        &painter,
+                        &element.text,
+                        element_rect.shrink(8.0),
+                        13.0 * zoom,
+                        ui.paper(),
+                    );
+                }
+                "ellipse" => {
+                    painter.add(egui::Shape::ellipse_filled(
+                        element_rect.center(),
+                        element_rect.size() / 2.0,
+                        ui.accent().gamma_multiply(0.28),
+                    ));
+                    paint_whiteboard_text(
+                        ui,
+                        &painter,
+                        &element.text,
+                        element_rect.shrink(14.0),
+                        13.0 * zoom,
+                        ui.paper(),
+                    );
+                }
+                _ => {
+                    paint_whiteboard_text(
+                        ui,
+                        &painter,
+                        &element.text,
+                        element_rect,
+                        13.0 * zoom,
+                        ui.paper(),
+                    );
+                }
+            }
+            if selected {
+                painter.rect_stroke(
+                    element_rect.expand(2.0),
+                    8,
+                    egui::Stroke::new(2.0, ui.accent()),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+
+        if self.whiteboard.is_empty() {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Double-click to add a sticky note",
+                egui::FontId::new(13.0, crate::brand::medium()),
+                ui.faint(),
+            );
+        }
+
+        if let Some(mut edit) = self.whiteboard_edit.take() {
+            let mut save = false;
+            let mut cancel = false;
+            let focus_edit = std::mem::take(&mut self.whiteboard_edit_focus);
+            egui::Window::new("Edit whiteboard note")
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .collapsible(false)
+                .resizable(false)
+                .default_width(360.0)
+                .show(ui.ctx(), |ui| {
+                    let response = ui.add(
+                        egui::TextEdit::multiline(&mut edit.text)
+                            .id(egui::Id::unique("whiteboard-edit-text"))
+                            .desired_rows(4)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if focus_edit {
+                        response.request_focus();
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            save = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if save {
+                if let Some(element) = self
+                    .whiteboard
+                    .iter_mut()
+                    .find(|element| element.id == edit.id)
+                {
+                    element.text = edit.text;
+                }
+                self.whiteboard_dirty = true;
+                self.whiteboard_last_edit = Some(Instant::now());
+            } else if !cancel {
+                self.whiteboard_edit = Some(edit);
+            }
+        }
+    }
+
     fn outline_entries(&self) -> Vec<OutlineEntry> {
         let Some(editor) = &self.editor else {
             return Vec::new();
@@ -2698,52 +3230,56 @@ impl EnclaveApp {
                     ui.close();
                 }
                 ui.separator();
-                ui.add_enabled_ui(self.focused_block.is_some(), |ui| {
-                    ui.label(egui::RichText::new("BLOCK").size(10.0).color(ui.faint()));
-                    if ui.button("Move block up").clicked() {
-                        block_action = Some(BlockAction::MoveUp);
-                        ui.close();
-                    }
-                    if ui.button("Move block down").clicked() {
-                        block_action = Some(BlockAction::MoveDown);
-                        ui.close();
-                    }
-                    if ui.button("Duplicate block").clicked() {
-                        block_action = Some(BlockAction::Duplicate);
-                        ui.close();
-                    }
-                    if ui.button("Delete block").clicked() {
-                        block_action = Some(BlockAction::Delete);
-                        ui.close();
-                    }
-                    ui.menu_button("Turn into", |ui| {
-                        if ui.button("Paragraph").clicked() {
-                            block_action = Some(BlockAction::Paragraph);
+                ui.add_enabled_ui(
+                    self.focused_block.is_some() && !self.whiteboard_mode,
+                    |ui| {
+                        ui.label(egui::RichText::new("BLOCK").size(10.0).color(ui.faint()));
+                        if ui.button("Move block up").clicked() {
+                            block_action = Some(BlockAction::MoveUp);
                             ui.close();
                         }
-                        for (label, level) in [("Heading 1", 1), ("Heading 2", 2), ("Heading 3", 3)]
-                        {
-                            if ui.button(label).clicked() {
-                                block_action = Some(BlockAction::Heading(level));
-                                ui.close();
-                            }
-                        }
-                        for (label, list) in [
-                            ("Bullet list", "bulletList"),
-                            ("Numbered list", "orderedList"),
-                            ("Task list", "taskList"),
-                        ] {
-                            if ui.button(label).clicked() {
-                                block_action = Some(BlockAction::List(list));
-                                ui.close();
-                            }
-                        }
-                        if ui.button("Code block").clicked() {
-                            block_action = Some(BlockAction::Code);
+                        if ui.button("Move block down").clicked() {
+                            block_action = Some(BlockAction::MoveDown);
                             ui.close();
                         }
-                    });
-                });
+                        if ui.button("Duplicate block").clicked() {
+                            block_action = Some(BlockAction::Duplicate);
+                            ui.close();
+                        }
+                        if ui.button("Delete block").clicked() {
+                            block_action = Some(BlockAction::Delete);
+                            ui.close();
+                        }
+                        ui.menu_button("Turn into", |ui| {
+                            if ui.button("Paragraph").clicked() {
+                                block_action = Some(BlockAction::Paragraph);
+                                ui.close();
+                            }
+                            for (label, level) in
+                                [("Heading 1", 1), ("Heading 2", 2), ("Heading 3", 3)]
+                            {
+                                if ui.button(label).clicked() {
+                                    block_action = Some(BlockAction::Heading(level));
+                                    ui.close();
+                                }
+                            }
+                            for (label, list) in [
+                                ("Bullet list", "bulletList"),
+                                ("Numbered list", "orderedList"),
+                                ("Task list", "taskList"),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    block_action = Some(BlockAction::List(list));
+                                    ui.close();
+                                }
+                            }
+                            if ui.button("Code block").clicked() {
+                                block_action = Some(BlockAction::Code);
+                                ui.close();
+                            }
+                        });
+                    },
+                );
                 ui.separator();
                 ui.label(
                     egui::RichText::new(format!("{words} words"))
@@ -2765,10 +3301,13 @@ impl EnclaveApp {
                 self.apply_block_action(action);
             }
         });
+        let saving_now = self.saving || (self.whiteboard_mode && self.whiteboard_saving);
+        let dirty_now =
+            self.dirty || self.title_dirty || (self.whiteboard_mode && self.whiteboard_dirty);
         ui.horizontal(|ui| {
-            if self.saving {
+            if saving_now {
                 ui.label(egui::RichText::new("Saving…").size(11.5).color(ui.muted()));
-            } else if self.dirty || self.title_dirty {
+            } else if dirty_now {
                 ui.label(
                     egui::RichText::new("● Unsaved")
                         .size(11.5)
@@ -2783,8 +3322,23 @@ impl EnclaveApp {
             }
         });
         self.tag_strip(ui, note);
-        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for (label, mode) in [("Paper", false), ("Whiteboard", true)] {
+                if ui
+                    .selectable_label(self.whiteboard_mode == mode, label)
+                    .clicked()
+                {
+                    self.whiteboard_mode = mode;
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+        ui.add_space(4.0);
         ui.separator();
+        if self.whiteboard_mode {
+            self.whiteboard_ui(ui);
+            return;
+        }
         let ime_active = ui.input(|input| {
             input
                 .events
@@ -2914,7 +3468,8 @@ impl EnclaveApp {
         if self.sidebar_open {
             self.sidebar_ui(ui);
         }
-        if self.editor.is_some() && self.outline_open && !self.show_archive {
+        if self.editor.is_some() && self.outline_open && !self.show_archive && !self.whiteboard_mode
+        {
             self.outline_ui(ui);
         }
 
@@ -3223,6 +3778,19 @@ impl Drop for EnclaveApp {
                 });
             }
         }
+        if self.whiteboard_dirty {
+            if let Some(id) = self.selected.clone() {
+                if let Ok(json) = serde_json::to_string(&WhiteboardDoc {
+                    elements: self.whiteboard.clone(),
+                    extra: serde_json::Map::new(),
+                }) {
+                    self.worker.send(Command::SaveWhiteboard {
+                        document_id: id,
+                        json,
+                    });
+                }
+            }
+        }
         self.password.zeroize();
         self.confirm.zeroize();
         if let Some(mnemonic) = &mut self.mnemonic {
@@ -3329,6 +3897,17 @@ impl eframe::App for EnclaveApp {
                 .is_some_and(|edited| edited.elapsed() >= Duration::from_millis(700))
         {
             self.flush_title();
+        }
+        if self.whiteboard_dirty
+            && !self.whiteboard_saving
+            && self
+                .whiteboard_last_edit
+                .is_some_and(|edited| edited.elapsed() >= Duration::from_millis(700))
+        {
+            self.save_whiteboard();
+        }
+        if self.whiteboard_dirty || self.whiteboard_saving {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         if self.busy
             || self.dirty
@@ -4553,6 +5132,99 @@ fn note_icon_tile(
     intent
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct WhiteboardElement {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    #[serde(default)]
+    text: String,
+    /// Preserve element attributes this shell does not understand yet
+    /// (`parentId`, `docId`, future fields) so saving an older whiteboard
+    /// never drops another client's data.
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct WhiteboardDoc {
+    #[serde(default)]
+    elements: Vec<WhiteboardElement>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+struct WhiteboardEdit {
+    id: String,
+    text: String,
+}
+
+enum WhiteboardDrag {
+    Pan { last: egui::Pos2 },
+    Element { id: String, last: egui::Pos2 },
+}
+
+fn whiteboard_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    format!("wb-{nanos}")
+}
+
+fn whiteboard_rect(
+    element: &WhiteboardElement,
+    origin: egui::Pos2,
+    pan: egui::Vec2,
+    zoom: f32,
+) -> egui::Rect {
+    egui::Rect::from_min_size(
+        origin + pan + egui::vec2(element.x * zoom, element.y * zoom),
+        egui::vec2(element.w * zoom, element.h * zoom),
+    )
+}
+
+fn whiteboard_bounds(elements: &[WhiteboardElement]) -> Option<egui::Rect> {
+    let mut bounds = egui::Rect::NOTHING;
+    for element in elements {
+        bounds = bounds.union(egui::Rect::from_min_size(
+            egui::pos2(element.x, element.y),
+            egui::vec2(element.w, element.h),
+        ));
+    }
+    (!bounds.is_negative()).then_some(bounds)
+}
+
+fn paint_whiteboard_text(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    text: &str,
+    rect: egui::Rect,
+    size: f32,
+    color: egui::Color32,
+) {
+    if text.is_empty() || rect.width() < 4.0 {
+        return;
+    }
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = rect.width();
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::new(size.max(6.0), egui::FontFamily::Proportional),
+            color,
+            ..Default::default()
+        },
+    );
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    painter.galley(rect.min, galley, color);
+}
+
 #[derive(Clone)]
 struct SlashState {
     path: NodePath,
@@ -5357,5 +6029,29 @@ mod tests {
             )),
             "a bold run is laid out in the bold face, not recoloured regular text"
         );
+    }
+
+    #[test]
+    fn whiteboard_round_trip_preserves_fields_it_does_not_render() {
+        let source = serde_json::json!({
+            "camera": { "x": 4.0, "y": 8.0, "zoom": 1.0 },
+            "elements": [{
+                "id": "mm-1",
+                "type": "mm-node",
+                "x": 12.0,
+                "y": 24.0,
+                "w": 120.0,
+                "h": 40.0,
+                "text": "Branch",
+                "parentId": "root",
+                "docId": "doc-9"
+            }]
+        });
+        let doc: WhiteboardDoc = serde_json::from_value(source).expect("old whiteboard parses");
+        let saved = serde_json::to_value(&doc).expect("whiteboard serialises");
+        assert_eq!(saved["elements"][0]["parentId"], "root");
+        assert_eq!(saved["elements"][0]["docId"], "doc-9");
+        assert_eq!(saved["elements"][0]["type"], "mm-node");
+        assert_eq!(saved["camera"]["x"], 4.0);
     }
 }

@@ -100,6 +100,36 @@ The locked gate stays dark because the theme lives inside the vault; a light
 theme is applied as soon as the vault unlocks. Background styles, custom accent
 hex, fonts, OLED and reduced motion are not implemented yet.
 
+## Whiteboard
+
+Above the document body, each page has a **Paper / Whiteboard** switch. The
+whiteboard is an infinite canvas stored as one `whiteboard` block in the page,
+so it travels with the encrypted vault and stays readable on Android and in
+older vaults. The block id (`<doc id>-whiteboard`) and element shape are the
+same as the retired app's.
+
+- **Add:** **+ Sticky**, **+ Rect**, **+ Ellipse** and **+ Text** place an
+  element in the middle of the view. Sticky notes and text open the editor
+  immediately; double-click any element to edit its text.
+- **Move and select:** click an element to select it (accent stroke), drag it to
+  move. Drag the empty canvas to pan. Scroll over the canvas to zoom around the
+  pointer; **Fit** frames all elements.
+- **Delete:** select an element and press **Delete**/**Backspace**, use the
+  **Delete** toolbar button, or right-click it and choose **Delete element**.
+- **Edit:** double-click an element, press the **Edit** toolbar button, or
+  right-click it and choose **Edit text**. Sticky note height grows to fit its
+  text. The toolbar shows the current zoom and the page header reflects
+  whiteboard saving state. The board fits its content the first time it opens
+  after a page load.
+- **Saved:** edits autosave after a short pause and on page switch, lock and
+  close. The canvas starts on **Paper** for each page; the whiteboard content is
+  retained.
+
+Elements use fixed default sizes and are placed from the toolbar; drag-to-create,
+resize handles, arrows, frames, page embeds, mind maps and presentation/PNG
+export are not implemented yet
+([#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238)).
+
 ## Command palette
 
 Press **Ctrl/Cmd+K** or select **Search** (or **Command** in the footer). The
@@ -197,11 +227,11 @@ required before desktop can leave the preview state.
 
 The desktop is still missing the native editing-bar gate (real IME coverage,
 screen-reader and keyboard-only acceptance, and a 2,000-block latency pass), the
-remaining retired-app features (whiteboard, graph view, split view, AI panel,
-sync/peers UI, templates, import/export, slash/block menus, themes and
-appearance, settings, packaging and updates), table merged cells, configurable
-column widths, image/attachment storage and the icon layout. List-item mouse
-hit-testing needs a manual pass (#249).
+remaining retired-app features (graph view, split view, advanced whiteboard
+elements, AI panel, sync/peers UI, import/export, custom backgrounds/fonts and
+platform integration), table merged cells, configurable column widths and
+image/attachment storage. List-item mouse hit-testing needs a manual pass
+(#249).
 
 Do not treat this preview as a replacement for the historical Tauri desktop for
 daily data. The vault and block formats are shared, but the surrounding
