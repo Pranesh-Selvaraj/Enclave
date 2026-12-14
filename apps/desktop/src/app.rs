@@ -125,6 +125,7 @@ pub struct EnclaveApp {
     focused_rect: Option<egui::Rect>,
     block_rects: Vec<(NodePath, egui::Rect)>,
     block_drag: Option<BlockDrag>,
+    block_insert: Option<BlockInsertMenu>,
     pending_focus: Option<NodePath>,
     slash: Option<SlashState>,
     new_title: String,
@@ -227,6 +228,7 @@ impl EnclaveApp {
             focused_rect: None,
             block_rects: Vec::new(),
             block_drag: None,
+            block_insert: None,
             pending_focus: None,
             slash: None,
             new_title: String::new(),
@@ -453,6 +455,7 @@ impl EnclaveApp {
         self.focused_rect = None;
         self.block_rects.clear();
         self.block_drag = None;
+        self.block_insert = None;
         self.pending_focus = None;
         self.slash = None;
         self.busy = true;
@@ -484,6 +487,7 @@ impl EnclaveApp {
         self.focused_rect = None;
         self.block_rects.clear();
         self.block_drag = None;
+        self.block_insert = None;
         self.pending_focus = None;
         self.dirty = false;
         self.saving = false;
@@ -514,6 +518,7 @@ impl EnclaveApp {
         self.focused_rect = None;
         self.block_rects.clear();
         self.block_drag = None;
+        self.block_insert = None;
         self.pending_focus = None;
         self.busy = true;
         self.worker.send(Command::ListArchived);
@@ -1289,6 +1294,7 @@ impl EnclaveApp {
                 self.focused_rect = None;
                 self.block_rects.clear();
                 self.block_drag = None;
+                self.block_insert = None;
                 self.pending_focus = None;
                 self.page_icon = meta.icon.unwrap_or_default();
                 self.page_cover = meta.cover.unwrap_or_default();
@@ -1419,6 +1425,7 @@ impl EnclaveApp {
                 self.focused_rect = None;
                 self.block_rects.clear();
                 self.block_drag = None;
+                self.block_insert = None;
                 self.pending_focus = None;
                 self.page_icon.clear();
                 self.page_cover.clear();
@@ -2352,6 +2359,7 @@ impl EnclaveApp {
 
     fn mark_bubble_ui(&mut self, ctx: &egui::Context) {
         if self.whiteboard_mode
+            || self.block_insert.is_some()
             || self.slash.is_some()
             || self.meta_open
             || self.settings_open
@@ -2433,6 +2441,10 @@ impl EnclaveApp {
         editor.replace_range(state.path.clone(), 0, len, "");
         editor.set_selection(Selection::caret(state.path.clone(), 0));
         let focus = match command {
+            SlashCommand::Paragraph => {
+                editor.set_block_type("paragraph");
+                Some(state.path.clone())
+            }
             SlashCommand::Heading1 => {
                 editor.set_heading_level(1);
                 Some(state.path.clone())
@@ -3425,6 +3437,7 @@ impl EnclaveApp {
             || self.settings_open
             || self.meta_open
             || self.tag_editor_note.is_some()
+            || self.block_insert.is_some()
         {
             return;
         }
@@ -3434,6 +3447,7 @@ impl EnclaveApp {
             .as_ref()
             .and_then(|path| path.first().copied());
         let mut start = None;
+        let mut insert_at = None;
         for (path, rect) in &self.block_rects {
             if path.len() != 1 {
                 continue;
@@ -3492,9 +3506,22 @@ impl EnclaveApp {
                     egui::CursorIcon::Grab
                 });
             }
+            if response.clicked() {
+                insert_at = Some((
+                    index,
+                    response.interact_pointer_pos().unwrap_or(handle.center()),
+                ));
+            }
             if response.drag_started() {
                 start = Some(index);
             }
+        }
+        if let Some((index, pos)) = insert_at {
+            self.block_insert = Some(BlockInsertMenu {
+                index,
+                pos,
+                opened: Instant::now(),
+            });
         }
         if let Some(source) = start {
             self.block_drag = Some(BlockDrag {
@@ -3547,6 +3574,102 @@ impl EnclaveApp {
             self.block_drag = None;
         } else {
             self.block_drag = Some(drag);
+        }
+    }
+
+    fn insert_block_after(&mut self, index: usize, command: SlashCommand) {
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        if index >= editor.doc().content.len() {
+            return;
+        }
+        let inserted = if command == SlashCommand::Table {
+            editor.set_selection(Selection::caret(vec![index], 0));
+            editor.insert_table(2, 2)
+        } else {
+            let Some(node) = empty_block_node(command) else {
+                return;
+            };
+            editor.insert_block_after(index, node)
+        };
+        if inserted {
+            let path = editor.selection().path.clone();
+            self.pending_focus = Some(path);
+            self.mark_dirty();
+        }
+    }
+
+    fn block_insert_ui(&mut self, ctx: &egui::Context) {
+        let Some(menu) = self.block_insert.take() else {
+            return;
+        };
+        let mut chosen = None;
+        let mut keep = true;
+        let mut pos = menu.pos;
+        let content = ctx.content_rect();
+        let menu_size = egui::vec2(270.0, 285.0);
+        if pos.y + menu_size.y > content.bottom() {
+            pos.y = (pos.y - menu_size.y - 8.0).max(content.top() + 8.0);
+        }
+        if pos.x + menu_size.x > content.right() {
+            pos.x = (content.right() - menu_size.x - 8.0).max(content.left() + 8.0);
+        }
+        let shown = egui::Window::new("Insert block")
+            .id(egui::Id::unique("block-insert-menu"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .current_pos(pos)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new("INSERT BLOCK")
+                        .size(10.0)
+                        .color(ui.faint()),
+                );
+                ui.set_min_width(236.0);
+                egui::Grid::new("block-insert-grid")
+                    .num_columns(2)
+                    .spacing([4.0, 4.0])
+                    .show(ui, |ui| {
+                        for (position, command) in SlashCommand::ALL.iter().enumerate() {
+                            let response =
+                                ui.add_sized([114.0, 24.0], egui::Button::new(command.label()));
+                            if position == 0 && menu.opened.elapsed() < Duration::from_millis(120) {
+                                response.request_focus();
+                            }
+                            if response.clicked() {
+                                chosen = Some(*command);
+                            }
+                            if position % 2 == 1 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                ui.label(
+                    egui::RichText::new("Click a handle to insert; drag to move.")
+                        .size(10.0)
+                        .color(ui.faint()),
+                );
+            });
+        let hovered = shown.as_ref().is_some_and(|inner| inner.response.hovered());
+        if let Some(command) = chosen {
+            self.insert_block_after(menu.index, command);
+            keep = false;
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            keep = false;
+        }
+        let grace = menu.opened.elapsed() > Duration::from_millis(150);
+        if grace && ctx.input(|input| input.pointer.any_click()) && !hovered {
+            keep = false;
+        }
+        if keep {
+            self.block_insert = Some(menu);
+        } else if chosen.is_none() {
+            if let Some(editor) = self.editor.as_ref() {
+                self.pending_focus = Some(editor.selection().path.clone());
+            }
         }
     }
 
@@ -3868,6 +3991,7 @@ impl EnclaveApp {
             }
         }
 
+        self.block_insert_ui(ui.ctx());
         self.mark_bubble_ui(ui.ctx());
 
         if self.slash.is_some() {
@@ -5347,6 +5471,12 @@ struct BlockDrag {
     target: usize,
 }
 
+struct BlockInsertMenu {
+    index: usize,
+    pos: egui::Pos2,
+    opened: Instant,
+}
+
 struct WhiteboardEdit {
     id: String,
     text: String,
@@ -5423,6 +5553,7 @@ struct SlashState {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SlashCommand {
+    Paragraph,
     Heading1,
     Heading2,
     Heading3,
@@ -5434,7 +5565,8 @@ enum SlashCommand {
 }
 
 impl SlashCommand {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
+        Self::Paragraph,
         Self::Heading1,
         Self::Heading2,
         Self::Heading3,
@@ -5447,6 +5579,7 @@ impl SlashCommand {
 
     fn label(self) -> &'static str {
         match self {
+            Self::Paragraph => "Paragraph",
             Self::Heading1 => "Heading 1",
             Self::Heading2 => "Heading 2",
             Self::Heading3 => "Heading 3",
@@ -5456,6 +5589,58 @@ impl SlashCommand {
             Self::CodeBlock => "Code block",
             Self::Table => "Table",
         }
+    }
+}
+
+fn empty_block_node(command: SlashCommand) -> Option<ProseMirrorNode> {
+    let heading = match command {
+        SlashCommand::Heading1 => Some(1),
+        SlashCommand::Heading2 => Some(2),
+        SlashCommand::Heading3 => Some(3),
+        _ => None,
+    };
+    if let Some(level) = heading {
+        return Some(ProseMirrorNode {
+            node_type: "heading".to_owned(),
+            attrs: Some(serde_json::json!({ "level": level })),
+            content: None,
+            marks: None,
+            text: None,
+        });
+    }
+    let list = match command {
+        SlashCommand::BulletList => Some("bulletList"),
+        SlashCommand::OrderedList => Some("orderedList"),
+        SlashCommand::TaskList => Some("taskList"),
+        _ => None,
+    };
+    if let Some(list_type) = list {
+        let task = list_type == "taskList";
+        let item = ProseMirrorNode {
+            node_type: if task { "taskItem" } else { "listItem" }.to_owned(),
+            attrs: task.then(|| serde_json::json!({ "checked": false })),
+            content: Some(vec![ProseMirrorNode::paragraph(Vec::new())]),
+            marks: None,
+            text: None,
+        };
+        return Some(ProseMirrorNode {
+            node_type: list_type.to_owned(),
+            attrs: None,
+            content: Some(vec![item]),
+            marks: None,
+            text: None,
+        });
+    }
+    match command {
+        SlashCommand::CodeBlock => Some(ProseMirrorNode {
+            node_type: "codeBlock".to_owned(),
+            attrs: None,
+            content: None,
+            marks: None,
+            text: None,
+        }),
+        SlashCommand::Paragraph => Some(ProseMirrorNode::paragraph(Vec::new())),
+        _ => None,
     }
 }
 
@@ -6048,6 +6233,35 @@ mod tests {
         editor.set_heading_level(1);
         assert!(replace_text(&mut editor, &path, "/hea"));
         assert!(slash_state(&editor, &path).is_none());
+    }
+
+    #[test]
+    fn insertion_nodes_have_the_expected_shape() {
+        let heading = empty_block_node(SlashCommand::Heading2).expect("heading node");
+        assert_eq!(heading.node_type, "heading");
+        assert_eq!(
+            heading
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("level"))
+                .and_then(serde_json::Value::as_u64),
+            Some(2)
+        );
+
+        let task = empty_block_node(SlashCommand::TaskList).expect("task list node");
+        assert_eq!(task.node_type, "taskList");
+        assert_eq!(task.children()[0].node_type, "taskItem");
+        assert_eq!(
+            task.children()[0]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("checked"))
+                .and_then(serde_json::Value::as_bool),
+            Some(false)
+        );
+        assert_eq!(task.children()[0].children()[0].node_type, "paragraph");
+        assert!(empty_block_node(SlashCommand::CodeBlock).is_some());
+        assert!(empty_block_node(SlashCommand::Table).is_none());
     }
 
     #[test]

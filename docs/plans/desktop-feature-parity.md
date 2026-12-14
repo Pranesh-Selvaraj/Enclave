@@ -62,7 +62,8 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Callouts, toggles, bookmarks, page embeds, video/embed blocks | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Database blocks: typed tables, kanban/list/gallery/timeline, linked databases, filters/grouping/sort | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Slash commands, bubble menu, block drag handles and menu | ✅ | `/` block menu, selection bubble, a page-menu Block group (move/duplicate/delete/turn into) and a left-gutter grip that drags any top-level block to a new index with an insertion line and undo |
-| Inline block insertion menus and drag previews | 🟡 | The remaining plus-menu/insertion affordances [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Inline block insertion menu | ✅ | Clicking a block's gutter grip opens a compact grid that inserts Paragraph, Heading 1–3, bullet/numbered/task list, code block or a 2 × 2 table immediately after that block |
+| Drag ghost / insertion-gap preview | 🟡 | The dragged block itself is not previewed; only the accent insertion line is shown [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Page links `[[`, mentions `@`, backlinks | 🟡 | Backlinks rail resolves `[[title]]`, with page jump; link insertion UI/autocomplete and mentions [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
 | Table of contents/outline | ✅ | Right rail lists headings with indentation and jumps to the block |
 | Markdown source toggle, Markdown paste/input rules | 🟡 | Input rules for headings, bullet/ordered/task lists; Markdown source toggle and paste remain [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |

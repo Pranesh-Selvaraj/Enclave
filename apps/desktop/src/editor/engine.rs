@@ -710,6 +710,22 @@ impl Editor {
         true
     }
 
+    /// Insert a new top-level block after `index` and put the caret in its
+    /// first text position. Used by the block insertion menu; the inserted
+    /// node is validated by the caller's document shape.
+    pub fn insert_block_after(&mut self, index: usize, node: ProseMirrorNode) -> bool {
+        if index >= self.doc.content.len() {
+            return false;
+        }
+        let mut path = vec![index + 1];
+        path.extend(first_text_path_in_node(&node));
+        let before = self.snapshot();
+        self.doc.content.insert(index + 1, node);
+        self.selection = Selection::caret(path, 0);
+        self.finish_edit(before);
+        true
+    }
+
     /// Move the top-level block containing the caret to a specific index in
     /// the resulting list. Used by the drag handle; out-of-range targets clamp
     /// to the end, and a no-op returns false without touching undo history.
@@ -1928,6 +1944,29 @@ mod tests {
         assert!(!editor.move_block_to(2));
         assert!(editor.undo());
         assert_eq!(editor.doc().content[0].inline_text(), "two");
+    }
+
+    #[test]
+    fn inserts_a_block_after_an_index_with_the_caret_in_it() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![
+                ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("one", None)]),
+                ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("two", None)]),
+            ],
+        });
+        assert!(editor.insert_block_after(
+            0,
+            ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("inserted", None)])
+        ));
+        assert_eq!(editor.doc().content.len(), 3);
+        assert_eq!(editor.doc().content[0].inline_text(), "one");
+        assert_eq!(editor.doc().content[1].inline_text(), "inserted");
+        assert_eq!(editor.doc().content[2].inline_text(), "two");
+        assert_eq!(editor.selection().path, vec![1]);
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content.len(), 2);
+        assert!(!editor.insert_block_after(9, ProseMirrorNode::paragraph(vec![])));
     }
 
     #[test]

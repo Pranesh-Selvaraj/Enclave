@@ -170,9 +170,11 @@ engine. The canonical document shape is
   paragraph, typing `- ` or `* ` starts a bullet list, `1. ` an ordered list,
   `[] ` or `[ ] ` a task list, and `# ` through `### ` a heading.
 - **Block handles:** hover a top-level block to reveal a grip in the left
-  margin. Drag the grip up or down; an accent line shows where the block will
-  land, and dropping keeps the caret in the moved block. Only top-level blocks
-  move as a unit; nested items stay with their list or quote.
+  margin. Click it to open **Insert block** at that position — Paragraph,
+  Heading 1–3, Bullet/Numbered/Task list, Code block or Table — or drag it up
+  or down; an accent line shows where the block will land, and dropping keeps
+  the caret in the moved block. Only top-level blocks move as a unit; nested
+  items stay with their list or quote.
 - **Slash menu:** type `/` at the start of a paragraph to open the block menu.
   Keep typing to filter (for example `/hea`), use **Up/Down** to choose and
   **Enter** to insert; **Esc** closes it. Commands cover headings 1–3, bullet,
