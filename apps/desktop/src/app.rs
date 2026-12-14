@@ -122,7 +122,9 @@ pub struct EnclaveApp {
     title_last_edit: Option<Instant>,
     focused_block: Option<NodePath>,
     focused_range: Option<(usize, usize)>,
+    focused_rect: Option<egui::Rect>,
     pending_focus: Option<NodePath>,
+    slash: Option<SlashState>,
     new_title: String,
     new_note_template: NoteTemplate,
     composer_open: bool,
@@ -132,6 +134,9 @@ pub struct EnclaveApp {
     backlinks: Vec<BacklinkSummary>,
     backlinks_title: String,
     outline_open: bool,
+    page_icon: String,
+    page_cover: String,
+    meta_open: bool,
     search_focus_pending: bool,
     search_last_edit: Option<Instant>,
     search_sent: String,
@@ -204,7 +209,9 @@ impl EnclaveApp {
             title_last_edit: None,
             focused_block: None,
             focused_range: None,
+            focused_rect: None,
             pending_focus: None,
+            slash: None,
             new_title: String::new(),
             new_note_template: NoteTemplate::Blank,
             composer_open: false,
@@ -214,6 +221,9 @@ impl EnclaveApp {
             backlinks: Vec::new(),
             backlinks_title: String::new(),
             outline_open: true,
+            page_icon: String::new(),
+            page_cover: String::new(),
+            meta_open: false,
             search_focus_pending: false,
             search_last_edit: None,
             search_sent: String::new(),
@@ -385,7 +395,9 @@ impl EnclaveApp {
         self.loading_note = Some(id.clone());
         self.focused_block = None;
         self.focused_range = None;
+        self.focused_rect = None;
         self.pending_focus = None;
+        self.slash = None;
         self.busy = true;
         self.worker.send(Command::LoadNote(id));
     }
@@ -402,6 +414,11 @@ impl EnclaveApp {
         self.show_archive = false;
         self.active_folder = None;
         self.active_tag = None;
+        self.page_icon.clear();
+        self.page_cover.clear();
+        self.meta_open = false;
+        self.slash = None;
+        self.focused_rect = None;
         self.pending_focus = None;
         self.dirty = false;
         self.saving = false;
@@ -419,6 +436,11 @@ impl EnclaveApp {
         self.editor = None;
         self.loading_note = None;
         self.show_archive = true;
+        self.page_icon.clear();
+        self.page_cover.clear();
+        self.meta_open = false;
+        self.slash = None;
+        self.focused_rect = None;
         self.pending_focus = None;
         self.busy = true;
         self.worker.send(Command::ListArchived);
@@ -986,6 +1008,7 @@ impl EnclaveApp {
             changed |= match action {
                 EditorAction::Replace { path, text } => {
                     let changed = replace_text(editor, &path, &text);
+                    self.slash = slash_state(editor, &path);
                     // An input rule can wrap the paragraph in a list, which
                     // moves the text widget to a nested path; follow it so the
                     // caret stays in the block the user just started.
@@ -1162,7 +1185,7 @@ impl EnclaveApp {
                     self.search_results = hits;
                 }
             }
-            Event::NoteLoaded { id, doc_json } => {
+            Event::NoteLoaded { id, doc_json, meta } => {
                 if self.selected.as_deref() != Some(id.as_str()) {
                     return;
                 }
@@ -1185,7 +1208,12 @@ impl EnclaveApp {
                 self.last_edit = None;
                 self.focused_block = None;
                 self.focused_range = None;
+                self.focused_rect = None;
                 self.pending_focus = None;
+                self.page_icon = meta.icon.unwrap_or_default();
+                self.page_cover = meta.cover.unwrap_or_default();
+                self.meta_open = false;
+                self.slash = None;
                 self.editor = match doc_json {
                     Some(json) => match Editor::from_json_str(&json) {
                         Ok(editor) => Some(editor),
@@ -1204,6 +1232,12 @@ impl EnclaveApp {
                 if !self.backlinks_title.is_empty() {
                     self.worker
                         .send(Command::LoadBacklinks(self.backlinks_title.clone()));
+                }
+            }
+            Event::NoteMetaUpdated { id, meta } => {
+                if self.selected.as_deref() == Some(id.as_str()) {
+                    self.page_icon = meta.icon.unwrap_or_default();
+                    self.page_cover = meta.cover.unwrap_or_default();
                 }
             }
             Event::NoteCreated { id } => {
@@ -1276,7 +1310,12 @@ impl EnclaveApp {
                 self.last_edit = None;
                 self.focused_block = None;
                 self.focused_range = None;
+                self.focused_rect = None;
                 self.pending_focus = None;
+                self.page_icon.clear();
+                self.page_cover.clear();
+                self.meta_open = false;
+                self.slash = None;
                 self.clear_secrets();
                 self.clear_mnemonic();
                 self.gate_form_visible = true;
@@ -1574,7 +1613,12 @@ impl EnclaveApp {
             .width(88.0)
             .selected_text(layout.label())
             .show_ui(ui, |ui| {
-                for option in [NoteLayout::List, NoteLayout::Cards, NoteLayout::Gallery] {
+                for option in [
+                    NoteLayout::List,
+                    NoteLayout::Cards,
+                    NoteLayout::Gallery,
+                    NoteLayout::Icons,
+                ] {
                     ui.selectable_value(&mut layout, option, option.label());
                 }
             });
@@ -2135,6 +2179,331 @@ impl EnclaveApp {
             });
     }
 
+    fn apply_block_action(&mut self, action: BlockAction) {
+        let Some(path) = self.focused_block.clone() else {
+            return;
+        };
+        let offset = self.focused_range.map(|(start, _)| start).unwrap_or(0);
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        editor.set_selection(Selection::caret(path, offset));
+        match action {
+            BlockAction::MoveUp => {
+                editor.move_block(true);
+            }
+            BlockAction::MoveDown => {
+                editor.move_block(false);
+            }
+            BlockAction::Duplicate => {
+                editor.duplicate_block();
+            }
+            BlockAction::Delete => {
+                editor.delete_block();
+            }
+            BlockAction::Paragraph => {
+                editor.set_block_type("paragraph");
+            }
+            BlockAction::Heading(level) => {
+                editor.set_heading_level(level);
+            }
+            BlockAction::List(list) => {
+                editor.set_list_type(list);
+            }
+            BlockAction::Code => {
+                editor.set_block_type("codeBlock");
+            }
+        }
+        self.pending_focus = Some(editor.selection().path.clone());
+        self.mark_dirty();
+    }
+
+    fn apply_mark(&mut self, mark: &str) {
+        let (Some(path), Some((start, end))) = (self.focused_block.clone(), self.focused_range)
+        else {
+            return;
+        };
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        editor.set_selection(Selection::range(path.clone(), start, end));
+        editor.toggle_mark(ProseMirrorMark::new(mark));
+        self.pending_focus = Some(path);
+        self.mark_dirty();
+    }
+
+    fn mark_bubble_ui(&mut self, ctx: &egui::Context) {
+        if self.slash.is_some()
+            || self.meta_open
+            || self.settings_open
+            || self.palette_open
+            || self.editor.is_none()
+        {
+            return;
+        }
+        let (Some(_path), Some((start, end)), Some(rect)) = (
+            self.focused_block.as_ref(),
+            self.focused_range,
+            self.focused_rect,
+        ) else {
+            return;
+        };
+        if start >= end {
+            return;
+        }
+        let x = (rect.center().x - 86.0).clamp(8.0, 1100.0);
+        let y = (rect.top() - 42.0).max(8.0);
+        let mut chosen = None;
+        egui::Area::new(egui::Id::unique("mark-bubble"))
+            .fixed_pos(egui::pos2(x, y))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(ui.surface())
+                    .stroke(egui::Stroke::new(1.0, ui.outline()))
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::symmetric(4, 3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (label, mark) in [
+                                ("B", "bold"),
+                                ("I", "italic"),
+                                ("S", "strike"),
+                                ("</>", "code"),
+                            ] {
+                                let text = match label {
+                                    "B" => egui::RichText::new(label).strong(),
+                                    "I" => egui::RichText::new(label).italics(),
+                                    "S" => egui::RichText::new(label).strikethrough(),
+                                    _ => egui::RichText::new(label).monospace(),
+                                };
+                                if ui
+                                    .add(egui::Button::new(text).frame(false))
+                                    .on_hover_text(match mark {
+                                        "bold" => "Bold",
+                                        "italic" => "Italic",
+                                        "strike" => "Strikethrough",
+                                        _ => "Inline code",
+                                    })
+                                    .clicked()
+                                {
+                                    chosen = Some(mark);
+                                }
+                            }
+                        });
+                    });
+            });
+        if let Some(mark) = chosen {
+            self.apply_mark(mark);
+        }
+    }
+
+    fn apply_slash_command(&mut self, command: SlashCommand) {
+        let Some(state) = self.slash.take() else {
+            return;
+        };
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        let len = editor
+            .doc()
+            .node(&state.path)
+            .map(|node| node.inline_text().chars().count())
+            .unwrap_or(0);
+        editor.set_selection(Selection::caret(state.path.clone(), len));
+        editor.replace_range(state.path.clone(), 0, len, "");
+        editor.set_selection(Selection::caret(state.path.clone(), 0));
+        let focus = match command {
+            SlashCommand::Heading1 => {
+                editor.set_heading_level(1);
+                Some(state.path.clone())
+            }
+            SlashCommand::Heading2 => {
+                editor.set_heading_level(2);
+                Some(state.path.clone())
+            }
+            SlashCommand::Heading3 => {
+                editor.set_heading_level(3);
+                Some(state.path.clone())
+            }
+            SlashCommand::BulletList => {
+                editor.set_list_type("bulletList");
+                Some(editor.selection().path.clone())
+            }
+            SlashCommand::OrderedList => {
+                editor.set_list_type("orderedList");
+                Some(editor.selection().path.clone())
+            }
+            SlashCommand::TaskList => {
+                editor.set_list_type("taskList");
+                Some(editor.selection().path.clone())
+            }
+            SlashCommand::CodeBlock => {
+                editor.set_block_type("codeBlock");
+                Some(state.path.clone())
+            }
+            SlashCommand::Table => {
+                editor.insert_table(2, 2);
+                Some(editor.selection().path.clone())
+            }
+        };
+        self.pending_focus = focus;
+        self.mark_dirty();
+    }
+
+    fn slash_ui(&mut self, ctx: &egui::Context) {
+        let Some(state) = self.slash.clone() else {
+            return;
+        };
+        let matches: Vec<SlashCommand> = SlashCommand::ALL
+            .iter()
+            .copied()
+            .filter(|command| command.label().to_lowercase().contains(&state.query))
+            .collect();
+        let mut run = None;
+        let mut close = false;
+        let selected = state.selection.min(matches.len().saturating_sub(1));
+        egui::Window::new("slash-menu")
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 132.0))
+            .default_width(330.0)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("BLOCKS").size(10.0).color(ui.faint()));
+                if matches.is_empty() {
+                    ui.weak("No matching blocks.");
+                }
+                for (index, command) in matches.iter().enumerate() {
+                    if ui
+                        .selectable_label(index == selected, command.label())
+                        .clicked()
+                    {
+                        run = Some(*command);
+                    }
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("↑↓ move · Enter insert · Esc close")
+                        .size(10.5)
+                        .color(ui.faint()),
+                );
+                if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                    close = true;
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::ArrowDown)) && !matches.is_empty()
+                {
+                    if let Some(state) = &mut self.slash {
+                        state.selection = (selected + 1) % matches.len();
+                    }
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::ArrowUp)) && !matches.is_empty() {
+                    if let Some(state) = &mut self.slash {
+                        state.selection = (selected + matches.len() - 1) % matches.len();
+                    }
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    if let Some(command) = matches.get(selected) {
+                        run = Some(*command);
+                    }
+                }
+            });
+        if let Some(command) = run {
+            self.apply_slash_command(command);
+        }
+        if close {
+            self.slash = None;
+        }
+    }
+
+    fn set_page_meta(&mut self, id: &str, icon: Option<String>, cover: Option<String>) {
+        self.page_icon = icon.clone().unwrap_or_default();
+        self.page_cover = cover.clone().unwrap_or_default();
+        self.busy = true;
+        self.worker.send(Command::SetPageMeta {
+            id: id.to_owned(),
+            icon,
+            cover,
+        });
+    }
+
+    fn page_meta_ui(&mut self, ctx: &egui::Context, id: String) {
+        let mut open = true;
+        egui::Window::new("Page icon & cover")
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(430.0)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("ICON").size(10.0).color(ui.faint()));
+                ui.horizontal_wrapped(|ui| {
+                    for icon in PAGE_ICONS {
+                        if ui
+                            .selectable_label(
+                                self.page_icon == icon,
+                                egui::RichText::new(icon).size(18.0),
+                            )
+                            .clicked()
+                        {
+                            let cover = if self.page_cover.is_empty() {
+                                None
+                            } else {
+                                Some(self.page_cover.clone())
+                            };
+                            self.set_page_meta(&id, Some(icon.to_owned()), cover);
+                        }
+                    }
+                });
+                if !self.page_icon.is_empty() && ui.small_button("Remove icon").clicked() {
+                    let cover = if self.page_cover.is_empty() {
+                        None
+                    } else {
+                        Some(self.page_cover.clone())
+                    };
+                    self.set_page_meta(&id, None, cover);
+                }
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("COVER").size(10.0).color(ui.faint()));
+                ui.horizontal(|ui| {
+                    for (cover, start, end) in COVERS {
+                        let selected = self.page_cover == cover;
+                        let (rect, response) =
+                            ui.allocate_exact_size(egui::vec2(54.0, 32.0), egui::Sense::click());
+                        paint_gradient(ui.painter(), rect, start, end);
+                        ui.painter().rect_stroke(
+                            rect,
+                            egui::CornerRadius::ZERO,
+                            egui::Stroke::new(
+                                if selected { 2.0 } else { 1.0 },
+                                if selected { ui.paper() } else { ui.outline() },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        if response.clicked() {
+                            let icon = if self.page_icon.is_empty() {
+                                None
+                            } else {
+                                Some(self.page_icon.clone())
+                            };
+                            self.set_page_meta(&id, icon, Some(cover.to_owned()));
+                        }
+                    }
+                });
+                if !self.page_cover.is_empty() && ui.small_button("Remove cover").clicked() {
+                    let icon = if self.page_icon.is_empty() {
+                        None
+                    } else {
+                        Some(self.page_icon.clone())
+                    };
+                    self.set_page_meta(&id, icon, None);
+                }
+            });
+        if !open {
+            self.meta_open = false;
+        }
+    }
+
     fn outline_entries(&self) -> Vec<OutlineEntry> {
         let Some(editor) = &self.editor else {
             return Vec::new();
@@ -2249,14 +2618,30 @@ impl EnclaveApp {
     }
 
     fn editor_content(&mut self, ui: &mut egui::Ui, note: &NoteSummary) {
-        ui.add_space(6.0);
+        if let Some((start, end)) = cover_colors(&self.page_cover) {
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), 120.0),
+                egui::Sense::hover(),
+            );
+            paint_gradient(ui.painter(), rect, start, end);
+            ui.add_space(10.0);
+        } else {
+            ui.add_space(6.0);
+        }
         let mut title = self.title_edit.clone();
         ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(note.emoji.clone().unwrap_or_else(|| "▤".to_owned()))
-                    .size(20.0)
-                    .color(ui.muted()),
-            );
+            let icon = if self.page_icon.is_empty() {
+                "▤".to_owned()
+            } else {
+                self.page_icon.clone()
+            };
+            if ui
+                .add(egui::Button::new(egui::RichText::new(icon).size(20.0)).frame(false))
+                .on_hover_text("Page icon & cover")
+                .clicked()
+            {
+                self.meta_open = !self.meta_open;
+            }
             let title_width = (ui.available_width() - 76.0).max(180.0);
             let title_response = ui
                 .add_sized(
@@ -2299,6 +2684,7 @@ impl EnclaveApp {
                 .as_ref()
                 .map(|editor| editor.doc().plain_text().split_whitespace().count())
                 .unwrap_or(0);
+            let mut block_action = None;
             ui.menu_button("⋯", |ui| {
                 if ui.button("Tags…").clicked() {
                     self.tag_input = note.tags.join(", ");
@@ -2311,6 +2697,53 @@ impl EnclaveApp {
                     self.worker.send(Command::DuplicateNote(note.id.clone()));
                     ui.close();
                 }
+                ui.separator();
+                ui.add_enabled_ui(self.focused_block.is_some(), |ui| {
+                    ui.label(egui::RichText::new("BLOCK").size(10.0).color(ui.faint()));
+                    if ui.button("Move block up").clicked() {
+                        block_action = Some(BlockAction::MoveUp);
+                        ui.close();
+                    }
+                    if ui.button("Move block down").clicked() {
+                        block_action = Some(BlockAction::MoveDown);
+                        ui.close();
+                    }
+                    if ui.button("Duplicate block").clicked() {
+                        block_action = Some(BlockAction::Duplicate);
+                        ui.close();
+                    }
+                    if ui.button("Delete block").clicked() {
+                        block_action = Some(BlockAction::Delete);
+                        ui.close();
+                    }
+                    ui.menu_button("Turn into", |ui| {
+                        if ui.button("Paragraph").clicked() {
+                            block_action = Some(BlockAction::Paragraph);
+                            ui.close();
+                        }
+                        for (label, level) in [("Heading 1", 1), ("Heading 2", 2), ("Heading 3", 3)]
+                        {
+                            if ui.button(label).clicked() {
+                                block_action = Some(BlockAction::Heading(level));
+                                ui.close();
+                            }
+                        }
+                        for (label, list) in [
+                            ("Bullet list", "bulletList"),
+                            ("Numbered list", "orderedList"),
+                            ("Task list", "taskList"),
+                        ] {
+                            if ui.button(label).clicked() {
+                                block_action = Some(BlockAction::List(list));
+                                ui.close();
+                            }
+                        }
+                        if ui.button("Code block").clicked() {
+                            block_action = Some(BlockAction::Code);
+                            ui.close();
+                        }
+                    });
+                });
                 ui.separator();
                 ui.label(
                     egui::RichText::new(format!("{words} words"))
@@ -2328,6 +2761,9 @@ impl EnclaveApp {
                     ui.close();
                 }
             });
+            if let Some(action) = block_action {
+                self.apply_block_action(action);
+            }
         });
         ui.horizontal(|ui| {
             if self.saving {
@@ -2357,6 +2793,7 @@ impl EnclaveApp {
         });
         let view_input = ViewInput {
             enter: !ime_active
+                && self.slash.is_none()
                 && ui.input(|input| {
                     input.key_pressed(egui::Key::Enter) && input.modifiers.is_none()
                 }),
@@ -2395,6 +2832,7 @@ impl EnclaveApp {
         self.apply_actions(actions);
         self.focused_block = focus.path;
         self.focused_range = focus.range;
+        self.focused_rect = focus.rect;
     }
 
     fn tag_strip(&mut self, ui: &mut egui::Ui, note: &NoteSummary) {
@@ -2708,6 +3146,18 @@ impl EnclaveApp {
             }
         }
 
+        if self.meta_open {
+            if let Some(id) = self.selected.clone() {
+                self.page_meta_ui(ui.ctx(), id);
+            }
+        }
+
+        self.mark_bubble_ui(ui.ctx());
+
+        if self.slash.is_some() {
+            self.slash_ui(ui.ctx());
+        }
+
         if self.settings_open {
             self.settings_ui(ui.ctx());
         }
@@ -2818,7 +3268,9 @@ impl eframe::App for EnclaveApp {
                 self.palette_selection = 0;
             }
             if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-                if self.palette_open {
+                if self.slash.is_some() {
+                    self.slash = None;
+                } else if self.palette_open {
                     self.palette_open = false;
                     self.palette_query.clear();
                     self.palette_selection = 0;
@@ -2942,6 +3394,18 @@ fn attr_i64(node: &ProseMirrorNode, key: &str) -> Option<i64> {
 }
 
 #[derive(Clone, Copy)]
+enum BlockAction {
+    MoveUp,
+    MoveDown,
+    Duplicate,
+    Delete,
+    Paragraph,
+    Heading(u8),
+    List(&'static str),
+    Code,
+}
+
+#[derive(Clone, Copy)]
 enum TableAction {
     Insert,
     AddRow,
@@ -2993,6 +3457,7 @@ enum NoteLayout {
     List,
     Cards,
     Gallery,
+    Icons,
 }
 
 impl NoteLayout {
@@ -3000,6 +3465,7 @@ impl NoteLayout {
         match value {
             "cards" => Self::Cards,
             "gallery" => Self::Gallery,
+            "icons" => Self::Icons,
             _ => Self::List,
         }
     }
@@ -3009,6 +3475,7 @@ impl NoteLayout {
             Self::List => "list",
             Self::Cards => "cards",
             Self::Gallery => "gallery",
+            Self::Icons => "icons",
         }
     }
 
@@ -3017,6 +3484,7 @@ impl NoteLayout {
             Self::List => "List",
             Self::Cards => "Cards",
             Self::Gallery => "Gallery",
+            Self::Icons => "Icons",
         }
     }
 }
@@ -3591,6 +4059,72 @@ fn home_rail_ui(
     }
 }
 
+const PAGE_ICONS: [&str; 16] = [
+    "📄", "📝", "✅", "💡", "🎯", "📚", "🧠", "🔥", "⭐", "📌", "🗂", "🧭", "☀", "🌱", "🎨", "🔒",
+];
+
+const COVERS: [(&str, egui::Color32, egui::Color32); 6] = [
+    (
+        "grad-0",
+        egui::Color32::from_rgb(0x7C, 0x6F, 0xF0),
+        egui::Color32::from_rgb(0x4F, 0xC3, 0xF7),
+    ),
+    (
+        "grad-1",
+        egui::Color32::from_rgb(0xF0, 0xA4, 0x5C),
+        egui::Color32::from_rgb(0xF0, 0x60, 0x8C),
+    ),
+    (
+        "grad-2",
+        egui::Color32::from_rgb(0x57, 0xD3, 0xA3),
+        egui::Color32::from_rgb(0x2F, 0x9E, 0x77),
+    ),
+    (
+        "grad-3",
+        egui::Color32::from_rgb(0x8B, 0x5C, 0xF6),
+        egui::Color32::from_rgb(0xEC, 0x48, 0x99),
+    ),
+    (
+        "grad-4",
+        egui::Color32::from_rgb(0xF5, 0x9E, 0x0B),
+        egui::Color32::from_rgb(0xEF, 0x44, 0x44),
+    ),
+    (
+        "grad-5",
+        egui::Color32::from_rgb(0x3B, 0x82, 0xF6),
+        egui::Color32::from_rgb(0x06, 0xB6, 0xD4),
+    ),
+];
+
+fn cover_colors(id: &str) -> Option<(egui::Color32, egui::Color32)> {
+    COVERS
+        .iter()
+        .find(|(cover, _, _)| *cover == id)
+        .map(|(_, start, end)| (*start, *end))
+}
+
+fn paint_gradient(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    start: egui::Color32,
+    end: egui::Color32,
+) {
+    let mut mesh = egui::epaint::Mesh::default();
+    let vertex = |pos: egui::Pos2, color: egui::Color32| egui::epaint::Vertex {
+        pos,
+        uv: egui::epaint::WHITE_UV,
+        color,
+    };
+    mesh.vertices = vec![
+        vertex(rect.left_top(), start),
+        vertex(rect.right_top(), end),
+        vertex(rect.left_bottom(), start),
+        vertex(rect.right_bottom(), end),
+    ];
+    mesh.indices = vec![0, 1, 2, 2, 1, 3];
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 fn time_ago(iso: &str) -> String {
     use chrono::TimeZone;
     let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(iso) else {
@@ -3951,7 +4485,134 @@ fn note_entries(
                 ui.add_space(6.0);
             }
         }
+        NoteLayout::Icons => {
+            for chunk in notes.chunks(3) {
+                ui.columns(3, |columns| {
+                    for (index, note) in chunk.iter().enumerate() {
+                        let is_selected = selected == Some(note.id.as_str());
+                        if let Some(intent) =
+                            note_icon_tile(&mut columns[index], note, folders, is_selected)
+                        {
+                            intents.push(intent);
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+            }
+        }
     }
+}
+
+fn note_icon_tile(
+    ui: &mut egui::Ui,
+    note: &NoteSummary,
+    folders: &[FolderSummary],
+    selected: bool,
+) -> Option<HomeIntent> {
+    let mut intent = None;
+    let stroke = if selected { ui.accent() } else { ui.outline() };
+    let fill = if selected {
+        ui.accent().gamma_multiply(0.12)
+    } else {
+        ui.surface_variant()
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, stroke))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(8, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                let badge = note
+                    .emoji
+                    .clone()
+                    .or_else(|| {
+                        note.title
+                            .chars()
+                            .next()
+                            .map(|c| c.to_uppercase().to_string())
+                    })
+                    .unwrap_or_else(|| "▤".to_owned());
+                ui.label(egui::RichText::new(badge).size(24.0));
+                let title = ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&note.title)
+                            .size(11.0)
+                            .color(ui.paper()),
+                    )
+                    .truncate()
+                    .sense(egui::Sense::click()),
+                );
+                if title.clicked() {
+                    intent = Some(HomeIntent::Select(note.id.clone()));
+                }
+                title.context_menu(|ui| note_menu(ui, note, folders, &mut intent));
+            });
+        });
+    intent
+}
+
+#[derive(Clone)]
+struct SlashState {
+    path: NodePath,
+    query: String,
+    selection: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlashCommand {
+    Heading1,
+    Heading2,
+    Heading3,
+    BulletList,
+    OrderedList,
+    TaskList,
+    CodeBlock,
+    Table,
+}
+
+impl SlashCommand {
+    const ALL: [Self; 8] = [
+        Self::Heading1,
+        Self::Heading2,
+        Self::Heading3,
+        Self::BulletList,
+        Self::OrderedList,
+        Self::TaskList,
+        Self::CodeBlock,
+        Self::Table,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Heading1 => "Heading 1",
+            Self::Heading2 => "Heading 2",
+            Self::Heading3 => "Heading 3",
+            Self::BulletList => "Bullet list",
+            Self::OrderedList => "Numbered list",
+            Self::TaskList => "Task list",
+            Self::CodeBlock => "Code block",
+            Self::Table => "Table",
+        }
+    }
+}
+
+fn slash_state(editor: &Editor, path: &NodePath) -> Option<SlashState> {
+    let node = editor.doc().node(path)?;
+    if node.node_type != "paragraph" {
+        return None;
+    }
+    let text = node.inline_text();
+    let query = text.strip_prefix('/')?;
+    if query.contains(' ') || query.chars().count() > 20 {
+        return None;
+    }
+    Some(SlashState {
+        path: path.clone(),
+        query: query.to_lowercase(),
+        selection: 0,
+    })
 }
 
 struct OutlineEntry {
@@ -3964,6 +4625,7 @@ struct OutlineEntry {
 struct ViewFocus {
     path: Option<NodePath>,
     range: Option<(usize, usize)>,
+    rect: Option<egui::Rect>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -4206,6 +4868,7 @@ fn render_text_block(
             let end = range.primary.index.0.max(range.secondary.index.0);
             focus.path = Some(path.to_vec());
             focus.range = Some((start, end));
+            focus.rect = Some(response.rect);
             if tab {
                 actions.push(EditorAction::Tab {
                     path: path.to_vec(),
@@ -4505,6 +5168,27 @@ mod tests {
     }
 
     #[test]
+    fn slash_menu_only_triggers_at_the_start_of_a_paragraph() {
+        let mut editor = Editor::new(empty_doc());
+        let path = vec![0];
+        assert!(replace_text(&mut editor, &path, "/hea"));
+        let state = slash_state(&editor, &path).expect("slash state");
+        assert_eq!(state.query, "hea");
+        assert!(SlashCommand::ALL
+            .iter()
+            .any(|command| command.label().to_lowercase().contains(&state.query)));
+
+        assert!(replace_text(&mut editor, &path, "not /hea"));
+        assert!(slash_state(&editor, &path).is_none());
+
+        // A slash in a heading is not a block command.
+        let mut editor = Editor::new(empty_doc());
+        editor.set_heading_level(1);
+        assert!(replace_text(&mut editor, &path, "/hea"));
+        assert!(slash_state(&editor, &path).is_none());
+    }
+
+    #[test]
     fn built_in_templates_are_valid_documents() {
         for template in NoteTemplate::ALL {
             let Some(content) = template.content() else {
@@ -4536,6 +5220,7 @@ mod tests {
         assert!(palette_matches("New note", ""));
         assert_eq!(NoteLayout::parse("gallery"), NoteLayout::Gallery);
         assert_eq!(NoteLayout::parse("bogus"), NoteLayout::List);
+        assert_eq!(NoteLayout::parse("icons"), NoteLayout::Icons);
         assert_eq!(NoteSort::parse("title"), NoteSort::Title);
         assert_eq!(NoteSort::parse("bogus"), NoteSort::Updated);
     }

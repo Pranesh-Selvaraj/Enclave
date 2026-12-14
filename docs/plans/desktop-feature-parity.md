@@ -36,7 +36,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Folder tree: create, rename, delete, move pages | 🟡 | Sidebar folder rows with counts, create/rename/delete, per-folder page list and per-note "Move to"; nested folder hierarchy [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
 | Tags and tag filtering | ✅ | Inline tag strip on the page header with add/remove, context-menu editor, sidebar tag list with live counts and Home/palette filtering; existing `tags` block format |
 | Search: FTS, command palette entry, scoped search | ✅ | Command palette debounces FTS over titles/content with snippets and tag matching; active folder/tag scope the results |
-| Four note layouts (List/Gallery/Cards/Icons), sort orders | 🟡 | Dashboard List panel, Cards and Gallery tiles plus persisted Updated/Title/Created sort; icon layout [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Four note layouts (List/Gallery/Cards/Icons), sort orders | ✅ | Dashboard List panel, Cards, Gallery tiles and a 3-column Icons grid, with persisted Updated/Title/Created sort |
 | Trash/archive screens, undo delete | 🟡 | Sidebar Trash view with restore and confirmed permanent delete; undo snackbar after trashing [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
 | Page templates and user templates (ADR 0010) | 🟡 | Built-in Blank/Checklist/Meeting Notes/Project Plan/Daily Journal/Book Notes in the create composer; user templates [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
 | Create stack: text, checklist, folder, templates | ✅ | New page, Today's Journal, folder creation and the five built-in templates from the composer |
@@ -58,9 +58,10 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Quote/blockquote, code blocks, horizontal rules | ✅ | Render/edit; language selector [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Tables: render and edit cells | 🟡 | Render/edit, Tab/Shift+Tab navigation, insert 2 × 2 table, add/delete rows and columns; merged cells and column widths remain [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Images and PDF/file attachment blocks | 🟡 | Image placeholder only; attachment storage/sync [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Page icon, cover and emoji | 🟡 | 16 preset emoji icons and six gradient covers, stored as `icon`/`meta` blocks and reflected in the sidebar; custom images/emoji search [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Callouts, toggles, bookmarks, page embeds, video/embed blocks | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Database blocks: typed tables, kanban/list/gallery/timeline, linked databases, filters/grouping/sort | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Slash commands, bubble menu, block drag handles/menu | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Slash commands, bubble menu, block drag handles/menu | 🟡 | `/` block menu, selection bubble and a page-menu Block group (move/duplicate/delete/turn into); drag handles and inline insertion menus [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Page links `[[`, mentions `@`, backlinks | 🟡 | Backlinks rail resolves `[[title]]`, with page jump; link insertion UI/autocomplete and mentions [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
 | Table of contents/outline | ✅ | Right rail lists headings with indentation and jumps to the block |
 | Markdown source toggle, Markdown paste/input rules | 🟡 | Input rules for headings, bullet/ordered/task lists; Markdown source toggle and paste remain [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |

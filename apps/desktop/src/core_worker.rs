@@ -42,6 +42,13 @@ pub struct TagSummary {
     pub count: usize,
 }
 
+/// The decorative blocks a page can carry: an emoji icon and a cover preset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageMeta {
+    pub icon: Option<String>,
+    pub cover: Option<String>,
+}
+
 /// A page that links to the current page via `[[title]]`.
 #[derive(Debug, Clone)]
 pub struct BacklinkSummary {
@@ -75,6 +82,11 @@ pub enum Command {
     CreateNote(String),
     FindOrCreateNote(String),
     LoadBacklinks(String),
+    SetPageMeta {
+        id: String,
+        icon: Option<String>,
+        cover: Option<String>,
+    },
     CreateNoteFromTemplate {
         title: String,
         json: String,
@@ -142,6 +154,11 @@ pub enum Event {
     NoteLoaded {
         id: String,
         doc_json: Option<String>,
+        meta: PageMeta,
+    },
+    NoteMetaUpdated {
+        id: String,
+        meta: PageMeta,
     },
     NoteCreated {
         id: String,
@@ -226,10 +243,11 @@ impl CoreWorker {
                         Command::LoadNote(id) => match core.get_blocks(&id) {
                             Ok(blocks) => {
                                 let doc_json = blocks
-                                    .into_iter()
+                                    .iter()
                                     .find(|block| block.block_type == "doc")
                                     .map(|block| block.content.to_string());
-                                let _ = event_tx.send(Event::NoteLoaded { id, doc_json });
+                                let meta = page_meta(&blocks);
+                                let _ = event_tx.send(Event::NoteLoaded { id, doc_json, meta });
                             }
                             Err(error) => {
                                 let _ = event_tx.send(Event::Error(error.to_string()));
@@ -360,6 +378,86 @@ impl CoreWorker {
                                     })
                                     .collect();
                                 let _ = event_tx.send(Event::Backlinks { title, links });
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
+                        Command::SetPageMeta { id, icon, cover } => match core.get_blocks(&id) {
+                            Ok(blocks) => {
+                                let icon_block = blocks
+                                    .iter()
+                                    .find(|block| block.block_type == "icon")
+                                    .cloned();
+                                let meta_block = blocks
+                                    .iter()
+                                    .find(|block| block.block_type == "meta")
+                                    .cloned();
+                                let result = (|| -> Result<(), String> {
+                                    match icon.as_deref() {
+                                        Some(emoji) if !emoji.is_empty() => {
+                                            let block_id = icon_block
+                                                .as_ref()
+                                                .map(|block| block.id.clone())
+                                                .unwrap_or_else(|| format!("{id}-icon"));
+                                            let order = icon_block
+                                                .as_ref()
+                                                .map(|block| block.sort_order)
+                                                .unwrap_or(2.0);
+                                            core.upsert_block(
+                                                &block_id,
+                                                &id,
+                                                "icon",
+                                                serde_json::json!({ "emoji": emoji }),
+                                                order,
+                                            )
+                                            .map_err(|error| error.to_string())?;
+                                        }
+                                        _ => {
+                                            if let Some(block) = icon_block {
+                                                core.delete_block(&block.id)
+                                                    .map_err(|error| error.to_string())?;
+                                            }
+                                        }
+                                    }
+                                    match cover.as_deref() {
+                                        Some(cover) if !cover.is_empty() => {
+                                            let block_id = meta_block
+                                                .as_ref()
+                                                .map(|block| block.id.clone())
+                                                .unwrap_or_else(|| format!("{id}-meta"));
+                                            let order = meta_block
+                                                .as_ref()
+                                                .map(|block| block.sort_order)
+                                                .unwrap_or(3.0);
+                                            core.upsert_block(
+                                                &block_id,
+                                                &id,
+                                                "meta",
+                                                serde_json::json!({ "cover": cover }),
+                                                order,
+                                            )
+                                            .map_err(|error| error.to_string())?;
+                                        }
+                                        _ => {
+                                            if let Some(block) = meta_block {
+                                                core.delete_block(&block.id)
+                                                    .map_err(|error| error.to_string())?;
+                                            }
+                                        }
+                                    }
+                                    Ok(())
+                                })();
+                                match result {
+                                    Ok(()) => {
+                                        let meta = PageMeta { icon, cover };
+                                        let _ = event_tx.send(Event::NoteMetaUpdated { id, meta });
+                                        let _ = event_tx.send(notes_event(&core));
+                                    }
+                                    Err(error) => {
+                                        let _ = event_tx.send(Event::Error(error));
+                                    }
+                                }
                             }
                             Err(error) => {
                                 let _ = event_tx.send(Event::Error(error.to_string()));
@@ -562,6 +660,24 @@ impl CoreWorker {
     }
 }
 
+fn page_meta(blocks: &[core_api::Block]) -> PageMeta {
+    let icon = blocks
+        .iter()
+        .find(|block| block.block_type == "icon")
+        .and_then(|block| block.content.get("emoji"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|emoji| !emoji.is_empty())
+        .map(str::to_owned);
+    let cover = blocks
+        .iter()
+        .find(|block| block.block_type == "meta")
+        .and_then(|block| block.content.get("cover"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|cover| !cover.is_empty())
+        .map(str::to_owned);
+    PageMeta { icon, cover }
+}
+
 fn notes_event(core: &EnclaveCore) -> Event {
     let (rows, tag_rows) = match (core.home_notes(), core.get_all_tags()) {
         (Ok(rows), Ok(tags)) => (rows, tags),
@@ -645,7 +761,7 @@ fn settings_event(core: &EnclaveCore) -> Event {
         .filter(|minutes| matches!(minutes, 0 | 1 | 5 | 15 | 30))
         .unwrap_or(5);
     let layout = setting("desktop_layout")
-        .filter(|value| matches!(value.as_str(), "list" | "cards" | "gallery"))
+        .filter(|value| matches!(value.as_str(), "list" | "cards" | "gallery" | "icons"))
         .unwrap_or_else(|| "list".to_owned());
     let sort = setting("desktop_sort")
         .filter(|value| matches!(value.as_str(), "updated" | "title" | "created"))
@@ -1264,6 +1380,64 @@ mod tests {
         assert!(!valid_appearance("desktop_theme", "neon"));
         assert!(!valid_appearance("desktop_accent", "chartreuse"));
         assert!(!valid_appearance("unknown", "light"));
+    }
+
+    #[test]
+    fn worker_sets_and_clears_page_icon_and_cover() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+        worker.send(Command::CreateNote("Decorated".to_owned()));
+        let Event::NoteCreated { id } =
+            wait_for(&worker, |event| matches!(event, Event::NoteCreated { .. }))
+        else {
+            unreachable!()
+        };
+        wait_for(&worker, |event| matches!(event, Event::Notes(_)));
+
+        worker.send(Command::SetPageMeta {
+            id: id.clone(),
+            icon: Some("🎯".to_owned()),
+            cover: Some("grad-1".to_owned()),
+        });
+        let Event::NoteMetaUpdated { meta, .. } = wait_for(&worker, |event| {
+            matches!(event, Event::NoteMetaUpdated { .. })
+        }) else {
+            unreachable!()
+        };
+        assert_eq!(meta.icon.as_deref(), Some("🎯"));
+        assert_eq!(meta.cover.as_deref(), Some("grad-1"));
+
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(notes[0].emoji.as_deref(), Some("🎯"));
+
+        worker.send(Command::LoadNote(id.clone()));
+        let Event::NoteLoaded { meta, .. } =
+            wait_for(&worker, |event| matches!(event, Event::NoteLoaded { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(meta.icon.as_deref(), Some("🎯"));
+        assert_eq!(meta.cover.as_deref(), Some("grad-1"));
+
+        worker.send(Command::SetPageMeta {
+            id: id.clone(),
+            icon: None,
+            cover: None,
+        });
+        let Event::NoteMetaUpdated { meta, .. } = wait_for(&worker, |event| {
+            matches!(event, Event::NoteMetaUpdated { .. })
+        }) else {
+            unreachable!()
+        };
+        assert!(meta.icon.is_none());
+        assert!(meta.cover.is_none());
     }
 
     #[test]

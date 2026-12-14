@@ -77,10 +77,11 @@ right. Narrow windows stack the rail above the pages.
   Plan**, **Daily Journal** and **Book Notes** — and pre-fills the title from
   the chosen template when the title is still empty. Templates are plain
   ProseMirror v1 documents, so they open on Android and older vaults too.
-- The **List / Cards / Gallery** menu chooses how pages render: the old
+- The **List / Cards / Gallery / Icons** menu chooses how pages render: the old
   bordered list with icon, title, relative time and chevron; preview/tag cards;
-  or visual tiles with an emoji/initial badge. **Updated / Title / Created**
-  controls the order. Both settings are saved in the encrypted vault.
+  visual tiles with an emoji/initial badge; or a three-column icon grid.
+  **Updated / Title / Created** controls the order. Both settings are saved in
+  the encrypted vault.
 - With no pages, the empty state shows the brand mark and the main shortcuts.
 
 ## Appearance and settings
@@ -114,7 +115,13 @@ engine. The canonical document shape is
 [`core/core-db/tests/fixtures/block-schema-v1.json`](../core/core-db/tests/fixtures/block-schema-v1.json).
 
 - **Page header:** page icon, inline title, star toggle and the **⋯** action
-  menu (Tags…, Duplicate page, word count, Updated time, Move to trash).
+  menu (Tags…, Duplicate page, page info, Move to trash). With a block focused,
+  the menu adds a **Block** group: move block up/down, duplicate block, delete
+  block and **Turn into** (paragraph, headings 1–3, bullet/numbered/task list,
+  code block).
+- **Page icon & cover:** click the page icon to choose from 16 preset emoji and
+  six gradient covers; **Remove icon/cover** clears them. They are stored as the
+  existing `icon`/`meta` blocks, so the sidebar icon updates immediately.
 - **Tags:** the strip under the header shows `#tag ×` chips; click a chip to
   remove it, or type in **Add tag** and press Enter. Tags are trimmed,
   deduplicated case-insensitively, and limited to 50 per page and 64 characters
@@ -126,12 +133,16 @@ engine. The canonical document shape is
   button.
 - **Paragraphs, headings, quotes, code blocks and rules** render and edit.
 - **Marks:** select text, then use **B**, *I*, **S** or `</>` in the bottom
-  toolbar.
+  toolbar, or the floating bubble that appears above the selection.
 - **Task lists:** click the checkbox to toggle a task through the core.
 - **Lists:** put the caret in a block and use **• List**, **1. List** or
   **☑ Task** in the toolbar to create a list or change its type. In an empty
   paragraph, typing `- ` or `* ` starts a bullet list, `1. ` an ordered list,
   `[] ` or `[ ] ` a task list, and `# ` through `### ` a heading.
+- **Slash menu:** type `/` at the start of a paragraph to open the block menu.
+  Keep typing to filter (for example `/hea`), use **Up/Down** to choose and
+  **Enter** to insert; **Esc** closes it. Commands cover headings 1–3, bullet,
+  numbered and task lists, code blocks and a 2 × 2 table.
 - **Tables:** click a cell and edit it. **Tab** moves to the next cell and
   **Shift+Tab** to the previous cell, wrapping at the table edges. Cell
   navigation does not mark the note dirty or create undo history. The

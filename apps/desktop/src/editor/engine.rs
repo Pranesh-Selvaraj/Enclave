@@ -688,6 +688,72 @@ impl Editor {
         false
     }
 
+    /// Move the top-level block containing the caret one position up or down.
+    pub fn move_block(&mut self, up: bool) -> bool {
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        let Some(target) = (if up {
+            index.checked_sub(1)
+        } else {
+            Some(index + 1)
+        }) else {
+            return false;
+        };
+        if target >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        self.doc.content.swap(index, target);
+        self.selection.path[0] = target;
+        self.finish_edit(before);
+        true
+    }
+
+    /// Duplicate the top-level block containing the caret and put the caret in
+    /// the copy.
+    pub fn duplicate_block(&mut self) -> bool {
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        let Some(node) = self.doc.content.get(index).cloned() else {
+            return false;
+        };
+        let mut path = vec![index + 1];
+        path.extend(first_text_path_in_node(&node));
+        let before = self.snapshot();
+        self.doc.content.insert(index + 1, node);
+        self.selection = Selection::caret(path, 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Delete the top-level block containing the caret. The document always
+    /// keeps at least one empty paragraph.
+    pub fn delete_block(&mut self) -> bool {
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        if index >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        if self.doc.content.len() <= 1 {
+            self.doc.content[0] = ProseMirrorNode::paragraph(Vec::new());
+            self.selection = Selection::caret(vec![0], 0);
+        } else {
+            self.doc.content.remove(index);
+            let next = index.min(self.doc.content.len() - 1);
+            let mut path = vec![next];
+            if let Some(node) = self.doc.content.get(next) {
+                path.extend(first_text_path_in_node(node));
+            }
+            self.selection = Selection::caret(path, 0);
+        }
+        self.finish_edit(before);
+        true
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(previous) = self.undo.pop() else {
             return false;
@@ -1110,6 +1176,13 @@ fn single_child_list_item(
         return Some((item_path.to_vec(), list_path, *item_path.last()?));
     }
     None
+}
+
+fn first_text_path_in_node(node: &ProseMirrorNode) -> NodePath {
+    if node.is_text_block() {
+        return Vec::new();
+    }
+    first_text_block_path(node.content.as_deref().unwrap_or(&[])).unwrap_or_default()
 }
 
 fn first_text_block_path(nodes: &[ProseMirrorNode]) -> Option<NodePath> {
@@ -1790,6 +1863,53 @@ mod tests {
         let second = editor.doc().node(&[1]).expect("second block");
         assert_eq!(second.node_type, "paragraph");
         assert_eq!(second.inline_text(), " 0 editor slice");
+    }
+
+    #[test]
+    fn moves_duplicates_and_deletes_top_level_blocks() {
+        let text = |value: &str| ProseMirrorNode {
+            node_type: "text".to_owned(),
+            attrs: None,
+            content: None,
+            marks: None,
+            text: Some(value.to_owned()),
+        };
+        let doc = ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![
+                ProseMirrorNode::paragraph(vec![text("one")]),
+                ProseMirrorNode::paragraph(vec![text("two")]),
+            ],
+        };
+        let mut editor = Editor::new(doc);
+        editor.set_selection(Selection::caret(vec![0], 0));
+        assert!(editor.move_block(false));
+        assert_eq!(editor.doc().content[0].inline_text(), "two");
+        assert_eq!(editor.doc().content[1].inline_text(), "one");
+        assert_eq!(editor.selection().path, vec![1]);
+
+        assert!(editor.duplicate_block());
+        assert_eq!(editor.doc().content.len(), 3);
+        assert_eq!(editor.doc().content[2].inline_text(), "one");
+
+        assert!(editor.delete_block());
+        assert_eq!(editor.doc().content.len(), 2);
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content.len(), 3);
+    }
+
+    #[test]
+    fn deleting_the_only_block_leaves_an_empty_paragraph() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("only", None),
+            ])],
+        });
+        assert!(editor.delete_block());
+        assert_eq!(editor.doc().content.len(), 1);
+        assert_eq!(editor.doc().content[0].node_type, "paragraph");
+        assert!(editor.doc().content[0].inline_text().is_empty());
     }
 
     #[test]
