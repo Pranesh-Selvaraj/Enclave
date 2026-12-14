@@ -11,7 +11,7 @@ Last updated: 2026-12-14 — `main` is **native-only**. The Tauri/Svelte desktop
 | Rust core (`core/`) | ✅ In use | `core-db`, `core-network`, `core-api`; 77 tests; contract fixtures green; vault schema v2 rebuilds the derived FTS projection |
 | Contract (ADR 0006) | ✅ Complete | vault schema v2 (v1 FTS rebuild), block JSON v1, sync protocol v3; app boundary documented |
 | Native Android (`apps/android`) | 🟡 Feature slice | builds and unit-tests clean; gate and much of the device pass verified on a Nothing A063; remaining hardware checklist in #188 |
-| Rust desktop (`apps/desktop`) | 🟡 Feature migration | old warm-charcoal shell: brand/sidebar tree with folders, favorites, tags and trash; central Home dashboard with greeting, recent pages, quick actions and favorites; List/Cards/Gallery layouts with persisted sort; FTS command palette; page header with tags and page actions; idle auto-lock, Ctrl/Cmd+B/K/N/F/L/S; editable blocks with true bold and Markdown input rules, tables, split/merge, undo/redo, autosave; 48 tests (47 unit + smoke); whiteboard/graph/settings/AI/sync UI and IME gate next |
+| Rust desktop (`apps/desktop`) | 🟡 Feature migration | old warm-charcoal shell: brand/sidebar tree with folders, favorites, tags and trash; central Home dashboard with greeting, recent pages, quick actions and favorites; List/Cards/Gallery layouts with persisted sort; FTS command palette; page header with tags and page actions; idle auto-lock, Ctrl/Cmd+B/K/N/F/L/S; editable blocks with true bold and Markdown input rules, tables, split/merge, undo/redo, autosave; 52 tests (51 unit + smoke); whiteboard/graph/settings/AI/sync UI and IME gate next |
 | Tauri/Svelte app | 🗄️ Retired from `main` | code in Git history and `v1.15.0`; historical installers remain; no new builds |
 | Public homepage (`site/`) | ✅ Static | no framework, no third-party requests, no analytics |
 | Supply chain | ✅ Enforced | `cargo deny` on both lockfiles (advisories, licences, bans, sources), daily schedule, Actions pinned by SHA, signed SBOMs per release (ADR 0015) |
@@ -27,7 +27,10 @@ Last updated: 2026-12-14 — `main` is **native-only**. The Tauri/Svelte desktop
 - Mark toolbar (B/I/S/code), save state and a headless render test of the canonical fixture.
 - Shell migration: warm-charcoal palette and keyhole mark, sidebar brand/nav, Pages tree with Favorites/folders/root pages, tag counts, Trash view and a pinned footer (new page, command, auto-lock, lock). Ctrl/Cmd+B collapses the sidebar to a floating opener.
 - Home dashboard: greeting, Recent pages panel (old List rows or Cards/Gallery tiles), Quick actions (Today's Journal, New Page) and Favorites rail. Creating a page or journal clears folder/tag filters and opens the page.
-- Page header: page icon, inline title, favorite star, save state, inline tag chips (add/remove) and a ⋯ menu with Tags, Duplicate page, word count/updated time and Move to trash. Trash supports restore and confirmed permanent delete.
+- Page header: page icon, inline title, favorite star, outline toggle, save state, inline tag chips (add/remove) and a ⋯ menu with Tags, Duplicate page, word count/updated time and Move to trash. Trash supports restore and confirmed permanent delete.
+- Links: the right rail lists the page outline (heading levels, click to focus) and backlinks found from `[[page title]]` references, with snippets and page jumps.
+- Create flow: the title composer offers the retired app's Blank, Checklist, Meeting Notes, Project Plan, Daily Journal and Book Notes templates, seeded as block-JSON v1 documents and pre-filling the title; the checklist creates real task items.
+- Appearance: a Settings panel with Auto/Dark/Light theme, six accent presets, Narrow/Normal/Wide density and Compact/Wide/Full page width, persisted in the encrypted vault. The gate stays dark until unlock; the unlocked shell swaps palettes and accent at runtime.
 - Search is the command palette: debounced FTS over titles/content with snippets, tag matching, folder/tag scoping, recent pages on an empty query and matching actions.
 - Folder and tag management is vault-local. Deleting a folder moves its pages back to the root; tags use the existing `tags` metadata block, are trimmed and case-insensitively deduplicated, and are limited to 50 per page and 64 characters each.
 - Editor: bold text is drawn in the bundled Inter Bold face rather than recoloured; typing `# `, `## `, `### `, `- `, `* `, `1. `, `[] ` or `[ ] ` in an empty paragraph converts it to the matching heading, bullet, ordered or task list, and only when the whole paragraph is the marker. Focus is requested before rendering the converted block so the first fast follow-up character is not dropped.
@@ -42,7 +45,7 @@ Last updated: 2026-12-14 — `main` is **native-only**. The Tauri/Svelte desktop
 3. **Home and organisation:** page templates, the create-stack menu (checklist/template choices) and the icon layout ([#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236)).
 4. **Advanced surfaces:** whiteboard, databases, graph, split view ([#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238)).
 5. **AI service:** local embeddings/RAG, opt-in remote, read-only agent with app-enforced permissions ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)).
-6. **Settings/platform:** themes, backup/restore, native menus/dialogs/tray/notifications, packaging, signed updates ([#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240), [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241)).
+6. **Settings/platform:** background styles, fonts, editor font size, custom accent, backup/restore, native menus/dialogs/tray/notifications, packaging and signed updates ([#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240), [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241)).
 
 ## Native Android — done
 

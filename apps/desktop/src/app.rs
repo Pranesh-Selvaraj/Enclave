@@ -8,11 +8,89 @@ use eframe::egui;
 use zeroize::Zeroize;
 
 use crate::core_worker::{
-    Command, CoreWorker, Event, FolderSummary, NoteSummary, SearchHit, TagSummary,
+    BacklinkSummary, Command, CoreWorker, Event, FolderSummary, NoteSummary, SearchHit, TagSummary,
 };
 use crate::editor::{
     Editor, NodePath, ProseMirrorDoc, ProseMirrorMark, ProseMirrorNode, Selection,
 };
+
+/// Semantic colors for the custom-painted chrome, so the sidebar, cards and
+/// rows follow the active dark/light theme and accent instead of fixed tokens.
+trait Palette {
+    fn ui(&self) -> &egui::Ui;
+
+    fn paper(&self) -> egui::Color32 {
+        self.ui().visuals().text_color()
+    }
+    fn muted(&self) -> egui::Color32 {
+        self.ui().visuals().weak_text_color()
+    }
+    fn faint(&self) -> egui::Color32 {
+        self.ui().visuals().widgets.noninteractive.fg_stroke.color
+    }
+    fn bg(&self) -> egui::Color32 {
+        self.ui().visuals().panel_fill
+    }
+    fn surface(&self) -> egui::Color32 {
+        self.ui().visuals().window_fill
+    }
+    fn surface_variant(&self) -> egui::Color32 {
+        self.ui().visuals().widgets.inactive.bg_fill
+    }
+    fn outline(&self) -> egui::Color32 {
+        self.ui().visuals().widgets.noninteractive.bg_stroke.color
+    }
+    fn outline_strong(&self) -> egui::Color32 {
+        if self.ui().visuals().dark_mode {
+            crate::brand::OUTLINE_STRONG
+        } else {
+            crate::brand::LIGHT_OUTLINE_STRONG
+        }
+    }
+    fn accent(&self) -> egui::Color32 {
+        self.ui().visuals().hyperlink_color
+    }
+    fn on_accent(&self) -> egui::Color32 {
+        fn channel(value: u8) -> f32 {
+            let value = value as f32 / 255.0;
+            if value <= 0.03928 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        fn luminance(color: egui::Color32) -> f32 {
+            0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+        }
+        let accent = luminance(self.accent());
+        let white = 1.05 / (accent + 0.05);
+        let ink = (accent + 0.05) / 0.055;
+        if white >= ink {
+            egui::Color32::WHITE
+        } else {
+            crate::brand::ON_ACCENT
+        }
+    }
+    fn warning(&self) -> egui::Color32 {
+        self.ui().visuals().warn_fg_color
+    }
+    fn success(&self) -> egui::Color32 {
+        if self.ui().visuals().dark_mode {
+            crate::brand::SUCCESS
+        } else {
+            crate::brand::LIGHT_SUCCESS
+        }
+    }
+    fn error(&self) -> egui::Color32 {
+        self.ui().visuals().error_fg_color
+    }
+}
+
+impl Palette for egui::Ui {
+    fn ui(&self) -> &egui::Ui {
+        self
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -46,16 +124,26 @@ pub struct EnclaveApp {
     focused_range: Option<(usize, usize)>,
     pending_focus: Option<NodePath>,
     new_title: String,
+    new_note_template: NoteTemplate,
     composer_open: bool,
     composer_focus: bool,
     search_query: String,
     search_results: Vec<SearchHit>,
+    backlinks: Vec<BacklinkSummary>,
+    backlinks_title: String,
+    outline_open: bool,
     search_focus_pending: bool,
     search_last_edit: Option<Instant>,
     search_sent: String,
     archived: Vec<NoteSummary>,
     show_archive: bool,
     auto_lock_minutes: i64,
+    theme_mode: String,
+    accent: String,
+    density: String,
+    page_width: String,
+    settings_open: bool,
+    appearance_dirty: bool,
     note_layout: NoteLayout,
     note_sort: NoteSort,
     palette_open: bool,
@@ -118,16 +206,26 @@ impl EnclaveApp {
             focused_range: None,
             pending_focus: None,
             new_title: String::new(),
+            new_note_template: NoteTemplate::Blank,
             composer_open: false,
             composer_focus: false,
             search_query: String::new(),
             search_results: Vec::new(),
+            backlinks: Vec::new(),
+            backlinks_title: String::new(),
+            outline_open: true,
             search_focus_pending: false,
             search_last_edit: None,
             search_sent: String::new(),
             archived: Vec::new(),
             show_archive: false,
             auto_lock_minutes: 5,
+            theme_mode: "dark".to_owned(),
+            accent: "violet".to_owned(),
+            density: "normal".to_owned(),
+            page_width: "wide".to_owned(),
+            settings_open: false,
+            appearance_dirty: false,
             note_layout: NoteLayout::List,
             note_sort: NoteSort::Updated,
             palette_open: false,
@@ -268,6 +366,13 @@ impl EnclaveApp {
         self.worker.send(Command::Lock);
     }
 
+    fn open_composer(&mut self) {
+        self.composer_open = true;
+        self.composer_focus = true;
+        self.new_title.clear();
+        self.new_note_template = NoteTemplate::Blank;
+    }
+
     fn select_note(&mut self, id: String) {
         if self.selected.as_deref() == Some(id.as_str()) && self.editor.is_some() {
             return;
@@ -350,12 +455,11 @@ impl EnclaveApp {
                 self.show_archive = false;
                 self.active_folder = None;
                 self.active_tag = None;
-                self.composer_open = true;
-                self.composer_focus = true;
-                self.new_title.clear();
+                self.open_composer();
             }
             HomeIntent::Journal => self.play_journal(),
             HomeIntent::ShowAll => self.show_all_home = true,
+            HomeIntent::Settings => self.settings_open = !self.settings_open,
             HomeIntent::Select(id) => self.select_note(id),
             HomeIntent::ToggleFavorite(id) => {
                 self.busy = true;
@@ -529,11 +633,7 @@ impl EnclaveApp {
         self.palette_query.clear();
         self.palette_selection = 0;
         match item {
-            PaletteItem::NewNote => {
-                self.composer_open = true;
-                self.composer_focus = true;
-                self.new_title.clear();
-            }
+            PaletteItem::NewNote => self.open_composer(),
             PaletteItem::NewFolder => {
                 self.new_folder_open = true;
                 self.new_folder_name.clear();
@@ -567,7 +667,6 @@ impl EnclaveApp {
             .min_width(540.0)
             .frame(
                 egui::Frame::window(&ctx.global_style())
-                    .fill(crate::brand::SURFACE)
                     .inner_margin(egui::Margin::symmetric(14, 12)),
             )
             .show(ctx, |ui| {
@@ -631,7 +730,7 @@ impl EnclaveApp {
                 ui.label(
                     egui::RichText::new("↑↓ move · Enter run · Esc close")
                         .small()
-                        .color(crate::brand::MUTED),
+                        .color(ui.muted()),
                 );
             });
         if let Some(item) = execute {
@@ -984,6 +1083,7 @@ impl EnclaveApp {
                 self.worker.send(Command::ListTags);
                 self.worker.send(Command::ListArchived);
                 self.worker.send(Command::LoadSettings);
+                self.appearance_dirty = true;
                 self.last_activity = Instant::now();
             }
             Event::Notes(notes) => {
@@ -1034,10 +1134,25 @@ impl EnclaveApp {
                 auto_lock_minutes,
                 layout,
                 sort,
+                theme,
+                accent,
+                density,
+                page_width,
             } => {
                 self.auto_lock_minutes = auto_lock_minutes;
                 self.note_layout = NoteLayout::parse(&layout);
                 self.note_sort = NoteSort::parse(&sort);
+                self.theme_mode = theme;
+                self.accent = accent;
+                self.density = density;
+                self.page_width = page_width;
+                self.appearance_dirty = true;
+            }
+            Event::Backlinks { title, links } => {
+                if title == self.title_edit.trim() || title == self.backlinks_title {
+                    self.backlinks = links;
+                    self.backlinks_title = title;
+                }
             }
             Event::SearchResults { query, hits } => {
                 // Ignore a reply that belongs to a query the user already moved
@@ -1084,6 +1199,12 @@ impl EnclaveApp {
                         content: vec![ProseMirrorNode::paragraph(Vec::new())],
                     })),
                 };
+                self.backlinks.clear();
+                self.backlinks_title = self.title_edit.trim().to_owned();
+                if !self.backlinks_title.is_empty() {
+                    self.worker
+                        .send(Command::LoadBacklinks(self.backlinks_title.clone()));
+                }
             }
             Event::NoteCreated { id } => {
                 self.busy = false;
@@ -1094,6 +1215,13 @@ impl EnclaveApp {
             Event::TitleUpdated { id, title } => {
                 if let Some(note) = self.notes.iter_mut().find(|note| note.id == id) {
                     note.title = title.clone();
+                }
+                if self.selected.as_deref() == Some(id.as_str()) {
+                    self.backlinks.clear();
+                    self.backlinks_title = title.clone();
+                    if !title.is_empty() {
+                        self.worker.send(Command::LoadBacklinks(title.clone()));
+                    }
                 }
                 if self.title_in_flight.as_deref() == Some(title.as_str()) {
                     self.title_in_flight = None;
@@ -1197,7 +1325,7 @@ impl EnclaveApp {
         let glow_texture = self.glow_texture.id();
         let mut submitted = false;
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(crate::brand::BG))
+            .frame(egui::Frame::NONE.fill(ui.bg()))
             .show(ui, |ui| {
                 // Centre the lockup on its own at launch, then let the form
                 // grow around it while the whole group stays optically centred.
@@ -1223,7 +1351,7 @@ impl EnclaveApp {
                     ui.label(
                         egui::RichText::new("Knowledge that stays yours.")
                             .size(13.5)
-                            .color(crate::brand::MUTED.gamma_multiply(1.0 - 0.35 * form_progress)),
+                            .color(ui.muted().gamma_multiply(1.0 - 0.35 * form_progress)),
                     );
 
                     if form_progress > 0.01 {
@@ -1241,7 +1369,7 @@ impl EnclaveApp {
                                     })
                                     .size(25.0)
                                     .family(crate::brand::semibold())
-                                    .color(crate::brand::PAPER),
+                                    .color(ui.paper()),
                                 );
                                 ui.add_space(5.0);
                                 ui.label(
@@ -1251,7 +1379,7 @@ impl EnclaveApp {
                                         "A private place for everything you write."
                                     })
                                     .size(14.0)
-                                    .color(crate::brand::MUTED),
+                                    .color(ui.muted()),
                                 );
                                 ui.add_space(20.0);
 
@@ -1296,7 +1424,7 @@ impl EnclaveApp {
                                     ui.label(
                                         egui::RichText::new(error)
                                             .size(12.5)
-                                            .color(crate::brand::ERROR),
+                                            .color(ui.error()),
                                     );
                                     ui.add_space(6.0);
                                 }
@@ -1323,7 +1451,7 @@ impl EnclaveApp {
                                             "A 12-word recovery phrase comes next. Keep it offline — it is the only way back if you forget your password.",
                                         )
                                         .size(12.0)
-                                        .color(crate::brand::MUTED),
+                                        .color(ui.muted()),
                                     );
                                 }
                                 if self.gate_focus_pending {
@@ -1354,7 +1482,7 @@ impl EnclaveApp {
             egui::emath::easing::cubic_out,
         );
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(crate::brand::BG))
+            .frame(egui::Frame::NONE.fill(ui.bg()))
             .show(ui, |ui| {
                 ui.set_opacity(reveal);
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1365,7 +1493,7 @@ impl EnclaveApp {
                             egui::RichText::new("Your recovery phrase")
                                 .size(26.0)
                                 .family(crate::brand::semibold())
-                                .color(crate::brand::PAPER),
+                                .color(ui.paper()),
                         );
                         ui.add_space(6.0);
                         ui.label(
@@ -1374,7 +1502,7 @@ impl EnclaveApp {
                                 words.len()
                             ))
                             .size(14.0)
-                            .color(crate::brand::MUTED),
+                            .color(ui.muted()),
                         );
                         ui.add_space(22.0);
                         let width = ui.available_width().min(560.0);
@@ -1388,7 +1516,7 @@ impl EnclaveApp {
                                         for (column_index, word) in row.iter().enumerate() {
                                             let number = row_index * 2 + column_index + 1;
                                             egui::Frame::new()
-                                                .fill(crate::brand::SURFACE_VARIANT)
+                                                .fill(ui.surface_variant())
                                                 .corner_radius(12)
                                                 .inner_margin(egui::Margin::symmetric(14, 12))
                                                 .show(ui, |ui| {
@@ -1400,14 +1528,14 @@ impl EnclaveApp {
                                                         ui.label(
                                                             egui::RichText::new(number.to_string())
                                                                 .size(11.0)
-                                                                .color(crate::brand::MUTED),
+                                                                .color(ui.muted()),
                                                         );
                                                         ui.add_space(4.0);
                                                         ui.label(
                                                             egui::RichText::new(*word)
                                                                 .size(17.0)
                                                                 .family(crate::brand::medium())
-                                                                .color(crate::brand::PAPER),
+                                                                .color(ui.paper()),
                                                         );
                                                     });
                                                 });
@@ -1432,7 +1560,7 @@ impl EnclaveApp {
                                 "This phrase is shown once. Keep it somewhere offline.",
                             )
                             .size(12.0)
-                            .color(crate::brand::MUTED),
+                            .color(ui.muted()),
                         );
                     });
                 });
@@ -1470,13 +1598,136 @@ impl EnclaveApp {
         }
     }
 
+    fn settings_ui(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .resizable(false)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new("APPEARANCE")
+                        .size(10.0)
+                        .color(ui.faint()),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Theme");
+                    for (id, label) in [("auto", "Auto"), ("dark", "Dark"), ("light", "Light")] {
+                        if ui.selectable_label(self.theme_mode == id, label).clicked() {
+                            self.theme_mode = id.to_owned();
+                            self.appearance_dirty = true;
+                            self.worker.send(Command::SetAppearance {
+                                key: "desktop_theme".to_owned(),
+                                value: id.to_owned(),
+                            });
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Accent");
+                    for (id, label, color) in crate::brand::ACCENT_PRESETS {
+                        let selected = self.accent == id;
+                        let (rect, response) =
+                            ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+                        ui.painter().circle_filled(rect.center(), 9.0, color);
+                        if selected {
+                            ui.painter().circle_stroke(
+                                rect.center(),
+                                11.0,
+                                egui::Stroke::new(2.0, ui.paper()),
+                            );
+                        }
+                        let response = response.on_hover_text(label);
+                        if response.clicked() {
+                            self.accent = id.to_owned();
+                            self.appearance_dirty = true;
+                            self.worker.send(Command::SetAppearance {
+                                key: "desktop_accent".to_owned(),
+                                value: id.to_owned(),
+                            });
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Density");
+                    let mut density = self.density.clone();
+                    egui::ComboBox::from_id_salt("settings-density")
+                        .width(110.0)
+                        .selected_text(match density.as_str() {
+                            "narrow" => "Narrow",
+                            "wide" => "Wide",
+                            _ => "Normal",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (id, label) in
+                                [("narrow", "Narrow"), ("normal", "Normal"), ("wide", "Wide")]
+                            {
+                                ui.selectable_value(&mut density, id.to_owned(), label);
+                            }
+                        });
+                    if density != self.density {
+                        self.density = density.clone();
+                        self.appearance_dirty = true;
+                        self.worker.send(Command::SetAppearance {
+                            key: "desktop_density".to_owned(),
+                            value: density,
+                        });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Page width");
+                    let mut width = self.page_width.clone();
+                    egui::ComboBox::from_id_salt("settings-width")
+                        .width(110.0)
+                        .selected_text(match width.as_str() {
+                            "compact" => "Compact",
+                            "full" => "Full",
+                            _ => "Wide",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (id, label) in
+                                [("compact", "Compact"), ("wide", "Wide"), ("full", "Full")]
+                            {
+                                ui.selectable_value(&mut width, id.to_owned(), label);
+                            }
+                        });
+                    if width != self.page_width {
+                        self.page_width = width.clone();
+                        self.appearance_dirty = true;
+                        self.worker.send(Command::SetAppearance {
+                            key: "desktop_page_width".to_owned(),
+                            value: width,
+                        });
+                    }
+                });
+                ui.add_space(10.0);
+                ui.separator();
+                ui.label(egui::RichText::new("ABOUT").size(10.0).color(ui.faint()));
+                ui.label("Enclave desktop · local-first · encrypted at rest");
+                ui.label(
+                    egui::RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                        .size(11.0)
+                        .color(ui.muted()),
+                );
+            });
+        if !open {
+            self.settings_open = false;
+        }
+    }
+
     fn sidebar_ui(&mut self, ui: &mut egui::Ui) {
+        let sidebar_width = match self.density.as_str() {
+            "narrow" => 232.0,
+            "wide" => 300.0,
+            _ => 260.0,
+        };
         egui::Panel::left("sidebar")
             .resizable(false)
-            .default_size(260.0)
+            .default_size(sidebar_width)
             .frame(
                 egui::Frame::new()
-                    .fill(crate::brand::SURFACE)
+                    .fill(ui.surface())
                     .inner_margin(egui::Margin::symmetric(10, 10)),
             )
             .show(ui, |ui| {
@@ -1536,15 +1787,11 @@ impl EnclaveApp {
 
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("PAGES")
-                                    .size(10.0)
-                                    .color(crate::brand::FAINT),
-                            );
+                            ui.label(egui::RichText::new("PAGES").size(10.0).color(ui.faint()));
                             ui.label(
                                 egui::RichText::new(self.notes.len().to_string())
                                     .size(10.0)
-                                    .color(crate::brand::FAINT),
+                                    .color(ui.faint()),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -1564,7 +1811,7 @@ impl EnclaveApp {
                             ui.label(
                                 egui::RichText::new("Favorites")
                                     .size(10.5)
-                                    .color(crate::brand::FAINT),
+                                    .color(ui.faint()),
                             );
                             for note in favorites {
                                 let selected = self.selected.as_deref() == Some(note.id.as_str());
@@ -1625,7 +1872,7 @@ impl EnclaveApp {
                             ui.label(
                                 egui::RichText::new("No pages here yet.")
                                     .size(11.5)
-                                    .color(crate::brand::FAINT),
+                                    .color(ui.faint()),
                             );
                         }
                         for note in &pages {
@@ -1643,7 +1890,7 @@ impl EnclaveApp {
                             ui.label(
                                 egui::RichText::new("Right-click a page to add tags.")
                                     .size(10.5)
-                                    .color(crate::brand::FAINT),
+                                    .color(ui.faint()),
                             );
                         }
                         for tag in &self.tags {
@@ -1660,6 +1907,9 @@ impl EnclaveApp {
                         if nav_row(ui, &trash_label, self.show_archive).clicked() {
                             intents.push(HomeIntent::Trash);
                         }
+                        if nav_row(ui, "Settings", self.settings_open).clicked() {
+                            intents.push(HomeIntent::Settings);
+                        }
                     });
 
                 ui.separator();
@@ -1670,9 +1920,9 @@ impl EnclaveApp {
                         egui::Button::new(
                             egui::RichText::new("+  New page")
                                 .size(13.5)
-                                .color(crate::brand::PAPER),
+                                .color(ui.paper()),
                         )
-                        .fill(crate::brand::ACCENT.gamma_multiply(0.16))
+                        .fill(ui.accent().gamma_multiply(0.16))
                         .stroke(egui::Stroke::NONE)
                         .corner_radius(8),
                     )
@@ -1720,16 +1970,12 @@ impl EnclaveApp {
     fn central_ui(&mut self, ui: &mut egui::Ui) {
         let left = if self.sidebar_open { 30 } else { 58 };
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(crate::brand::BG)
-                    .inner_margin(egui::Margin {
-                        left,
-                        right: 30,
-                        top: 18,
-                        bottom: 18,
-                    }),
-            )
+            .frame(egui::Frame::new().fill(ui.bg()).inner_margin(egui::Margin {
+                left,
+                right: 30,
+                top: 18,
+                bottom: 18,
+            }))
             .show(ui, |ui| {
                 if self.show_archive {
                     self.archive_ui(ui);
@@ -1772,7 +2018,7 @@ impl EnclaveApp {
                         "Your encrypted workspace — everything stays on this device.",
                     )
                     .size(13.0)
-                    .color(crate::brand::MUTED),
+                    .color(ui.muted()),
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1853,31 +2099,27 @@ impl EnclaveApp {
                 "Archived pages stay encrypted in the vault. Restore them or delete permanently.",
             )
             .size(13.0)
-            .color(crate::brand::MUTED),
+            .color(ui.muted()),
         );
         ui.add_space(16.0);
         let archived = self.archived.clone();
         if archived.is_empty() {
-            ui.label(egui::RichText::new("The trash is empty.").color(crate::brand::FAINT));
+            ui.label(egui::RichText::new("The trash is empty.").color(ui.faint()));
             return;
         }
         egui::Frame::new()
-            .fill(crate::brand::SURFACE)
-            .stroke(egui::Stroke::new(1.0, crate::brand::OUTLINE))
+            .fill(ui.surface())
+            .stroke(egui::Stroke::new(1.0, ui.outline()))
             .corner_radius(10)
             .inner_margin(egui::Margin::symmetric(12, 8))
             .show(ui, |ui| {
                 for note in archived {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("▤")
-                                .size(12.0)
-                                .color(crate::brand::FAINT),
-                        );
+                        ui.label(egui::RichText::new("▤").size(12.0).color(ui.faint()));
                         ui.label(
                             egui::RichText::new(&note.title)
                                 .size(13.5)
-                                .color(crate::brand::PAPER),
+                                .color(ui.paper()),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Delete permanently").clicked() {
@@ -1893,14 +2135,127 @@ impl EnclaveApp {
             });
     }
 
+    fn outline_entries(&self) -> Vec<OutlineEntry> {
+        let Some(editor) = &self.editor else {
+            return Vec::new();
+        };
+        editor
+            .doc()
+            .content
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| {
+                if node.node_type != "heading" {
+                    return None;
+                }
+                let text = node.inline_text().trim().to_owned();
+                if text.is_empty() {
+                    return None;
+                }
+                Some(OutlineEntry {
+                    level: attr_i64(node, "level").unwrap_or(1).clamp(1, 6) as u8,
+                    text,
+                    path: vec![index],
+                })
+            })
+            .collect()
+    }
+
+    fn outline_ui(&mut self, ui: &mut egui::Ui) {
+        let entries = self.outline_entries();
+        let backlinks = self.backlinks.clone();
+        let mut focus = None;
+        let mut open_link = None;
+        egui::Panel::right("outline")
+            .resizable(false)
+            .default_size(230.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.surface())
+                    .inner_margin(egui::Margin::symmetric(14, 12)),
+            )
+            .show(ui, |ui| {
+                section_label(ui, "On this page", Some(entries.len()));
+                if entries.is_empty() {
+                    ui.label(
+                        egui::RichText::new("Add a heading to build an outline.")
+                            .size(11.0)
+                            .color(ui.faint()),
+                    );
+                }
+                for entry in &entries {
+                    ui.horizontal(|ui| {
+                        ui.add_space((entry.level.saturating_sub(1) as f32) * 10.0);
+                        if ui
+                            .selectable_label(false, clip_text(&entry.text, 26))
+                            .clicked()
+                        {
+                            focus = Some(entry.path.clone());
+                        }
+                    });
+                }
+                ui.add_space(14.0);
+                section_label(ui, "Backlinks", Some(backlinks.len()));
+                if backlinks.is_empty() {
+                    ui.label(
+                        egui::RichText::new("Pages that link here with [[title]] appear here.")
+                            .size(10.5)
+                            .color(ui.faint()),
+                    );
+                }
+                for link in &backlinks {
+                    if ui.selectable_label(false, &link.title).clicked() {
+                        open_link = Some(link.id.clone());
+                    }
+                    if !link.snippet.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&link.snippet)
+                                    .size(10.5)
+                                    .color(ui.muted()),
+                            )
+                            .truncate(),
+                        );
+                    }
+                    ui.add_space(3.0);
+                }
+            });
+        if let Some(path) = focus {
+            self.pending_focus = Some(path);
+        }
+        if let Some(id) = open_link {
+            self.select_note(id);
+        }
+    }
+
     fn editor_ui(&mut self, ui: &mut egui::Ui, note: &NoteSummary) {
+        let max_width = match self.page_width.as_str() {
+            "compact" => 720.0,
+            "full" => f32::INFINITY,
+            _ => 1000.0,
+        };
+        let width = ui.available_width();
+        let height = ui.available_height();
+        let target = width.min(max_width);
+        let offset = ((width - target) / 2.0).max(0.0);
+        ui.horizontal_top(|ui| {
+            ui.add_space(offset);
+            ui.allocate_ui_with_layout(
+                egui::vec2(target, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| self.editor_content(ui, note),
+            );
+        });
+    }
+
+    fn editor_content(&mut self, ui: &mut egui::Ui, note: &NoteSummary) {
         ui.add_space(6.0);
         let mut title = self.title_edit.clone();
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(note.emoji.clone().unwrap_or_else(|| "▤".to_owned()))
                     .size(20.0)
-                    .color(crate::brand::MUTED),
+                    .color(ui.muted()),
             );
             let title_width = (ui.available_width() - 76.0).max(180.0);
             let title_response = ui
@@ -1919,6 +2274,13 @@ impl EnclaveApp {
             }
             if title_response.lost_focus() {
                 self.flush_title();
+            }
+            if ui
+                .add(egui::Button::new("≡").frame(false))
+                .on_hover_text("On this page & backlinks")
+                .clicked()
+            {
+                self.outline_open = !self.outline_open;
             }
             let star = if note.is_favorite { "★" } else { "☆" };
             if ui
@@ -1953,12 +2315,12 @@ impl EnclaveApp {
                 ui.label(
                     egui::RichText::new(format!("{words} words"))
                         .size(11.0)
-                        .color(crate::brand::MUTED),
+                        .color(ui.muted()),
                 );
                 ui.label(
                     egui::RichText::new(format!("Updated {}", time_ago(&note.updated_at)))
                         .size(11.0)
-                        .color(crate::brand::FAINT),
+                        .color(ui.faint()),
                 );
                 ui.separator();
                 if ui.button("Move to trash").clicked() {
@@ -1969,22 +2331,18 @@ impl EnclaveApp {
         });
         ui.horizontal(|ui| {
             if self.saving {
-                ui.label(
-                    egui::RichText::new("Saving…")
-                        .size(11.5)
-                        .color(crate::brand::MUTED),
-                );
+                ui.label(egui::RichText::new("Saving…").size(11.5).color(ui.muted()));
             } else if self.dirty || self.title_dirty {
                 ui.label(
                     egui::RichText::new("● Unsaved")
                         .size(11.5)
-                        .color(crate::brand::WARNING),
+                        .color(ui.warning()),
                 );
             } else {
                 ui.label(
                     egui::RichText::new("● Saved")
                         .size(11.5)
-                        .color(crate::brand::SUCCESS),
+                        .color(ui.success()),
                 );
             }
         });
@@ -2049,7 +2407,7 @@ impl EnclaveApp {
                         egui::Button::new(
                             egui::RichText::new(format!("#{tag}  ×"))
                                 .size(11.5)
-                                .color(crate::brand::ACCENT),
+                                .color(ui.accent()),
                         )
                         .frame(false),
                     )
@@ -2118,6 +2476,9 @@ impl EnclaveApp {
         if self.sidebar_open {
             self.sidebar_ui(ui);
         }
+        if self.editor.is_some() && self.outline_open && !self.show_archive {
+            self.outline_ui(ui);
+        }
 
         // The editor toolbar belongs to the document area, not beneath the
         // sidebar. Creating it after the side panel keeps it inside the
@@ -2133,10 +2494,13 @@ impl EnclaveApp {
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .collapsible(false)
                 .resizable(false)
+                .min_width(460.0)
                 .show(ui.ctx(), |ui| {
                     ui.label("Title");
                     let response = ui.add(
-                        egui::TextEdit::singleline(&mut self.new_title).hint_text("Note title"),
+                        egui::TextEdit::singleline(&mut self.new_title)
+                            .hint_text("Note title")
+                            .desired_width(f32::INFINITY),
                     );
                     if self.composer_focus {
                         response.request_focus();
@@ -2147,6 +2511,31 @@ impl EnclaveApp {
                     {
                         create = true;
                     }
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("Template").size(11.0).color(ui.faint()));
+                    ui.horizontal_wrapped(|ui| {
+                        for template in NoteTemplate::ALL {
+                            let label = format!("{}  {}", template.icon(), template.label());
+                            if ui
+                                .selectable_label(self.new_note_template == template, label)
+                                .clicked()
+                            {
+                                self.new_note_template = template;
+                                let current = self.new_title.trim().to_owned();
+                                let is_template_name = NoteTemplate::ALL.iter().any(|other| {
+                                    *other != NoteTemplate::Blank && other.label() == current
+                                });
+                                if current.is_empty() || is_template_name {
+                                    self.new_title = if template == NoteTemplate::Blank {
+                                        String::new()
+                                    } else {
+                                        template.label().to_owned()
+                                    };
+                                }
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if ui.button("Create").clicked() {
                             create = true;
@@ -2158,14 +2547,27 @@ impl EnclaveApp {
                 });
             if create && !self.new_title.trim().is_empty() {
                 let title = self.new_title.trim().to_owned();
+                let template = self.new_note_template;
                 self.new_title.clear();
                 self.composer_open = false;
+                self.new_note_template = NoteTemplate::Blank;
                 self.busy = true;
-                self.worker.send(Command::CreateNote(title));
+                match template.content() {
+                    Some(json) => {
+                        self.worker.send(Command::CreateNoteFromTemplate {
+                            title,
+                            json: json.to_string(),
+                        });
+                    }
+                    None => {
+                        self.worker.send(Command::CreateNote(title));
+                    }
+                }
             }
             if cancel {
                 self.composer_open = false;
                 self.new_title.clear();
+                self.new_note_template = NoteTemplate::Blank;
             }
         }
 
@@ -2306,6 +2708,10 @@ impl EnclaveApp {
             }
         }
 
+        if self.settings_open {
+            self.settings_ui(ui.ctx());
+        }
+
         if let Some(id) = self.pending_delete.clone() {
             let title = self
                 .archived
@@ -2376,8 +2782,8 @@ impl Drop for EnclaveApp {
 }
 
 impl eframe::App for EnclaveApp {
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        crate::brand::BG.to_normalized_gamma_f32()
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2394,9 +2800,7 @@ impl eframe::App for EnclaveApp {
             if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::N))
                 && !self.composer_open
             {
-                self.composer_open = true;
-                self.composer_focus = true;
-                self.new_title.clear();
+                self.open_composer();
             }
             if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::F)) {
                 self.search_focus_pending = true;
@@ -2447,6 +2851,14 @@ impl eframe::App for EnclaveApp {
                 }
             }
         }
+        if !matches!(self.screen, Screen::Unlocked) {
+            // The vault gate stays dark: appearance lives inside the encrypted
+            // vault, so it is not known before unlock.
+            ui.ctx().set_theme(egui::ThemePreference::Dark);
+        } else if self.appearance_dirty {
+            crate::brand::apply_appearance(ui.ctx(), &self.theme_mode, &self.accent, &self.density);
+            self.appearance_dirty = false;
+        }
         if ui.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.command) {
             self.save_selected();
         }
@@ -2480,12 +2892,12 @@ impl eframe::App for EnclaveApp {
                 egui::Panel::bottom("error")
                     .frame(
                         egui::Frame::new()
-                            .fill(crate::brand::SURFACE)
+                            .fill(ui.surface())
                             .inner_margin(egui::Margin::symmetric(16, 6)),
                     )
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.colored_label(crate::brand::ERROR, error);
+                            ui.colored_label(ui.error(), error);
                             if ui.button("Dismiss").clicked() {
                                 self.error = None;
                             }
@@ -2555,6 +2967,7 @@ enum HomeIntent {
     NewNote,
     Journal,
     ShowAll,
+    Settings,
     Select(String),
     ToggleFavorite(String),
     Archive(String),
@@ -2660,6 +3073,149 @@ fn palette_matches(label: &str, query: &str) -> bool {
     label.to_lowercase().contains(&query.to_lowercase())
 }
 
+/// The retired desktop's built-in page templates, stored as ProseMirror JSON
+/// in the same document block the editor writes on save.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoteTemplate {
+    Blank,
+    Checklist,
+    Meeting,
+    Project,
+    Journal,
+    Book,
+}
+
+impl NoteTemplate {
+    const ALL: [Self; 6] = [
+        Self::Blank,
+        Self::Checklist,
+        Self::Meeting,
+        Self::Project,
+        Self::Journal,
+        Self::Book,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Blank => "Blank",
+            Self::Checklist => "Checklist",
+            Self::Meeting => "Meeting Notes",
+            Self::Project => "Project Plan",
+            Self::Journal => "Daily Journal",
+            Self::Book => "Book Notes",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Blank => "▤",
+            Self::Checklist => "☑",
+            Self::Meeting => "▦",
+            Self::Project => "◈",
+            Self::Journal => "✎",
+            Self::Book => "▭",
+        }
+    }
+
+    fn content(self) -> Option<serde_json::Value> {
+        let doc = |content: Vec<serde_json::Value>| serde_json::json!({ "type": "doc", "content": content });
+        match self {
+            Self::Blank => None,
+            Self::Checklist => Some(doc(vec![
+                tpl_heading(1, "Checklist"),
+                tpl_task(""),
+                tpl_task(""),
+                tpl_task(""),
+            ])),
+            Self::Meeting => Some(doc(vec![
+                tpl_heading(1, "Meeting Notes"),
+                tpl_paragraph("Date:  •  Attendees: "),
+                tpl_heading(2, "Agenda"),
+                tpl_bullet(""),
+                tpl_bullet(""),
+                tpl_heading(2, "Discussion"),
+                tpl_paragraph(""),
+                tpl_heading(2, "Action Items"),
+                tpl_task(""),
+                tpl_task(""),
+            ])),
+            Self::Project => Some(doc(vec![
+                tpl_heading(1, "Project Plan"),
+                tpl_paragraph("Goal: "),
+                tpl_heading(2, "Scope"),
+                tpl_bullet(""),
+                tpl_bullet(""),
+                tpl_heading(2, "Milestones"),
+                tpl_bullet(""),
+                tpl_bullet(""),
+                tpl_heading(2, "Risks"),
+                tpl_paragraph(""),
+            ])),
+            Self::Journal => Some(doc(vec![
+                tpl_heading(1, "Journal"),
+                tpl_paragraph(""),
+                tpl_heading(2, "What went well?"),
+                tpl_paragraph(""),
+                tpl_heading(2, "What could be better?"),
+                tpl_paragraph(""),
+                tpl_heading(2, "Tomorrow"),
+                tpl_task(""),
+            ])),
+            Self::Book => Some(doc(vec![
+                tpl_heading(1, "Book Notes"),
+                tpl_paragraph("Author:  •  Rating: "),
+                tpl_heading(2, "Summary"),
+                tpl_paragraph(""),
+                tpl_heading(2, "Key Quotes"),
+                tpl_bullet(""),
+                tpl_bullet(""),
+                tpl_heading(2, "My Takeaways"),
+                tpl_paragraph(""),
+            ])),
+        }
+    }
+}
+
+fn tpl_paragraph(text: &str) -> serde_json::Value {
+    if text.is_empty() {
+        serde_json::json!({ "type": "paragraph" })
+    } else {
+        serde_json::json!({
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": text }]
+        })
+    }
+}
+
+fn tpl_heading(level: u8, text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "heading",
+        "attrs": { "level": level },
+        "content": [{ "type": "text", "text": text }]
+    })
+}
+
+fn tpl_bullet(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "bulletList",
+        "content": [{
+            "type": "listItem",
+            "content": [tpl_paragraph(text)]
+        }]
+    })
+}
+
+fn tpl_task(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "taskList",
+        "content": [{
+            "type": "taskItem",
+            "attrs": { "checked": false },
+            "content": [tpl_paragraph(text)]
+        }]
+    })
+}
+
 fn auto_lock_label(minutes: i64) -> &'static str {
     match minutes {
         0 => "Off",
@@ -2687,13 +3243,13 @@ fn section_label(ui: &mut egui::Ui, title: &str, count: Option<usize>) {
         ui.label(
             egui::RichText::new(title.to_uppercase())
                 .size(10.0)
-                .color(crate::brand::FAINT),
+                .color(ui.faint()),
         );
         if let Some(count) = count {
             ui.label(
                 egui::RichText::new(count.to_string())
                     .size(10.0)
-                    .color(crate::brand::FAINT),
+                    .color(ui.faint()),
             );
         }
     });
@@ -2701,12 +3257,14 @@ fn section_label(ui: &mut egui::Ui, title: &str, count: Option<usize>) {
 }
 
 fn nav_row(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), ui.spacing().interact_size.y + 4.0),
+        egui::Sense::click(),
+    );
     let fill = if active {
-        crate::brand::ACCENT.gamma_multiply(0.14)
+        ui.accent().gamma_multiply(0.14)
     } else if response.hovered() {
-        crate::brand::SURFACE_VARIANT
+        ui.surface_variant()
     } else {
         egui::Color32::TRANSPARENT
     };
@@ -2717,11 +3275,7 @@ fn nav_row(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
         egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::new(13.5, crate::brand::medium()),
-        if active {
-            crate::brand::PAPER
-        } else {
-            crate::brand::MUTED
-        },
+        if active { ui.paper() } else { ui.muted() },
     );
     response
 }
@@ -2734,13 +3288,15 @@ fn sidebar_note_row(
     salt: &'static str,
 ) -> Option<HomeIntent> {
     let mut intent = None;
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 27.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), ui.spacing().interact_size.y + 1.0),
+        egui::Sense::click(),
+    );
     let hovered = response.hovered();
     let fill = if selected {
-        crate::brand::ACCENT.gamma_multiply(0.14)
+        ui.accent().gamma_multiply(0.14)
     } else if hovered {
-        crate::brand::SURFACE_VARIANT
+        ui.surface_variant()
     } else {
         egui::Color32::TRANSPARENT
     };
@@ -2756,11 +3312,11 @@ fn sidebar_note_row(
         leading,
         egui::FontId::new(12.0, crate::brand::medium()),
         if note.is_favorite {
-            crate::brand::WARNING
+            ui.warning()
         } else if selected {
-            crate::brand::ACCENT
+            ui.accent()
         } else {
-            crate::brand::FAINT
+            ui.faint()
         },
     );
     let max_chars = (((rect.width() - 64.0) / 6.7).max(6.0)) as usize;
@@ -2770,9 +3326,9 @@ fn sidebar_note_row(
         clip_text(&note.title, max_chars),
         egui::FontId::new(13.0, crate::brand::medium()),
         if selected || hovered {
-            crate::brand::PAPER
+            ui.paper()
         } else {
-            crate::brand::MUTED
+            ui.muted()
         },
     );
     let star_rect = egui::Rect::from_center_size(
@@ -2785,11 +3341,8 @@ fn sidebar_note_row(
         egui::Sense::click(),
     );
     if star_response.hovered() {
-        ui.painter().rect_filled(
-            star_rect,
-            egui::CornerRadius::same(6),
-            crate::brand::SURFACE_VARIANT,
-        );
+        ui.painter()
+            .rect_filled(star_rect, egui::CornerRadius::same(6), ui.surface_variant());
     }
     ui.painter().text(
         star_rect.center(),
@@ -2797,9 +3350,9 @@ fn sidebar_note_row(
         if note.is_favorite { "★" } else { "☆" },
         egui::FontId::new(12.0, crate::brand::medium()),
         if note.is_favorite {
-            crate::brand::WARNING
+            ui.warning()
         } else {
-            crate::brand::FAINT
+            ui.faint()
         },
     );
     if star_response.clicked() {
@@ -2817,12 +3370,14 @@ fn sidebar_folder_row(
     count: usize,
     active: bool,
 ) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+        egui::Sense::click(),
+    );
     let fill = if active {
-        crate::brand::ACCENT.gamma_multiply(0.14)
+        ui.accent().gamma_multiply(0.14)
     } else if response.hovered() {
-        crate::brand::SURFACE_VARIANT
+        ui.surface_variant()
     } else {
         egui::Color32::TRANSPARENT
     };
@@ -2833,7 +3388,7 @@ fn sidebar_folder_row(
         egui::Align2::LEFT_CENTER,
         if active { "▾" } else { "▸" },
         egui::FontId::new(11.0, crate::brand::medium()),
-        crate::brand::FAINT,
+        ui.faint(),
     );
     let max_chars = (((rect.width() - 70.0) / 6.7).max(6.0)) as usize;
     painter.text(
@@ -2841,25 +3396,30 @@ fn sidebar_folder_row(
         egui::Align2::LEFT_CENTER,
         clip_text(&folder.name, max_chars),
         egui::FontId::new(13.0, crate::brand::medium()),
-        crate::brand::MUTED,
+        ui.muted(),
     );
     painter.text(
         egui::pos2(rect.right() - 10.0, rect.center().y),
         egui::Align2::RIGHT_CENTER,
         count.to_string(),
         egui::FontId::new(10.5, crate::brand::medium()),
-        crate::brand::FAINT,
+        ui.faint(),
     );
     response
 }
 
 fn tag_row(ui: &mut egui::Ui, name: &str, count: usize, active: bool) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(
+            ui.available_width(),
+            (ui.spacing().interact_size.y - 2.0).max(20.0),
+        ),
+        egui::Sense::click(),
+    );
     let fill = if active {
-        crate::brand::ACCENT.gamma_multiply(0.14)
+        ui.accent().gamma_multiply(0.14)
     } else if response.hovered() {
-        crate::brand::SURFACE_VARIANT
+        ui.surface_variant()
     } else {
         egui::Color32::TRANSPARENT
     };
@@ -2870,40 +3430,32 @@ fn tag_row(ui: &mut egui::Ui, name: &str, count: usize, active: bool) -> egui::R
         egui::Align2::LEFT_CENTER,
         "#",
         egui::FontId::new(12.0, crate::brand::semibold()),
-        crate::brand::ACCENT,
+        ui.accent(),
     );
     painter.text(
         egui::pos2(rect.left() + 20.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         clip_text(name, ((rect.width() - 60.0) / 6.7).max(4.0) as usize),
         egui::FontId::new(12.5, crate::brand::medium()),
-        crate::brand::MUTED,
+        ui.muted(),
     );
     painter.text(
         egui::pos2(rect.right() - 9.0, rect.center().y),
         egui::Align2::RIGHT_CENTER,
         count.to_string(),
         egui::FontId::new(10.5, crate::brand::medium()),
-        crate::brand::FAINT,
+        ui.faint(),
     );
     response
 }
 
 fn quick_button(ui: &mut egui::Ui, label: &str, primary: bool, width: f32) -> bool {
-    let fill = if primary {
-        crate::brand::ACCENT
-    } else {
-        crate::brand::SURFACE
-    };
-    let color = if primary {
-        crate::brand::ON_ACCENT
-    } else {
-        crate::brand::PAPER
-    };
+    let fill = if primary { ui.accent() } else { ui.surface() };
+    let color = if primary { ui.on_accent() } else { ui.paper() };
     let stroke = if primary {
         egui::Stroke::NONE
     } else {
-        egui::Stroke::new(1.0, crate::brand::OUTLINE)
+        egui::Stroke::new(1.0, ui.outline())
     };
     ui.add_sized(
         [width, 38.0],
@@ -2930,8 +3482,8 @@ fn home_actions_row(ui: &mut egui::Ui, intents: &mut Vec<HomeIntent>) {
 
 fn home_empty_ui(ui: &mut egui::Ui) {
     egui::Frame::new()
-        .fill(crate::brand::SURFACE)
-        .stroke(egui::Stroke::new(1.0, crate::brand::OUTLINE_STRONG))
+        .fill(ui.surface())
+        .stroke(egui::Stroke::new(1.0, ui.outline_strong()))
         .corner_radius(14)
         .inner_margin(egui::Margin::symmetric(24, 26))
         .show(ui, |ui| {
@@ -2950,7 +3502,7 @@ fn home_empty_ui(ui: &mut egui::Ui) {
                         "Create your first page or start today's journal. Everything is encrypted and stored locally.",
                     )
                     .size(13.0)
-                    .color(crate::brand::MUTED),
+                    .color(ui.muted()),
                 );
                 ui.add_space(16.0);
                 for tip in [
@@ -2962,7 +3514,7 @@ fn home_empty_ui(ui: &mut egui::Ui) {
                     ui.label(
                         egui::RichText::new(tip)
                             .size(12.0)
-                            .color(crate::brand::FAINT),
+                            .color(ui.faint()),
                     );
                 }
             });
@@ -3029,7 +3581,7 @@ fn home_rail_ui(
         ui.label(
             egui::RichText::new("Star a page to keep it here.")
                 .size(11.5)
-                .color(crate::brand::FAINT),
+                .color(ui.faint()),
         );
     }
     for note in favorites.iter().take(10) {
@@ -3072,17 +3624,19 @@ fn home_list_row(
     selected: bool,
     last: bool,
 ) -> Option<HomeIntent> {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), ui.spacing().interact_size.y + 14.0),
+        egui::Sense::click(),
+    );
     let hovered = response.hovered();
     if selected || hovered {
         ui.painter().rect_filled(
             rect,
             egui::CornerRadius::same(6),
             if selected {
-                crate::brand::ACCENT.gamma_multiply(0.12)
+                ui.accent().gamma_multiply(0.12)
             } else {
-                crate::brand::SURFACE_VARIANT
+                ui.surface_variant()
             },
         );
     }
@@ -3093,9 +3647,9 @@ fn home_list_row(
         if note.is_favorite { "★" } else { "▤" },
         egui::FontId::new(13.0, crate::brand::medium()),
         if note.is_favorite {
-            crate::brand::WARNING
+            ui.warning()
         } else {
-            crate::brand::FAINT
+            ui.faint()
         },
     );
     let max_chars = (((rect.width() - 170.0) / 6.8).max(8.0)) as usize;
@@ -3104,27 +3658,27 @@ fn home_list_row(
         egui::Align2::LEFT_CENTER,
         clip_text(&note.title, max_chars),
         egui::FontId::new(13.5, crate::brand::medium()),
-        crate::brand::PAPER,
+        ui.paper(),
     );
     painter.text(
         egui::pos2(rect.right() - 28.0, rect.center().y),
         egui::Align2::RIGHT_CENTER,
         time_ago(&note.updated_at),
         egui::FontId::new(11.5, crate::brand::medium()),
-        crate::brand::FAINT,
+        ui.faint(),
     );
     painter.text(
         egui::pos2(rect.right() - 10.0, rect.center().y),
         egui::Align2::CENTER_CENTER,
         "›",
         egui::FontId::new(14.0, crate::brand::medium()),
-        crate::brand::FAINT,
+        ui.faint(),
     );
     if !last {
         painter.hline(
             (rect.left() + 12.0)..=(rect.right() - 12.0),
             rect.bottom() - 0.5,
-            egui::Stroke::new(1.0, crate::brand::OUTLINE),
+            egui::Stroke::new(1.0, ui.outline()),
         );
     }
     if response.clicked() {
@@ -3143,15 +3697,11 @@ fn note_card(
     selected: bool,
 ) -> Option<HomeIntent> {
     let mut intent = None;
-    let stroke = if selected {
-        crate::brand::ACCENT
-    } else {
-        crate::brand::OUTLINE
-    };
+    let stroke = if selected { ui.accent() } else { ui.outline() };
     let fill = if selected {
-        crate::brand::ACCENT.gamma_multiply(0.14)
+        ui.accent().gamma_multiply(0.14)
     } else {
-        crate::brand::SURFACE_VARIANT
+        ui.surface_variant()
     };
     egui::Frame::new()
         .fill(fill)
@@ -3196,12 +3746,8 @@ fn note_card(
             });
             if !note.preview.is_empty() {
                 ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&note.preview)
-                            .small()
-                            .color(crate::brand::MUTED),
-                    )
-                    .truncate(),
+                    egui::Label::new(egui::RichText::new(&note.preview).small().color(ui.muted()))
+                        .truncate(),
                 );
             }
             if !note.tags.is_empty() {
@@ -3211,11 +3757,7 @@ fn note_card(
                     .map(|tag| format!("#{tag}"))
                     .collect::<Vec<_>>()
                     .join("  ");
-                ui.label(
-                    egui::RichText::new(tags)
-                        .small()
-                        .color(crate::brand::ACCENT),
-                );
+                ui.label(egui::RichText::new(tags).small().color(ui.accent()));
             }
         });
     intent
@@ -3230,15 +3772,11 @@ fn note_tile(
     selected: bool,
 ) -> Option<HomeIntent> {
     let mut intent = None;
-    let stroke = if selected {
-        crate::brand::ACCENT
-    } else {
-        crate::brand::OUTLINE
-    };
+    let stroke = if selected { ui.accent() } else { ui.outline() };
     let fill = if selected {
-        crate::brand::ACCENT.gamma_multiply(0.14)
+        ui.accent().gamma_multiply(0.14)
     } else {
-        crate::brand::SURFACE_VARIANT
+        ui.surface_variant()
     };
     egui::Frame::new()
         .fill(fill)
@@ -3263,14 +3801,14 @@ fn note_tile(
                 ui.painter().rect_filled(
                     rect,
                     egui::CornerRadius::same(9),
-                    crate::brand::ACCENT.gamma_multiply(0.20),
+                    ui.accent().gamma_multiply(0.20),
                 );
                 ui.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     badge,
                     egui::FontId::new(16.0, crate::brand::semibold()),
-                    crate::brand::ACCENT,
+                    ui.accent(),
                 );
                 let width = ui.available_width();
                 ui.vertical(|ui| {
@@ -3308,9 +3846,7 @@ fn note_tile(
                     if !note.preview.is_empty() {
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(&note.preview)
-                                    .small()
-                                    .color(crate::brand::MUTED),
+                                egui::RichText::new(&note.preview).small().color(ui.muted()),
                             )
                             .truncate(),
                         );
@@ -3322,11 +3858,7 @@ fn note_tile(
                             .map(|tag| format!("#{tag}"))
                             .collect::<Vec<_>>()
                             .join("  ");
-                        ui.label(
-                            egui::RichText::new(tags)
-                                .small()
-                                .color(crate::brand::ACCENT),
-                        );
+                        ui.label(egui::RichText::new(tags).small().color(ui.accent()));
                     }
                 });
             });
@@ -3386,8 +3918,8 @@ fn note_entries(
     match layout {
         NoteLayout::List => {
             egui::Frame::new()
-                .fill(crate::brand::SURFACE)
-                .stroke(egui::Stroke::new(1.0, crate::brand::OUTLINE))
+                .fill(ui.surface())
+                .stroke(egui::Stroke::new(1.0, ui.outline()))
                 .corner_radius(10)
                 .inner_margin(egui::Margin::symmetric(2, 4))
                 .show(ui, |ui| {
@@ -3420,6 +3952,12 @@ fn note_entries(
             }
         }
     }
+}
+
+struct OutlineEntry {
+    level: u8,
+    text: String,
+    path: NodePath,
 }
 
 #[derive(Default)]
@@ -3964,6 +4502,23 @@ mod tests {
             node_type: "doc".to_owned(),
             content: vec![ProseMirrorNode::paragraph(Vec::new())],
         }
+    }
+
+    #[test]
+    fn built_in_templates_are_valid_documents() {
+        for template in NoteTemplate::ALL {
+            let Some(content) = template.content() else {
+                continue;
+            };
+            let doc = ProseMirrorDoc::from_json_str(&content.to_string())
+                .unwrap_or_else(|error| panic!("{} template: {error}", template.label()));
+            assert!(
+                !doc.content.is_empty(),
+                "{} template has content",
+                template.label()
+            );
+        }
+        assert!(NoteTemplate::Blank.content().is_none());
     }
 
     #[test]

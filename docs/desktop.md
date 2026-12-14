@@ -33,7 +33,8 @@ The gate opens with the Enclave lockup, then reveals the form.
 - **Returning:** enter the password and select **Unlock**, or press Enter.
 - The password has no length policy in the core. A longer password is harder to
   guess; the app does not impose a PIN-style rule.
-- The desktop gate is currently password-only and dark-theme only. Android's
+- The desktop gate is password-only and always dark. Appearance settings live
+  inside the encrypted vault, so they are applied only after unlock. Android's
   PIN mode, restore and forgotten-password flows are not wired into the desktop
   UI yet.
 - **Lock** in the sidebar footer saves the open note and returns to the gate.
@@ -71,12 +72,32 @@ right. Narrow windows stack the rail above the pages.
 
 - **Today's Journal** opens or creates the page titled with today's local date
   (`YYYY-MM-DD`).
-- **New Page** opens the title composer.
+- **New Page** opens the title composer. The composer offers the retired app's
+  five templates — **Blank**, **Checklist**, **Meeting Notes**, **Project
+  Plan**, **Daily Journal** and **Book Notes** — and pre-fills the title from
+  the chosen template when the title is still empty. Templates are plain
+  ProseMirror v1 documents, so they open on Android and older vaults too.
 - The **List / Cards / Gallery** menu chooses how pages render: the old
   bordered list with icon, title, relative time and chevron; preview/tag cards;
   or visual tiles with an emoji/initial badge. **Updated / Title / Created**
   controls the order. Both settings are saved in the encrypted vault.
 - With no pages, the empty state shows the brand mark and the main shortcuts.
+
+## Appearance and settings
+
+Open **Settings** in the sidebar. Appearance is stored in the encrypted vault and
+restored after unlock:
+
+- **Theme:** Auto (follows the OS), Dark, or Light.
+- **Accent:** Violet, Blue, Green, Teal, Orange or Red. Primary buttons choose
+  white or dark ink by WCAG contrast.
+- **Density:** Narrow, Normal or Wide — sidebar width and control spacing.
+- **Page width:** Compact, Wide or Full — the centred editor column.
+- **About:** product line and version.
+
+The locked gate stays dark because the theme lives inside the vault; a light
+theme is applied as soon as the vault unlocks. Background styles, custom accent
+hex, fonts, OLED and reduced motion are not implemented yet.
 
 ## Command palette
 
@@ -98,6 +119,11 @@ engine. The canonical document shape is
   remove it, or type in **Add tag** and press Enter. Tags are trimmed,
   deduplicated case-insensitively, and limited to 50 per page and 64 characters
   each.
+- **On this page / Backlinks:** the **≡** button toggles a right rail. **On this
+  page** lists headings (indented by level) and focuses the block on click.
+  **Backlinks** lists pages containing `[[this page title]]`, with a snippet;
+  click one to open it. The rail is on by default and closes with the same
+  button.
 - **Paragraphs, headings, quotes, code blocks and rules** render and edit.
 - **Marks:** select text, then use **B**, *I*, **S** or `</>` in the bottom
   toolbar.

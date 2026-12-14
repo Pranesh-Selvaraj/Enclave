@@ -38,8 +38,8 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Search: FTS, command palette entry, scoped search | ✅ | Command palette debounces FTS over titles/content with snippets and tag matching; active folder/tag scope the results |
 | Four note layouts (List/Gallery/Cards/Icons), sort orders | 🟡 | Dashboard List panel, Cards and Gallery tiles plus persisted Updated/Title/Created sort; icon layout [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
 | Trash/archive screens, undo delete | 🟡 | Sidebar Trash view with restore and confirmed permanent delete; undo snackbar after trashing [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Page templates and user templates (ADR 0010) | ⬜ | [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Create stack: text, checklist, folder, templates | 🟡 | New page, Today's Journal, folder creation and text notes; checklist/template choices [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Page templates and user templates (ADR 0010) | 🟡 | Built-in Blank/Checklist/Meeting Notes/Project Plan/Daily Journal/Book Notes in the create composer; user templates [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Create stack: text, checklist, folder, templates | ✅ | New page, Today's Journal, folder creation and the five built-in templates from the composer |
 | Command palette and keyboard shortcuts | 🟡 | Ctrl/Cmd+K palette with FTS pages, snippets, tag matches and actions (page, folder, trash, lock); Ctrl/Cmd+N/F/B/L/S and Esc; import/export/sync/settings/theme commands and a shortcuts dialog remain [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 | Split view with autosaving panes | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 | Desktop wallpaper widget / tray quick capture | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
@@ -61,8 +61,8 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Callouts, toggles, bookmarks, page embeds, video/embed blocks | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Database blocks: typed tables, kanban/list/gallery/timeline, linked databases, filters/grouping/sort | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Slash commands, bubble menu, block drag handles/menu | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Page links `[[`, mentions `@`, backlinks | 🟡 | Core backlinks; UI [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Table of contents/outline | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Page links `[[`, mentions `@`, backlinks | 🟡 | Backlinks rail resolves `[[title]]`, with page jump; link insertion UI/autocomplete and mentions [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Table of contents/outline | ✅ | Right rail lists headings with indentation and jumps to the block |
 | Markdown source toggle, Markdown paste/input rules | 🟡 | Input rules for headings, bullet/ordered/task lists; Markdown source toggle and paste remain [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Markdown/HTML export, per-page import/export | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Copy/paste rich text, images, files; clipboard HTML sanitization | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
@@ -112,10 +112,10 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 
 | Feature | Status | Where it lands / issue |
 | --- | --- | --- |
-| Auto/light/dark/Monochrome, accent presets, custom accent | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| Background styles (Matte/Soft glow/Glass), corners, fonts, density, OLED, reduced motion | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| Editor font size/page width | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| Backup/restore settings, update channel, About | 🟡 | Core version/updater pieces; UI [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Auto/light/dark/Monochrome, accent presets, custom accent | 🟡 | Auto/Dark/Light plus six accessible accent presets (violet/blue/green/teal/orange/red); Monochrome and custom hex [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Background styles (Matte/Soft glow/Glass), corners, fonts, density, OLED, reduced motion | 🟡 | Narrow/Normal/Wide density; background styles, corner presets, fonts, OLED and reduced motion [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Editor font size/page width | 🟡 | Compact/Wide/Full page width; editor font-size presets [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Backup/restore settings, update channel, About | 🟡 | Settings panel shows About/version; backup/restore and update channel [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Native menus, file dialogs, drag-and-drop, notifications, global shortcuts | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Tray/wallpaper widget, quick capture | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Signed installers (.deb/.AppImage, .msi/NSIS, .dmg) and notarisation | ⬜ | [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241) |

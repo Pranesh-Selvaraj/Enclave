@@ -29,6 +29,39 @@ pub const ERROR: Color32 = Color32::from_rgb(0xE0, 0x65, 0x5B);
 pub const WARNING: Color32 = Color32::from_rgb(0xD9, 0xA8, 0x51);
 pub const SUCCESS: Color32 = Color32::from_rgb(0x6F, 0xB9, 0x86);
 
+// Warm-paper light theme.
+pub const LIGHT_BG: Color32 = Color32::from_rgb(0xF1, 0xED, 0xE5);
+pub const LIGHT_SURFACE: Color32 = Color32::from_rgb(0xFA, 0xF7, 0xF1);
+pub const LIGHT_SURFACE_VARIANT: Color32 = Color32::from_rgb(0xEB, 0xE5, 0xDB);
+pub const LIGHT_SURFACE_ACTIVE: Color32 = Color32::from_rgb(0xE2, 0xDB, 0xCF);
+pub const LIGHT_INSET: Color32 = Color32::from_rgb(0xE6, 0xE0, 0xD5);
+pub const LIGHT_TEXT: Color32 = Color32::from_rgb(0x21, 0x1D, 0x17);
+pub const LIGHT_MUTED: Color32 = Color32::from_rgb(0x5D, 0x55, 0x49);
+pub const LIGHT_FAINT: Color32 = Color32::from_rgb(0x67, 0x5F, 0x52);
+pub const LIGHT_OUTLINE: Color32 = Color32::from_rgb(0xDD, 0xD6, 0xC9);
+pub const LIGHT_OUTLINE_STRONG: Color32 = Color32::from_rgb(0xC8, 0xC0, 0xB0);
+pub const LIGHT_ERROR: Color32 = Color32::from_rgb(0xB6, 0x4A, 0x3F);
+pub const LIGHT_WARNING: Color32 = Color32::from_rgb(0x8E, 0x6C, 0x18);
+pub const LIGHT_SUCCESS: Color32 = Color32::from_rgb(0x39, 0x7D, 0x53);
+
+/// The retired app's accent presets.
+pub const ACCENT_PRESETS: [(&str, &str, Color32); 6] = [
+    ("violet", "Violet", Color32::from_rgb(0x8B, 0x7C, 0xF6)),
+    ("blue", "Blue", Color32::from_rgb(0x4F, 0x8E, 0xF7)),
+    ("green", "Green", Color32::from_rgb(0x2F, 0xBF, 0x71)),
+    ("teal", "Teal", Color32::from_rgb(0x2B, 0xB6, 0xB6)),
+    ("orange", "Orange", Color32::from_rgb(0xE8, 0x87, 0x3A)),
+    ("red", "Red", Color32::from_rgb(0xE5, 0x53, 0x4B)),
+];
+
+pub fn accent_color(id: &str) -> Color32 {
+    ACCENT_PRESETS
+        .iter()
+        .find(|(preset, _, _)| *preset == id)
+        .map(|(_, _, color)| *color)
+        .unwrap_or(ACCENT)
+}
+
 pub const LOCKUP_RATIO: f32 = 347.1 / 48.0;
 
 pub fn semibold() -> FontFamily {
@@ -41,16 +74,21 @@ pub fn semibold() -> FontFamily {
 pub fn mark(ui: &mut Ui, size: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Enclave"));
+    let (tile, keyhole) = if ui.visuals().dark_mode {
+        (PAPER, BG)
+    } else {
+        (LIGHT_TEXT, LIGHT_SURFACE)
+    };
     let painter = ui.painter();
-    painter.rect_filled(rect, egui::CornerRadius::same((size * 0.225) as u8), PAPER);
+    painter.rect_filled(rect, egui::CornerRadius::same((size * 0.225) as u8), tile);
     let head = egui::pos2(rect.center().x, rect.top() + size * 0.375);
-    painter.circle_filled(head, size * 0.30, BG);
-    painter.circle_filled(head, size * 0.104, PAPER);
+    painter.circle_filled(head, size * 0.30, keyhole);
+    painter.circle_filled(head, size * 0.104, tile);
     let stem = egui::Rect::from_min_max(
         egui::pos2(rect.left() + size * 0.354, rect.top() + size * 0.566),
         egui::pos2(rect.right() - size * 0.354, rect.bottom() - size * 0.10),
     );
-    painter.rect_filled(stem, egui::CornerRadius::same((size * 0.06) as u8), BG);
+    painter.rect_filled(stem, egui::CornerRadius::same((size * 0.06) as u8), keyhole);
     response
 }
 
@@ -124,9 +162,7 @@ pub fn install(ctx: &egui::Context) {
     );
     ctx.set_fonts(fonts);
 
-    ctx.set_theme(egui::ThemePreference::Dark);
     let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
-    style.visuals = visuals();
     style
         .text_styles
         .insert(TextStyle::Body, FontId::new(15.0, FontFamily::Proportional));
@@ -137,45 +173,110 @@ pub fn install(ctx: &egui::Context) {
     style
         .text_styles
         .insert(TextStyle::Heading, FontId::new(26.0, semibold()));
-    style.spacing.item_spacing = Vec2::new(10.0, 8.0);
-    style.spacing.button_padding = Vec2::new(12.0, 7.0);
-    style.spacing.interact_size = Vec2::new(0.0, 26.0);
     style.spacing.scroll.bar_width = 8.0;
     style.spacing.scroll.floating = true;
     ctx.set_style_of(egui::Theme::Dark, style.clone());
     ctx.set_style_of(egui::Theme::Light, style);
+    apply_appearance(ctx, "dark", "violet", "normal");
 }
 
-fn visuals() -> egui::Visuals {
+/// Apply the persisted appearance to both egui themes and switch the active
+/// one. The gate forces dark independently, so this only runs while unlocked.
+pub fn apply_appearance(ctx: &egui::Context, mode: &str, accent_id: &str, density: &str) {
+    let accent = accent_color(accent_id);
+    let (item_x, item_y, pad_x, pad_y, row) = match density {
+        "narrow" => (8.0, 5.0, 10.0, 5.0, 24.0),
+        "wide" => (12.0, 10.0, 14.0, 9.0, 30.0),
+        _ => (10.0, 8.0, 12.0, 7.0, 26.0),
+    };
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let mut style = (*ctx.style_of(theme)).clone();
+        style.visuals = match theme {
+            egui::Theme::Dark => dark_visuals(accent),
+            egui::Theme::Light => light_visuals(accent),
+        };
+        style.spacing.item_spacing = Vec2::new(item_x, item_y);
+        style.spacing.button_padding = Vec2::new(pad_x, pad_y);
+        style.spacing.interact_size = Vec2::new(0.0, row);
+        ctx.set_style_of(theme, style);
+    }
+    ctx.set_theme(match mode {
+        "light" => egui::ThemePreference::Light,
+        "auto" => egui::ThemePreference::System,
+        _ => egui::ThemePreference::Dark,
+    });
+    ctx.request_repaint();
+}
+
+fn dark_visuals(accent: Color32) -> egui::Visuals {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG;
     visuals.window_fill = SURFACE;
     visuals.extreme_bg_color = INSET;
     visuals.faint_bg_color = SURFACE_VARIANT;
     visuals.override_text_color = Some(PAPER);
-    visuals.hyperlink_color = ACCENT;
+    visuals.weak_text_color = Some(MUTED);
+    visuals.hyperlink_color = accent;
     visuals.error_fg_color = ERROR;
-    visuals.warn_fg_color = Color32::from_rgb(0xFB, 0xBF, 0x24);
-    visuals.selection.bg_fill = ACCENT.gamma_multiply(0.14);
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    visuals.warn_fg_color = WARNING;
+    visuals.selection.bg_fill = accent.gamma_multiply(0.14);
+    visuals.selection.stroke = Stroke::new(1.0, accent);
     visuals.window_corner_radius = egui::CornerRadius::same(14);
     visuals.menu_corner_radius = egui::CornerRadius::same(12);
     visuals.widgets.noninteractive.bg_fill = BG;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, OUTLINE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, MUTED);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, FAINT);
     visuals.widgets.inactive.bg_fill = SURFACE_VARIANT;
     visuals.widgets.inactive.weak_bg_fill = SURFACE_VARIANT;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, OUTLINE);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, PAPER);
     visuals.widgets.hovered.bg_fill = SURFACE_VARIANT;
     visuals.widgets.hovered.weak_bg_fill = SURFACE_VARIANT;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.75));
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, accent.gamma_multiply(0.75));
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, PAPER);
     visuals.widgets.active.bg_fill = Color32::from_rgb(0x33, 0x2D, 0x26);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, accent);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, PAPER);
     visuals.widgets.open.bg_fill = SURFACE_VARIANT;
     visuals.widgets.open.bg_stroke = Stroke::new(1.0, OUTLINE);
+    finish_widgets(&mut visuals)
+}
+
+fn light_visuals(accent: Color32) -> egui::Visuals {
+    let mut visuals = egui::Visuals::light();
+    visuals.panel_fill = LIGHT_BG;
+    visuals.window_fill = LIGHT_SURFACE;
+    visuals.extreme_bg_color = LIGHT_INSET;
+    visuals.faint_bg_color = LIGHT_SURFACE_VARIANT;
+    visuals.override_text_color = Some(LIGHT_TEXT);
+    visuals.weak_text_color = Some(LIGHT_MUTED);
+    visuals.hyperlink_color = accent;
+    visuals.error_fg_color = LIGHT_ERROR;
+    visuals.warn_fg_color = LIGHT_WARNING;
+    visuals.selection.bg_fill = accent.gamma_multiply(0.12);
+    visuals.selection.stroke = Stroke::new(1.0, accent);
+    visuals.window_corner_radius = egui::CornerRadius::same(14);
+    visuals.menu_corner_radius = egui::CornerRadius::same(12);
+    visuals.widgets.noninteractive.bg_fill = LIGHT_SURFACE;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LIGHT_OUTLINE);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, LIGHT_FAINT);
+    visuals.widgets.inactive.bg_fill = LIGHT_SURFACE_VARIANT;
+    visuals.widgets.inactive.weak_bg_fill = LIGHT_SURFACE_VARIANT;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, LIGHT_OUTLINE);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, LIGHT_TEXT);
+    visuals.widgets.hovered.bg_fill = LIGHT_SURFACE_VARIANT;
+    visuals.widgets.hovered.weak_bg_fill = LIGHT_SURFACE_VARIANT;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, accent.gamma_multiply(0.75));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, LIGHT_TEXT);
+    visuals.widgets.active.bg_fill = LIGHT_SURFACE_ACTIVE;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, LIGHT_TEXT);
+    visuals.widgets.open.bg_fill = LIGHT_SURFACE_VARIANT;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, LIGHT_OUTLINE);
+    finish_widgets(&mut visuals)
+}
+
+fn finish_widgets(visuals: &mut egui::Visuals) -> egui::Visuals {
     for widget in [
         &mut visuals.widgets.inactive,
         &mut visuals.widgets.hovered,
@@ -187,7 +288,7 @@ fn visuals() -> egui::Visuals {
     visuals.widgets.inactive.expansion = 0.0;
     visuals.widgets.hovered.expansion = 0.5;
     visuals.widgets.active.expansion = 0.0;
-    visuals
+    visuals.clone()
 }
 
 /// A soft radial falloff stored as a texture so the glow has no rings or

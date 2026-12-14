@@ -42,6 +42,14 @@ pub struct TagSummary {
     pub count: usize,
 }
 
+/// A page that links to the current page via `[[title]]`.
+#[derive(Debug, Clone)]
+pub struct BacklinkSummary {
+    pub id: String,
+    pub title: String,
+    pub snippet: String,
+}
+
 /// One ranked full-text hit. Results are deduplicated per document so the
 /// sidebar shows pages, not every matching block.
 #[derive(Debug, Clone)]
@@ -66,6 +74,11 @@ pub enum Command {
     },
     CreateNote(String),
     FindOrCreateNote(String),
+    LoadBacklinks(String),
+    CreateNoteFromTemplate {
+        title: String,
+        json: String,
+    },
     DeleteNote(String),
     DuplicateNote(String),
     Search(String),
@@ -91,6 +104,10 @@ pub enum Command {
     },
     LoadSettings,
     SetAutoLock(i64),
+    SetAppearance {
+        key: String,
+        value: String,
+    },
     SetLayout(String),
     SetSort(String),
     Lock,
@@ -109,10 +126,18 @@ pub enum Event {
         auto_lock_minutes: i64,
         layout: String,
         sort: String,
+        theme: String,
+        accent: String,
+        density: String,
+        page_width: String,
     },
     SearchResults {
         query: String,
         hits: Vec<SearchHit>,
+    },
+    Backlinks {
+        title: String,
+        links: Vec<BacklinkSummary>,
     },
     NoteLoaded {
         id: String,
@@ -287,6 +312,59 @@ impl CoreWorker {
                                 }
                             }
                         }
+                        Command::CreateNoteFromTemplate { title, json } => {
+                            match core.create_document(&title) {
+                                Ok(document) => {
+                                    let content = serde_json::from_str::<serde_json::Value>(&json)
+                                        .unwrap_or_else(
+                                            |_| serde_json::json!({ "type": "doc", "content": [] }),
+                                        );
+                                    if let Err(error) = core.upsert_block(
+                                        &format!("{}-content", document.id),
+                                        &document.id,
+                                        "doc",
+                                        content,
+                                        0.0,
+                                    ) {
+                                        let _ = event_tx.send(Event::Error(error.to_string()));
+                                    } else {
+                                        let _ =
+                                            event_tx.send(Event::NoteCreated { id: document.id });
+                                        let _ = event_tx.send(notes_event(&core));
+                                    }
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
+                        Command::LoadBacklinks(title) => match core.get_backlinks(&title) {
+                            Ok(rows) => {
+                                let links = rows
+                                    .into_iter()
+                                    .map(|row| {
+                                        let mut snippet =
+                                            core_api::preview::plain_text(&row.block_content)
+                                                .split_whitespace()
+                                                .collect::<Vec<_>>()
+                                                .join(" ");
+                                        if snippet.chars().count() > 140 {
+                                            snippet =
+                                                snippet.chars().take(140).collect::<String>() + "…";
+                                        }
+                                        BacklinkSummary {
+                                            id: row.doc_id,
+                                            title: row.doc_title,
+                                            snippet,
+                                        }
+                                    })
+                                    .collect();
+                                let _ = event_tx.send(Event::Backlinks { title, links });
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
                         Command::DeleteNote(id) => match core.delete_document(&id) {
                             Ok(()) => {
                                 let _ = event_tx.send(notes_event(&core));
@@ -417,6 +495,21 @@ impl CoreWorker {
                                 }
                                 Err(error) => {
                                     let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
+                        Command::SetAppearance { key, value } => {
+                            if !valid_appearance(&key, &value) {
+                                let _ = event_tx
+                                    .send(Event::Error("Unknown appearance setting.".to_owned()));
+                            } else {
+                                match core.set_setting(&key, &value) {
+                                    Ok(()) => {
+                                        let _ = event_tx.send(settings_event(&core));
+                                    }
+                                    Err(error) => {
+                                        let _ = event_tx.send(Event::Error(error.to_string()));
+                                    }
                                 }
                             }
                         }
@@ -557,10 +650,44 @@ fn settings_event(core: &EnclaveCore) -> Event {
     let sort = setting("desktop_sort")
         .filter(|value| matches!(value.as_str(), "updated" | "title" | "created"))
         .unwrap_or_else(|| "updated".to_owned());
+    let theme = setting("desktop_theme")
+        .filter(|value| matches!(value.as_str(), "auto" | "dark" | "light"))
+        .unwrap_or_else(|| "dark".to_owned());
+    let accent = setting("desktop_accent")
+        .filter(|value| {
+            matches!(
+                value.as_str(),
+                "violet" | "blue" | "green" | "teal" | "orange" | "red"
+            )
+        })
+        .unwrap_or_else(|| "violet".to_owned());
+    let density = setting("desktop_density")
+        .filter(|value| matches!(value.as_str(), "narrow" | "normal" | "wide"))
+        .unwrap_or_else(|| "normal".to_owned());
+    let page_width = setting("desktop_page_width")
+        .filter(|value| matches!(value.as_str(), "compact" | "wide" | "full"))
+        .unwrap_or_else(|| "wide".to_owned());
     Event::Settings {
         auto_lock_minutes: minutes,
         layout,
         sort,
+        theme,
+        accent,
+        density,
+        page_width,
+    }
+}
+
+fn valid_appearance(key: &str, value: &str) -> bool {
+    match key {
+        "desktop_theme" => matches!(value, "auto" | "dark" | "light"),
+        "desktop_accent" => matches!(
+            value,
+            "violet" | "blue" | "green" | "teal" | "orange" | "red"
+        ),
+        "desktop_density" => matches!(value, "narrow" | "normal" | "wide"),
+        "desktop_page_width" => matches!(value, "compact" | "wide" | "full"),
+        _ => false,
     }
 }
 
@@ -906,6 +1033,10 @@ mod tests {
             auto_lock_minutes,
             layout,
             sort,
+            theme,
+            accent,
+            density,
+            page_width,
         } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
         else {
             unreachable!()
@@ -913,6 +1044,10 @@ mod tests {
         assert_eq!(auto_lock_minutes, 5, "default auto-lock is five minutes");
         assert_eq!(layout, "list", "default home layout is the list panel");
         assert_eq!(sort, "updated", "default order is most recently updated");
+        assert_eq!(theme, "dark", "default theme is dark");
+        assert_eq!(accent, "violet", "default accent is violet");
+        assert_eq!(density, "normal", "default density is normal");
+        assert_eq!(page_width, "wide", "default page width is wide");
 
         worker.send(Command::SetAutoLock(15));
         let Event::Settings {
@@ -939,6 +1074,19 @@ mod tests {
         };
         assert_eq!(sort, "title");
 
+        for (key, value) in [
+            ("desktop_theme", "light"),
+            ("desktop_accent", "teal"),
+            ("desktop_density", "wide"),
+            ("desktop_page_width", "compact"),
+        ] {
+            worker.send(Command::SetAppearance {
+                key: key.to_owned(),
+                value: value.to_owned(),
+            });
+            wait_for(&worker, |event| matches!(event, Event::Settings { .. }));
+        }
+
         worker.send(Command::Lock);
         wait_for(&worker, |event| matches!(event, Event::Locked));
         worker.send(Command::Unlock("pass".to_owned()));
@@ -949,6 +1097,10 @@ mod tests {
             auto_lock_minutes,
             layout,
             sort,
+            theme,
+            accent,
+            density,
+            page_width,
         } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
         else {
             unreachable!()
@@ -956,6 +1108,10 @@ mod tests {
         assert_eq!(auto_lock_minutes, 15, "the setting survives a lock/unlock");
         assert_eq!(layout, "gallery");
         assert_eq!(sort, "title");
+        assert_eq!(theme, "light");
+        assert_eq!(accent, "teal");
+        assert_eq!(density, "wide");
+        assert_eq!(page_width, "compact");
     }
 
     #[test]
@@ -1097,6 +1253,104 @@ mod tests {
         assert!(normalize_tags(vec!["x".repeat(65)]).is_err());
         assert!(normalize_tags(vec!["\u{7}bad".to_owned()]).is_err());
         assert!(normalize_tags((0..51).map(|i| format!("tag-{i}")).collect()).is_err());
+    }
+
+    #[test]
+    fn appearance_settings_are_allowlisted() {
+        assert!(valid_appearance("desktop_theme", "light"));
+        assert!(valid_appearance("desktop_accent", "teal"));
+        assert!(valid_appearance("desktop_density", "wide"));
+        assert!(valid_appearance("desktop_page_width", "compact"));
+        assert!(!valid_appearance("desktop_theme", "neon"));
+        assert!(!valid_appearance("desktop_accent", "chartreuse"));
+        assert!(!valid_appearance("unknown", "light"));
+    }
+
+    #[test]
+    fn worker_lists_backlinks_for_a_page_title() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        let source_doc = serde_json::json!({
+            "type": "doc",
+            "content": [{
+                "type": "paragraph",
+                "content": [{ "type": "text", "text": "See [[Target]] for details" }]
+            }]
+        });
+        worker.send(Command::CreateNoteFromTemplate {
+            title: "Source".to_owned(),
+            json: source_doc.to_string(),
+        });
+        let Event::NoteCreated { id: source_id } =
+            wait_for(&worker, |event| matches!(event, Event::NoteCreated { .. }))
+        else {
+            unreachable!()
+        };
+        wait_for(&worker, |event| matches!(event, Event::Notes(_)));
+
+        worker.send(Command::CreateNote("Target".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::NoteCreated { .. }));
+        wait_for(&worker, |event| matches!(event, Event::Notes(_)));
+
+        worker.send(Command::LoadBacklinks("Target".to_owned()));
+        let Event::Backlinks { title, links } =
+            wait_for(&worker, |event| matches!(event, Event::Backlinks { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(title, "Target");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].id, source_id);
+        assert_eq!(links[0].title, "Source");
+        assert!(links[0].snippet.contains("See [[Target]]"));
+    }
+
+    #[test]
+    fn worker_creates_a_page_from_a_template() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        let template = serde_json::json!({
+            "type": "doc",
+            "content": [
+                {"type": "heading", "attrs": {"level": 1}, "content": [{"type": "text", "text": "Checklist"}]},
+                {"type": "taskList", "content": [{"type": "taskItem", "attrs": {"checked": false}, "content": [{"type": "paragraph"}]}]}
+            ]
+        });
+        worker.send(Command::CreateNoteFromTemplate {
+            title: "Checklist".to_owned(),
+            json: template.to_string(),
+        });
+        let Event::NoteCreated { id } =
+            wait_for(&worker, |event| matches!(event, Event::NoteCreated { .. }))
+        else {
+            unreachable!()
+        };
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "Checklist");
+
+        worker.send(Command::LoadNote(id));
+        let Event::NoteLoaded { doc_json, .. } =
+            wait_for(&worker, |event| matches!(event, Event::NoteLoaded { .. }))
+        else {
+            unreachable!()
+        };
+        let doc = doc_json.expect("template doc block");
+        assert!(doc.contains("taskList"));
+        assert!(doc.contains("Checklist"));
     }
 
     #[test]
