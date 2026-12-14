@@ -2,6 +2,8 @@
 core/target/
 apps/desktop/target/
 site-dist/
+# Software bills of materials are generated per release (ADR 0015), never committed.
+*.cdx.json
 
 # Android build output (the app's own .gitignore also covers these)
 apps/android/.gradle/

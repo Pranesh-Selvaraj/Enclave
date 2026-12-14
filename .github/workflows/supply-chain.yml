@@ -1,0 +1,65 @@
+name: Supply chain
+
+# Automated dependency policy for both native products (ADR 0015):
+# advisories, licences, banned/retired crates and allowed sources.
+#
+# The scheduled run matters as much as the push run: a new RustSec advisory or
+# a withdrawal upstream must fail this workflow even when nothing in the
+# repository changed that day.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'deny.toml'
+      - '.github/workflows/supply-chain.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'deny.toml'
+      - '.github/workflows/supply-chain.yml'
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supply-chain-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deny:
+    name: cargo deny (${{ matrix.workspace }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - workspace: core
+            lockfile: core/Cargo.lock
+          - workspace: apps/desktop
+            lockfile: apps/desktop/Cargo.lock
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+
+      # The version is pinned so a new cargo-deny release cannot change the
+      # verdict of a green build; bump it together with deny.toml.
+      - name: Install cargo-deny 0.22.2
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny@0.22.2
+
+      # --locked makes a manifest/lockfile drift a hard failure instead of a
+      # silent re-resolution: the lockfile is the reviewed artifact, so a build
+      # must never pick different crate versions than the ones checked here.
+      - name: Check the dependency policy (${{ matrix.lockfile }})
+        run: cargo deny --manifest-path ${{ matrix.workspace }}/Cargo.toml --locked check

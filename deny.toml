@@ -1,0 +1,144 @@
+# Dependency policy for Enclave — enforced by `cargo deny` in CI
+# (.github/workflows/supply-chain.yml) and runnable locally against either
+# workspace:
+#
+#   cargo deny --manifest-path core/Cargo.toml check
+#   cargo deny --manifest-path apps/desktop/Cargo.toml check
+#
+# The policy and the reasoning behind it are recorded in
+# docs/decisions/0015-dependency-policy.md. Read that before adding an
+# allowance here: every exception below is a decision, not a silence.
+
+[graph]
+# Check what we actually build on the host. The Android build adds a
+# target-specific rusqlite (vendored OpenSSL for SQLCipher) that never reaches
+# the desktop or the host test build; it is covered by the Android CI job.
+targets = []
+all-features = false
+# Optional features are not built by default and must not widen the checked
+# graph (e.g. core-api's `cli` feature pulls in the UniFFI toolchain).
+no-default-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+version = 2
+db-urls = ["https://github.com/rustsec/advisory-db"]
+# A yanked crate is a withdrawn release: it may contain a known defect and must
+# not stay in a lockfile without a recorded decision.
+yanked = "deny"
+# Report unmaintained/no-longer-supported crates for everything we compile.
+unmaintained = "all"
+# Every entry needs a reason and an issue. Removing the dependency is always
+# preferred to ignoring the advisory, and each of these must be deleted in the
+# change that fixes it.
+ignore = [
+    # CVE-2026-119375: bundled SQLite < 3.54.0 can return uninitialised
+    # page-cache memory when a crafted database is opened next to a sibling
+    # `-wal` with a different page size. Fix is `rusqlite` 0.34 -> 0.43
+    # (SQLCipher 4.20 / SQLite 3.54.1), a storage-engine upgrade that needs its
+    # own validation pass. https://github.com/Pranesh-Selvaraj/Enclave/issues/242
+    { id = "RUSTSEC-2026-0459", reason = "rusqlite/libsqlite3-sys upgrade in #242" },
+    # chrono is unmaintained as a crate; no patched version exists. It only
+    # formats RFC 3339 timestamps here. https://github.com/Pranesh-Selvaraj/Enclave/issues/244
+    { id = "RUSTSEC-2026-0543", reason = "chrono replacement in #244" },
+    # Unmaintained crates behind the GUI/accessibility stack we do not own;
+    # none has a known vulnerability. These appear only in the desktop graph,
+    # so the core workspace reports them as "not detected" — that is expected,
+    # not a stale entry. https://github.com/Pranesh-Selvaraj/Enclave/issues/245
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser, upstream winit/sctk-adwaita (#245)" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant, upstream accesskit/zbus (#245)" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names, upstream accesskit/zbus (#245)" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, upstream accesskit/zbus (#245)" },
+    # No fixed release exists (advisory covers curve25519-dalek 1.1.0–5.0.0 and
+    # ed25519-dalek 2.x requires ^4). The affected AVX-512 backend is only
+    # selected on nightly with AVX-512 hardware; both apps ship on stable, and
+    # ed25519 here only verifies the pinned update key, not attacker-chosen
+    # points. Remove when a patched release lands or we move off stable.
+    # https://github.com/Pranesh-Selvaraj/Enclave/issues/247
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek, stable build only, verify pinned key (#247)" },
+]
+
+[licenses]
+version = 2
+# Permissive licenses only. Anything copyleft (GPL/AGPL/LGPL) or source-
+# available but restricted must be an explicit exception with a recorded
+# decision, never a silent addition.
+allow = [
+  "0BSD",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CC0-1.0",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+# Older manifests say `MIT/Apache-2.0`; cargo-deny normalises those, and a
+# confidence threshold below 1 keeps howler-list entries from failing the run
+# while still flagging genuinely unknown licenses.
+confidence-threshold = 0.92
+exceptions = [
+  # egui's default font set bundles Ubuntu and OFL-licensed faces. The license
+  # covers the font data, not the code; the crate itself is MIT/Apache-2.0.
+  { allow = ["OFL-1.1", "Ubuntu-font-1.0"], crate = "epaint_default_fonts" },
+]
+
+[licenses.private]
+# Everything in both workspaces is ours and MIT-licensed; no private registry.
+ignore = false
+
+[bans]
+multiple-versions = "warn"
+# `*` version requirements make a build non-reproducible; always pin.
+wildcards = "deny"
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+# Retired stack (ADR 0014). Denying these by name means the Tauri/Svelte
+# desktop and the Tauri Android shell cannot quietly re-enter the graph; a
+# webview or GTK dependency appearing here is an architectural change and must
+# be argued in an ADR first.
+deny = [
+  { name = "tauri" },
+  { name = "tauri-build" },
+  { name = "tauri-macros" },
+  { name = "tauri-utils" },
+  { name = "wry" },
+  { name = "tao" },
+  { name = "webkit2gtk" },
+  { name = "webkit2gtk-sys" },
+  { name = "javascriptcore-rs" },
+  { name = "javascriptcore-rs-sys" },
+  { name = "gtk" },
+  { name = "gtk-sys" },
+  { name = "gtk3-macros" },
+  { name = "glib" },
+  { name = "glib-sys" },
+  { name = "gobject-sys" },
+  { name = "soup3" },
+  { name = "soup3-sys" },
+]
+skip = []
+# Duplicate crates are reported (multiple-versions = "warn") rather than
+# skipped; a growing list here would hide the drift it exists to show.
+skip-tree = []
+
+[sources]
+# The only allowed origin for a dependency is crates.io. A git dependency or a
+# second registry bypasses review, provenance and advisory coverage.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[sources.allow-org]
+github = []
+gitlab = []
+bitbucket = []

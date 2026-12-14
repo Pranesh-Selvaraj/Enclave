@@ -11,6 +11,12 @@
 //! Errors map 1:1 to the strings the existing UI already surfaces, so wiring a
 //! new shell in does not change user-visible behavior.
 
+// The crate's own code contains no `unsafe`. The UniFFI scaffolding the Android
+// build compiles in (`uniffi::setup_scaffolding!`) necessarily does, so the
+// guarantee is stated for the Rust-only build rather than promised away.
+// Dependency policy: docs/decisions/0015-dependency-policy.md.
+#![cfg_attr(not(feature = "uniffi"), forbid(unsafe_code))]
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};

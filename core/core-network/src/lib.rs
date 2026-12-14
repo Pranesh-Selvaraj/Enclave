@@ -4,6 +4,8 @@
 //! Peers exchange hello messages (peer id + device name), then the app
 //! layer exchanges sync snapshots over the same socket.
 
+#![forbid(unsafe_code)]
+
 pub mod crypto;
 pub mod frames;
 mod mdns;

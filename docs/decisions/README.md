@@ -30,6 +30,7 @@ This directory is the project's long-form memory: **what we chose, why, what we 
 | [0012](0012-multiple-vaults.md) | Multiple vaults with independent unlock secrets | Proposed | Security / Architecture |
 | [0013](0013-fully-rust-desktop.md) | Desktop app: fully Rust, with an in-house headless editor engine | Accepted | Stack / Architecture |
 | [0014](0014-native-only-repository.md) | Native-only repository: retire the Tauri/Svelte app | Accepted | Repository / Distribution |
+| [0015](0015-dependency-policy.md) | Dependency policy: own the product, audit the edges | Accepted | Security / Supply chain |
 
 ## Decision map
 
@@ -50,6 +51,8 @@ graph TD
     G --> H["0010 · User templates<br/>vault settings, 50 max"]
     H --> I["0011 · No unlock-secret policy<br/>any non-empty string"]
     I --> J["0012 · Multiple vaults<br/>proposed: no discovery surface"]
+    L --> M["0015 · Dependency policy<br/>cargo-deny gate · SBOM · pinned CI"]
+    M --> G
 ```
 
 ## Adding a record

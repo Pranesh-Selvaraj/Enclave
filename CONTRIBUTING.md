@@ -32,6 +32,10 @@ cd -
 # Public homepage
 node scripts/build-site.mjs
 
+# Dependency policy (advisories, licences, banned crates, sources)
+cargo deny --manifest-path core/Cargo.toml --locked check
+cargo deny --manifest-path apps/desktop/Cargo.toml --locked check
+
 # Release pre-flight (versions/versionCode before tagging)
 # Until the native release train lands (#241) this reports the historical
 # Tauri v1.15.0 versionCode as the last release; tag releases are paused.
