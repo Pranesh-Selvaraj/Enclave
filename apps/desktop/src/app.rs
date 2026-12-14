@@ -3564,6 +3564,59 @@ impl EnclaveApp {
             ui.painter()
                 .hline(left..=right, y, egui::Stroke::new(2.0, ui.accent()));
         }
+        if let Some(point) = pointer {
+            let preview = self
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.doc().content.get(drag.source))
+                .map(block_drag_preview);
+            if let Some((label, snippet)) = preview {
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Tooltip,
+                    egui::Id::unique("block-drag-ghost"),
+                ));
+                let screen = ui.ctx().content_rect();
+                let size = egui::vec2(250.0, 54.0);
+                let mut pos = point + egui::vec2(18.0, 16.0);
+                if pos.x + size.x > screen.right() - 8.0 {
+                    pos.x = point.x - size.x - 18.0;
+                }
+                if pos.y + size.y > screen.bottom() - 8.0 {
+                    pos.y = point.y - size.y - 18.0;
+                }
+                let rect = egui::Rect::from_min_size(pos, size);
+                painter.rect_filled(
+                    rect.translate(egui::vec2(0.0, 3.0)),
+                    8,
+                    egui::Color32::from_black_alpha(45),
+                );
+                painter.rect_filled(rect, 8, ui.surface());
+                painter.rect_stroke(
+                    rect,
+                    8,
+                    egui::Stroke::new(1.0, ui.accent()),
+                    egui::StrokeKind::Inside,
+                );
+                painter.text(
+                    rect.min + egui::vec2(10.0, 8.0),
+                    egui::Align2::LEFT_TOP,
+                    label.to_uppercase(),
+                    egui::FontId::new(10.0, crate::brand::semibold()),
+                    ui.accent(),
+                );
+                paint_whiteboard_text(
+                    ui,
+                    &painter,
+                    &snippet,
+                    egui::Rect::from_min_size(
+                        rect.min + egui::vec2(10.0, 25.0),
+                        egui::vec2(230.0, 26.0),
+                    ),
+                    12.0,
+                    ui.paper(),
+                );
+            }
+        }
         if ui.input(|input| input.pointer.any_released()) {
             if let Some(editor) = self.editor.as_mut() {
                 if editor.move_block_to(drag.target) {
@@ -5551,6 +5604,57 @@ struct SlashState {
     selection: usize,
 }
 
+fn append_preview_text(node: &ProseMirrorNode, out: &mut String) {
+    if node.is_text_block() {
+        let text = node.inline_text();
+        if !text.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&text);
+        }
+        return;
+    }
+    for child in node.children() {
+        append_preview_text(child, out);
+    }
+}
+
+fn block_drag_preview(node: &ProseMirrorNode) -> (String, String) {
+    let label = match node.node_type.as_str() {
+        "heading" => format!(
+            "Heading {}",
+            attr_i64(node, "level").unwrap_or(1).clamp(1, 6)
+        ),
+        "bulletList" => "Bullet list".to_owned(),
+        "orderedList" => "Numbered list".to_owned(),
+        "taskList" => "Task list".to_owned(),
+        "codeBlock" => "Code block".to_owned(),
+        "blockquote" => "Quote".to_owned(),
+        "table" => "Table".to_owned(),
+        "horizontalRule" => "Divider".to_owned(),
+        "image" => "Image".to_owned(),
+        "paragraph" => "Paragraph".to_owned(),
+        other => other.to_owned(),
+    };
+    let mut text = String::new();
+    append_preview_text(node, &mut text);
+    let text = text.replace('\n', " ");
+    let trimmed = text.trim();
+    let snippet = if trimmed.is_empty() {
+        "Empty block".to_owned()
+    } else {
+        let mut chars = trimmed.chars();
+        let short: String = chars.by_ref().take(64).collect();
+        if chars.next().is_some() {
+            format!("{short}…")
+        } else {
+            short
+        }
+    };
+    (label, snippet)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SlashCommand {
     Paragraph,
@@ -6233,6 +6337,29 @@ mod tests {
         editor.set_heading_level(1);
         assert!(replace_text(&mut editor, &path, "/hea"));
         assert!(slash_state(&editor, &path).is_none());
+    }
+
+    #[test]
+    fn drag_previews_describe_the_block() {
+        let heading = ProseMirrorNode {
+            node_type: "heading".to_owned(),
+            attrs: Some(serde_json::json!({ "level": 2 })),
+            content: Some(vec![ProseMirrorNode::text_node("A section", None)]),
+            marks: None,
+            text: None,
+        };
+        let (label, snippet) = block_drag_preview(&heading);
+        assert_eq!(label, "Heading 2");
+        assert_eq!(snippet, "A section");
+
+        let long =
+            ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("a".repeat(80), None)]);
+        let (_, snippet) = block_drag_preview(&long);
+        assert!(snippet.ends_with('…'));
+        assert_eq!(snippet.chars().count(), 65);
+
+        let (_, empty) = block_drag_preview(&ProseMirrorNode::paragraph(vec![]));
+        assert_eq!(empty, "Empty block");
     }
 
     #[test]

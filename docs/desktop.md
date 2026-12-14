@@ -172,8 +172,8 @@ engine. The canonical document shape is
 - **Block handles:** hover a top-level block to reveal a grip in the left
   margin. Click it to open **Insert block** at that position — Paragraph,
   Heading 1–3, Bullet/Numbered/Task list, Code block or Table — or drag it up
-  or down; an accent line shows where the block will land, and dropping keeps
-  the caret in the moved block. Only top-level blocks move as a unit; nested
+  or down; a preview card follows the pointer, an accent line shows where the
+  block will land, and dropping keeps the caret in the moved block. Only top-level blocks move as a unit; nested
   items stay with their list or quote.
 - **Slash menu:** type `/` at the start of a paragraph to open the block menu.
   Keep typing to filter (for example `/hea`), use **Up/Down** to choose and
