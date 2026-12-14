@@ -169,6 +169,10 @@ engine. The canonical document shape is
   **☑ Task** in the toolbar to create a list or change its type. In an empty
   paragraph, typing `- ` or `* ` starts a bullet list, `1. ` an ordered list,
   `[] ` or `[ ] ` a task list, and `# ` through `### ` a heading.
+- **Block handles:** hover a top-level block to reveal a grip in the left
+  margin. Drag the grip up or down; an accent line shows where the block will
+  land, and dropping keeps the caret in the moved block. Only top-level blocks
+  move as a unit; nested items stay with their list or quote.
 - **Slash menu:** type `/` at the start of a paragraph to open the block menu.
   Keep typing to filter (for example `/hea`), use **Up/Down** to choose and
   **Enter** to insert; **Esc** closes it. Commands cover headings 1–3, bullet,
@@ -183,8 +187,8 @@ engine. The canonical document shape is
   are not implemented.
 - **Saving:** edits autosave after roughly 700 ms of inactivity. **Ctrl/Cmd+S**
   saves immediately, and locking or switching notes flushes pending edits.
-- **Undo/redo** are the arrow buttons in the toolbar; Ctrl/Cmd+Z and
-  Ctrl/Cmd+Shift+Z are not wired yet.
+- **Undo/redo** are the arrow buttons in the toolbar, **Ctrl/Cmd+Z** and
+  **Ctrl/Cmd+Shift+Z** (or **Ctrl/Cmd+Y**). A block drag is one undo step.
 
 ## Keyboard shortcuts
 
@@ -200,6 +204,8 @@ engine. The canonical document shape is
 | Ctrl/Cmd+B | Collapse or expand the sidebar |
 | Ctrl/Cmd+K | Open the command palette |
 | Ctrl/Cmd+S | Save the open note immediately |
+| Ctrl/Cmd+Z | Undo the last document edit, including a block move |
+| Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y | Redo |
 | Esc | Clear search or close the active note/folder/tag dialog |
 | Enter on the gate | Submit the password form when it is ready |
 

@@ -123,6 +123,8 @@ pub struct EnclaveApp {
     focused_block: Option<NodePath>,
     focused_range: Option<(usize, usize)>,
     focused_rect: Option<egui::Rect>,
+    block_rects: Vec<(NodePath, egui::Rect)>,
+    block_drag: Option<BlockDrag>,
     pending_focus: Option<NodePath>,
     slash: Option<SlashState>,
     new_title: String,
@@ -223,6 +225,8 @@ impl EnclaveApp {
             focused_block: None,
             focused_range: None,
             focused_rect: None,
+            block_rects: Vec::new(),
+            block_drag: None,
             pending_focus: None,
             slash: None,
             new_title: String::new(),
@@ -447,6 +451,8 @@ impl EnclaveApp {
         self.focused_block = None;
         self.focused_range = None;
         self.focused_rect = None;
+        self.block_rects.clear();
+        self.block_drag = None;
         self.pending_focus = None;
         self.slash = None;
         self.busy = true;
@@ -476,6 +482,8 @@ impl EnclaveApp {
         self.whiteboard_edit_focus = false;
         self.slash = None;
         self.focused_rect = None;
+        self.block_rects.clear();
+        self.block_drag = None;
         self.pending_focus = None;
         self.dirty = false;
         self.saving = false;
@@ -504,6 +512,8 @@ impl EnclaveApp {
         self.whiteboard_edit_focus = false;
         self.slash = None;
         self.focused_rect = None;
+        self.block_rects.clear();
+        self.block_drag = None;
         self.pending_focus = None;
         self.busy = true;
         self.worker.send(Command::ListArchived);
@@ -1277,6 +1287,8 @@ impl EnclaveApp {
                 self.focused_block = None;
                 self.focused_range = None;
                 self.focused_rect = None;
+                self.block_rects.clear();
+                self.block_drag = None;
                 self.pending_focus = None;
                 self.page_icon = meta.icon.unwrap_or_default();
                 self.page_cover = meta.cover.unwrap_or_default();
@@ -1405,6 +1417,8 @@ impl EnclaveApp {
                 self.focused_block = None;
                 self.focused_range = None;
                 self.focused_rect = None;
+                self.block_rects.clear();
+                self.block_drag = None;
                 self.pending_focus = None;
                 self.page_icon.clear();
                 self.page_cover.clear();
@@ -3368,25 +3382,172 @@ impl EnclaveApp {
                 let mut path = Vec::new();
                 for (index, node) in editor.doc().content.iter().enumerate() {
                     path.push(index);
-                    render_block(
-                        ui,
-                        node,
-                        0,
-                        &mut path,
-                        &mut actions,
-                        &view_input,
-                        &mut focus,
-                        &mut focus_request,
-                    );
+                    let response = ui
+                        .scope(|ui| {
+                            render_block(
+                                ui,
+                                node,
+                                0,
+                                &mut path,
+                                &mut actions,
+                                &view_input,
+                                &mut focus,
+                                &mut focus_request,
+                            );
+                        })
+                        .response;
+                    focus.blocks.push((path.clone(), response.rect));
                     path.pop();
                 }
             });
         }
         self.pending_focus = None;
         self.apply_actions(actions);
-        self.focused_block = focus.path;
-        self.focused_range = focus.range;
-        self.focused_rect = focus.rect;
+        let ViewFocus {
+            path,
+            range,
+            rect,
+            blocks,
+        } = focus;
+        self.focused_block = path;
+        self.focused_range = range;
+        self.focused_rect = rect;
+        self.block_rects = blocks;
+        self.block_handles_ui(ui);
+    }
+
+    fn block_handles_ui(&mut self, ui: &mut egui::Ui) {
+        if self.whiteboard_mode
+            || self.editor.is_none()
+            || self.block_rects.is_empty()
+            || self.slash.is_some()
+            || self.palette_open
+            || self.settings_open
+            || self.meta_open
+            || self.tag_editor_note.is_some()
+        {
+            return;
+        }
+        let pointer = ui.input(|input| input.pointer.hover_pos());
+        let focused_root = self
+            .focused_block
+            .as_ref()
+            .and_then(|path| path.first().copied());
+        let mut start = None;
+        for (path, rect) in &self.block_rects {
+            if path.len() != 1 {
+                continue;
+            }
+            let index = path[0];
+            let left = (rect.left() - 20.0).max(ui.clip_rect().left() + 2.0);
+            let handle = egui::Rect::from_min_size(
+                egui::pos2(left, rect.top() + 2.0),
+                egui::vec2(18.0, 20.0),
+            );
+            let response = ui.interact(
+                handle,
+                egui::Id::unique(("block-handle", index)),
+                egui::Sense::click_and_drag(),
+            );
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Move block"));
+            let dragging = self
+                .block_drag
+                .as_ref()
+                .is_some_and(|drag| drag.source == index);
+            let active = dragging
+                || (self.block_drag.is_none()
+                    && (response.hovered()
+                        || focused_root == Some(index)
+                        || pointer.is_some_and(|point| {
+                            egui::Rect::from_min_max(
+                                egui::pos2(rect.left() - 22.0, rect.top()),
+                                egui::pos2(rect.right(), rect.bottom()),
+                            )
+                            .contains(point)
+                        })));
+            if active {
+                let fill = if response.hovered() || dragging {
+                    ui.surface()
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                ui.painter().rect_filled(handle, 4, fill);
+                ui.painter().text(
+                    handle.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "⠿",
+                    egui::FontId::new(14.0, egui::FontFamily::Proportional),
+                    if response.hovered() || dragging {
+                        ui.paper()
+                    } else {
+                        ui.faint()
+                    },
+                );
+            }
+            if response.hovered() || dragging {
+                ui.ctx().set_cursor_icon(if dragging {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                });
+            }
+            if response.drag_started() {
+                start = Some(index);
+            }
+        }
+        if let Some(source) = start {
+            self.block_drag = Some(BlockDrag {
+                source,
+                target: source,
+            });
+        }
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.block_drag = None;
+        }
+        let Some(mut drag) = self.block_drag else {
+            return;
+        };
+        let mut others: Vec<egui::Rect> = self
+            .block_rects
+            .iter()
+            .filter_map(|(path, rect)| (path.len() == 1 && path[0] != drag.source).then_some(*rect))
+            .collect();
+        others.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        if let Some(point) = pointer {
+            drag.target = others
+                .iter()
+                .filter(|rect| rect.center().y < point.y)
+                .count();
+        }
+        if let Some(first) = self.block_rects.first().map(|(_, rect)| *rect) {
+            let y = if drag.target < others.len() {
+                others[drag.target].top() - 2.0
+            } else if let Some(last) = others.last() {
+                last.bottom() + 2.0
+            } else {
+                first.top()
+            };
+            let left = first.left().max(ui.clip_rect().left());
+            let right = self
+                .block_rects
+                .iter()
+                .map(|(_, rect)| rect.right())
+                .fold(left, f32::max);
+            ui.painter()
+                .hline(left..=right, y, egui::Stroke::new(2.0, ui.accent()));
+        }
+        if ui.input(|input| input.pointer.any_released()) {
+            if let Some(editor) = self.editor.as_mut() {
+                if editor.move_block_to(drag.target) {
+                    self.pending_focus = Some(editor.selection().path.clone());
+                    self.mark_dirty();
+                }
+            }
+            self.block_drag = None;
+        } else {
+            self.block_drag = Some(drag);
+        }
     }
 
     fn tag_strip(&mut self, ui: &mut egui::Ui, note: &NoteSummary) {
@@ -3881,6 +4042,28 @@ impl eframe::App for EnclaveApp {
         }
         if ui.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.command) {
             self.save_selected();
+        }
+        if !self.whiteboard_mode && self.editor.is_some() {
+            let undo = ui.input(|input| {
+                input.modifiers.command && input.key_pressed(egui::Key::Z) && !input.modifiers.shift
+            });
+            let redo = ui.input(|input| {
+                input.modifiers.command
+                    && (input.key_pressed(egui::Key::Y)
+                        || (input.key_pressed(egui::Key::Z) && input.modifiers.shift))
+            });
+            if undo || redo {
+                let mut changed = false;
+                let mut focus = None;
+                if let Some(editor) = self.editor.as_mut() {
+                    changed = if redo { editor.redo() } else { editor.undo() };
+                    focus = Some(editor.selection().path.clone());
+                }
+                if changed {
+                    self.pending_focus = focus;
+                    self.mark_dirty();
+                }
+            }
         }
         if self.dirty
             && !self.saving
@@ -5158,6 +5341,12 @@ struct WhiteboardDoc {
     extra: serde_json::Map<String, serde_json::Value>,
 }
 
+#[derive(Clone, Copy)]
+struct BlockDrag {
+    source: usize,
+    target: usize,
+}
+
 struct WhiteboardEdit {
     id: String,
     text: String,
@@ -5298,6 +5487,7 @@ struct ViewFocus {
     path: Option<NodePath>,
     range: Option<(usize, usize)>,
     rect: Option<egui::Rect>,
+    blocks: Vec<(NodePath, egui::Rect)>,
 }
 
 #[derive(Clone, Copy, Default)]

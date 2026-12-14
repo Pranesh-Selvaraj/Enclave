@@ -710,6 +710,28 @@ impl Editor {
         true
     }
 
+    /// Move the top-level block containing the caret to a specific index in
+    /// the resulting list. Used by the drag handle; out-of-range targets clamp
+    /// to the end, and a no-op returns false without touching undo history.
+    pub fn move_block_to(&mut self, target: usize) -> bool {
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        let Some(last) = self.doc.content.len().checked_sub(1) else {
+            return false;
+        };
+        let target = target.min(last);
+        if index > last || target == index {
+            return false;
+        }
+        let before = self.snapshot();
+        let node = self.doc.content.remove(index);
+        self.doc.content.insert(target, node);
+        self.selection.path[0] = target;
+        self.finish_edit(before);
+        true
+    }
+
     /// Duplicate the top-level block containing the caret and put the caret in
     /// the copy.
     pub fn duplicate_block(&mut self) -> bool {
@@ -1896,6 +1918,16 @@ mod tests {
         assert_eq!(editor.doc().content.len(), 2);
         assert!(editor.undo());
         assert_eq!(editor.doc().content.len(), 3);
+
+        editor.set_selection(Selection::caret(vec![0], 0));
+        assert!(editor.move_block_to(2));
+        assert_eq!(editor.doc().content[0].inline_text(), "one");
+        assert_eq!(editor.doc().content[1].inline_text(), "one");
+        assert_eq!(editor.doc().content[2].inline_text(), "two");
+        assert_eq!(editor.selection().path, vec![2]);
+        assert!(!editor.move_block_to(2));
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content[0].inline_text(), "two");
     }
 
     #[test]
