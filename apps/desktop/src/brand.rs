@@ -55,11 +55,29 @@ pub const ACCENT_PRESETS: [(&str, &str, Color32); 6] = [
 ];
 
 pub fn accent_color(id: &str) -> Color32 {
+    if let Some(color) = parse_hex_color(id) {
+        return color;
+    }
     ACCENT_PRESETS
         .iter()
         .find(|(preset, _, _)| *preset == id)
         .map(|(_, _, color)| *color)
         .unwrap_or(ACCENT)
+}
+
+pub fn parse_hex_color(value: &str) -> Option<Color32> {
+    let digits = value.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    let red = u8::from_str_radix(&digits[0..2], 16).ok()?;
+    let green = u8::from_str_radix(&digits[2..4], 16).ok()?;
+    let blue = u8::from_str_radix(&digits[4..6], 16).ok()?;
+    Some(Color32::from_rgb(red, green, blue))
+}
+
+pub fn accent_hex(color: Color32) -> String {
+    format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())
 }
 
 pub const LOCKUP_RATIO: f32 = 347.1 / 48.0;
@@ -402,6 +420,17 @@ pub fn primary_button(ui: &mut Ui, label: &str, enabled: bool, width: f32) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_accent_hex_round_trips() {
+        let color = parse_hex_color("#7A5AF8").expect("valid hex");
+        assert_eq!(color, Color32::from_rgb(0x7A, 0x5A, 0xF8));
+        assert_eq!(accent_hex(color), "#7A5AF8");
+        assert_eq!(accent_color("#7A5AF8"), color);
+        assert!(parse_hex_color("7A5AF8").is_none());
+        assert!(parse_hex_color("#7A5AF").is_none());
+        assert!(parse_hex_color("#GG5AF8").is_none());
+    }
 
     #[test]
     fn the_packaged_lockup_is_vector() {

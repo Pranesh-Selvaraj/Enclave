@@ -90,15 +90,18 @@ Open **Settings** in the sidebar. Appearance is stored in the encrypted vault an
 restored after unlock:
 
 - **Theme:** Auto (follows the OS), Dark, or Light.
-- **Accent:** Violet, Blue, Green, Teal, Orange or Red. Primary buttons choose
-  white or dark ink by WCAG contrast.
+- **Accent:** Violet, Blue, Green, Teal, Orange or Red, plus a custom colour well
+  that stores `#RRGGBB`. Primary buttons choose white or dark ink by WCAG
+  contrast, including for custom colours.
 - **Density:** Narrow, Normal or Wide — sidebar width and control spacing.
 - **Page width:** Compact, Wide or Full — the centred editor column.
+- **Editor font:** Small, Default, Large or Extra large — scales body, heading,
+  code and table text without resizing the surrounding chrome.
 - **About:** product line and version.
 
 The locked gate stays dark because the theme lives inside the vault; a light
-theme is applied as soon as the vault unlocks. Background styles, custom accent
-hex, fonts, OLED and reduced motion are not implemented yet.
+theme is applied as soon as the vault unlocks. Background styles, typeface
+selection, OLED and reduced motion are not implemented yet.
 
 ## Whiteboard
 

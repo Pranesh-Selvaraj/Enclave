@@ -163,6 +163,8 @@ pub struct EnclaveApp {
     accent: String,
     density: String,
     page_width: String,
+    editor_font: String,
+    accent_pending: Option<String>,
     settings_open: bool,
     appearance_dirty: bool,
     note_layout: NoteLayout,
@@ -266,6 +268,8 @@ impl EnclaveApp {
             accent: "violet".to_owned(),
             density: "normal".to_owned(),
             page_width: "wide".to_owned(),
+            editor_font: "normal".to_owned(),
+            accent_pending: None,
             settings_open: false,
             appearance_dirty: false,
             note_layout: NoteLayout::List,
@@ -428,6 +432,12 @@ impl EnclaveApp {
         self.flush_title();
         self.save_selected();
         self.save_whiteboard();
+        if let Some(value) = self.accent_pending.take() {
+            self.worker.send(Command::SetAppearance {
+                key: "desktop_accent".to_owned(),
+                value,
+            });
+        }
         self.busy = true;
         self.worker.send(Command::Lock);
     }
@@ -1239,6 +1249,7 @@ impl EnclaveApp {
                 accent,
                 density,
                 page_width,
+                editor_font,
             } => {
                 self.auto_lock_minutes = auto_lock_minutes;
                 self.note_layout = NoteLayout::parse(&layout);
@@ -1247,6 +1258,7 @@ impl EnclaveApp {
                 self.accent = accent;
                 self.density = density;
                 self.page_width = page_width;
+                self.editor_font = editor_font;
                 self.appearance_dirty = true;
             }
             Event::Backlinks { title, links } => {
@@ -1767,6 +1779,15 @@ impl EnclaveApp {
         }
     }
 
+    fn editor_scale(&self) -> f32 {
+        match self.editor_font.as_str() {
+            "small" => 0.9,
+            "large" => 1.15,
+            "xlarge" => 1.3,
+            _ => 1.0,
+        }
+    }
+
     fn settings_ui(&mut self, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new("Settings")
@@ -1810,6 +1831,7 @@ impl EnclaveApp {
                         let response = response.on_hover_text(label);
                         if response.clicked() {
                             self.accent = id.to_owned();
+                            self.accent_pending = None;
                             self.appearance_dirty = true;
                             self.worker.send(Command::SetAppearance {
                                 key: "desktop_accent".to_owned(),
@@ -1817,7 +1839,38 @@ impl EnclaveApp {
                             });
                         }
                     }
+                    ui.add_space(4.0);
+                    let current = crate::brand::accent_color(&self.accent);
+                    let mut rgb = [current.r(), current.g(), current.b()];
+                    let response = ui
+                        .scope(|ui| {
+                            // The global compact style sets interact width to
+                            // zero; a color well needs a real square.
+                            ui.spacing_mut().interact_size = egui::vec2(24.0, 24.0);
+                            egui::color_picker::color_edit_button_srgb(ui, &mut rgb)
+                                .on_hover_text("Custom accent")
+                        })
+                        .inner;
+                    if response.changed() {
+                        let value = crate::brand::accent_hex(egui::Color32::from_rgb(
+                            rgb[0], rgb[1], rgb[2],
+                        ));
+                        self.accent = value.clone();
+                        self.appearance_dirty = true;
+                        self.accent_pending = Some(value);
+                    }
                 });
+                if let Some(value) = self.accent_pending.clone() {
+                    if ui.input(|input| !input.pointer.primary_down()) {
+                        self.accent_pending = None;
+                        self.worker.send(Command::SetAppearance {
+                            key: "desktop_accent".to_owned(),
+                            value,
+                        });
+                    } else {
+                        ctx.request_repaint_after(Duration::from_millis(50));
+                    }
+                }
                 ui.horizontal(|ui| {
                     ui.label("Density");
                     let mut density = self.density.clone();
@@ -1870,6 +1923,35 @@ impl EnclaveApp {
                         });
                     }
                 });
+                ui.horizontal(|ui| {
+                    ui.label("Editor font");
+                    let mut font = self.editor_font.clone();
+                    egui::ComboBox::from_id_salt("settings-editor-font")
+                        .width(110.0)
+                        .selected_text(match font.as_str() {
+                            "small" => "Small",
+                            "large" => "Large",
+                            "xlarge" => "Extra large",
+                            _ => "Default",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (id, label) in [
+                                ("small", "Small"),
+                                ("normal", "Default"),
+                                ("large", "Large"),
+                                ("xlarge", "Extra large"),
+                            ] {
+                                ui.selectable_value(&mut font, id.to_owned(), label);
+                            }
+                        });
+                    if font != self.editor_font {
+                        self.editor_font = font.clone();
+                        self.worker.send(Command::SetAppearance {
+                            key: "desktop_editor_font".to_owned(),
+                            value: font,
+                        });
+                    }
+                });
                 ui.add_space(10.0);
                 ui.separator();
                 ui.label(egui::RichText::new("ABOUT").size(10.0).color(ui.faint()));
@@ -1882,6 +1964,12 @@ impl EnclaveApp {
             });
         if !open {
             self.settings_open = false;
+            if let Some(value) = self.accent_pending.take() {
+                self.worker.send(Command::SetAppearance {
+                    key: "desktop_accent".to_owned(),
+                    value,
+                });
+            }
         }
     }
 
@@ -3385,6 +3473,7 @@ impl EnclaveApp {
                 && ui.input(|input| input.key_pressed(egui::Key::Tab) && !input.modifiers.shift),
             outdent: !ime_active
                 && ui.input(|input| input.key_pressed(egui::Key::Tab) && input.modifiers.shift),
+            font_scale: self.editor_scale(),
         };
         let mut actions = Vec::new();
         let mut focus = ViewFocus::default();
@@ -5779,12 +5868,25 @@ struct ViewFocus {
     blocks: Vec<(NodePath, egui::Rect)>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct ViewInput {
     enter: bool,
     backspace: bool,
     indent: bool,
     outdent: bool,
+    font_scale: f32,
+}
+
+impl Default for ViewInput {
+    fn default() -> Self {
+        Self {
+            enter: false,
+            backspace: false,
+            indent: false,
+            outdent: false,
+            font_scale: 1.0,
+        }
+    }
 }
 
 /// Markdown input rules that only fire when the whole paragraph becomes the
@@ -5983,12 +6085,30 @@ fn render_text_block(
         *focus_request = None;
     }
     let monospace = node.node_type == "codeBlock";
+    let base_size =
+        size.unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()).size) * input.font_scale;
     let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-        let job = text_layout(ui, node, text.as_str(), wrap_width, size, monospace);
+        let job = text_layout(
+            ui,
+            node,
+            text.as_str(),
+            wrap_width,
+            size,
+            monospace,
+            input.font_scale,
+        );
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
     let output = egui::TextEdit::multiline(&mut buffer)
         .id(id)
+        .font(egui::FontId::new(
+            base_size.max(6.0),
+            if monospace {
+                egui::FontFamily::Monospace
+            } else {
+                egui::FontFamily::Proportional
+            },
+        ))
         .desired_width(f32::INFINITY)
         .frame(egui::Frame::NONE)
         .desired_rows(1)
@@ -6156,9 +6276,10 @@ fn text_layout(
     wrap_width: f32,
     size: Option<f32>,
     monospace: bool,
+    font_scale: f32,
 ) -> egui::text::LayoutJob {
     let body = egui::TextStyle::Body.resolve(ui.style());
-    let base_size = size.unwrap_or(body.size);
+    let base_size = size.unwrap_or(body.size) * font_scale;
     let base_font = if monospace {
         egui::FontId::monospace(base_size)
     } else {
@@ -6549,7 +6670,7 @@ mod tests {
         let context = egui::Context::default();
         let mut job = None;
         let mut output = context.run_ui(egui::RawInput::default(), |ui| {
-            job = Some(text_layout(ui, &node, "strong", 400.0, None, false));
+            job = Some(text_layout(ui, &node, "strong", 400.0, None, false, 1.0));
         });
         output.textures_delta.clear();
         let job = job.expect("layout job");

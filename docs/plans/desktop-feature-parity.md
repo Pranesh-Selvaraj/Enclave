@@ -116,9 +116,10 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 
 | Feature | Status | Where it lands / issue |
 | --- | --- | --- |
-| Auto/light/dark/Monochrome, accent presets, custom accent | 🟡 | Auto/Dark/Light plus six accessible accent presets (violet/blue/green/teal/orange/red); Monochrome and custom hex [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| Background styles (Matte/Soft glow/Glass), corners, fonts, density, OLED, reduced motion | 🟡 | Narrow/Normal/Wide density; background styles, corner presets, fonts, OLED and reduced motion [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| Editor font size/page width | 🟡 | Compact/Wide/Full page width; editor font-size presets [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Auto/light/dark, accent presets and custom accent | ✅ | Auto/Dark/Light, six accessible presets and a colour well storing `#RRGGBB`; the on-accent ink follows custom colours |
+| Monochrome theme | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Background styles (Matte/Soft glow/Glass), corners, typeface selection, density, OLED, reduced motion | 🟡 | Narrow/Normal/Wide density; background styles, corner presets, typeface selection, OLED and reduced motion [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Editor font size/page width | ✅ | Compact/Wide/Full page width plus Small/Default/Large/Extra large editor text scaling |
 | Backup/restore settings, update channel, About | 🟡 | Settings panel shows About/version; backup/restore and update channel [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Native menus, file dialogs, drag-and-drop, notifications, global shortcuts | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Tray/wallpaper widget, quick capture | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |

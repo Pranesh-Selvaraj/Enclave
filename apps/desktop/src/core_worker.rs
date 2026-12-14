@@ -146,6 +146,7 @@ pub enum Event {
         accent: String,
         density: String,
         page_width: String,
+        editor_font: String,
     },
     SearchResults {
         query: String,
@@ -826,12 +827,7 @@ fn settings_event(core: &EnclaveCore) -> Event {
         .filter(|value| matches!(value.as_str(), "auto" | "dark" | "light"))
         .unwrap_or_else(|| "dark".to_owned());
     let accent = setting("desktop_accent")
-        .filter(|value| {
-            matches!(
-                value.as_str(),
-                "violet" | "blue" | "green" | "teal" | "orange" | "red"
-            )
-        })
+        .filter(|value| valid_accent(value))
         .unwrap_or_else(|| "violet".to_owned());
     let density = setting("desktop_density")
         .filter(|value| matches!(value.as_str(), "narrow" | "normal" | "wide"))
@@ -839,6 +835,9 @@ fn settings_event(core: &EnclaveCore) -> Event {
     let page_width = setting("desktop_page_width")
         .filter(|value| matches!(value.as_str(), "compact" | "wide" | "full"))
         .unwrap_or_else(|| "wide".to_owned());
+    let editor_font = setting("desktop_editor_font")
+        .filter(|value| matches!(value.as_str(), "small" | "normal" | "large" | "xlarge"))
+        .unwrap_or_else(|| "normal".to_owned());
     Event::Settings {
         auto_lock_minutes: minutes,
         layout,
@@ -847,18 +846,26 @@ fn settings_event(core: &EnclaveCore) -> Event {
         accent,
         density,
         page_width,
+        editor_font,
     }
+}
+
+fn valid_accent(value: &str) -> bool {
+    matches!(
+        value,
+        "violet" | "blue" | "green" | "teal" | "orange" | "red"
+    ) || (value.len() == 7
+        && value.starts_with('#')
+        && value[1..].chars().all(|ch| ch.is_ascii_hexdigit()))
 }
 
 fn valid_appearance(key: &str, value: &str) -> bool {
     match key {
         "desktop_theme" => matches!(value, "auto" | "dark" | "light"),
-        "desktop_accent" => matches!(
-            value,
-            "violet" | "blue" | "green" | "teal" | "orange" | "red"
-        ),
+        "desktop_accent" => valid_accent(value),
         "desktop_density" => matches!(value, "narrow" | "normal" | "wide"),
         "desktop_page_width" => matches!(value, "compact" | "wide" | "full"),
+        "desktop_editor_font" => matches!(value, "small" | "normal" | "large" | "xlarge"),
         _ => false,
     }
 }
@@ -1209,6 +1216,7 @@ mod tests {
             accent,
             density,
             page_width,
+            editor_font,
         } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
         else {
             unreachable!()
@@ -1220,6 +1228,7 @@ mod tests {
         assert_eq!(accent, "violet", "default accent is violet");
         assert_eq!(density, "normal", "default density is normal");
         assert_eq!(page_width, "wide", "default page width is wide");
+        assert_eq!(editor_font, "normal", "default editor font is normal");
 
         worker.send(Command::SetAutoLock(15));
         let Event::Settings {
@@ -1251,6 +1260,8 @@ mod tests {
             ("desktop_accent", "teal"),
             ("desktop_density", "wide"),
             ("desktop_page_width", "compact"),
+            ("desktop_editor_font", "large"),
+            ("desktop_accent", "#7A5AF8"),
         ] {
             worker.send(Command::SetAppearance {
                 key: key.to_owned(),
@@ -1273,6 +1284,7 @@ mod tests {
             accent,
             density,
             page_width,
+            editor_font,
         } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
         else {
             unreachable!()
@@ -1281,9 +1293,10 @@ mod tests {
         assert_eq!(layout, "gallery");
         assert_eq!(sort, "title");
         assert_eq!(theme, "light");
-        assert_eq!(accent, "teal");
+        assert_eq!(accent, "#7A5AF8");
         assert_eq!(density, "wide");
         assert_eq!(page_width, "compact");
+        assert_eq!(editor_font, "large");
     }
 
     #[test]
@@ -1433,6 +1446,10 @@ mod tests {
         assert!(valid_appearance("desktop_accent", "teal"));
         assert!(valid_appearance("desktop_density", "wide"));
         assert!(valid_appearance("desktop_page_width", "compact"));
+        assert!(valid_appearance("desktop_editor_font", "xlarge"));
+        assert!(valid_appearance("desktop_accent", "#7A5AF8"));
+        assert!(!valid_appearance("desktop_accent", "#7A5AF"));
+        assert!(!valid_appearance("desktop_editor_font", "huge"));
         assert!(!valid_appearance("desktop_theme", "neon"));
         assert!(!valid_appearance("desktop_accent", "chartreuse"));
         assert!(!valid_appearance("unknown", "light"));
