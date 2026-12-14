@@ -1258,6 +1258,7 @@ dependencies = [
 name = "enclave-desktop"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "core-api",
  "eframe",
  "egui_extras",

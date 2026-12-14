@@ -30,17 +30,17 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Create vault, recovery phrase shown once, acknowledgement | ✅ | Branded vault gate + numbered recovery grid + worker |
 | Unlock with password, lock now | ✅ | Branded desktop gate; lock now from the shell |
 | Restore from a backup; restore with recovery phrase; forgotten-password flow | 🟡 | Core supports restore; desktop UI pending [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Auto-lock (Off/1/5/15/30 min) | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Auto-lock (Off/1/5/15/30 min) | 🟡 | Persisted in vault settings, idle timer locks the shell; manual idle verification [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Multiple vaults with no discovery surface (ADR 0012) | ⬜ | #222, [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| Home: recents, favorites, pinned notes | 🟡 | Note list exists; favorites/pins [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Folder tree: create, rename, delete, move pages | ⬜ | [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Tags and tag filtering | ⬜ | [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Search: FTS, command palette entry, scoped search | ⬜ | [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Four note layouts (List/Gallery/Cards/Icons), sort orders | ⬜ | [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Trash/archive screens, undo delete | ⬜ | [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Home: recents, favorites, pinned notes | 🟡 | Dashboard with greeting, recent-pages panel, quick actions, favorites rail and sidebar Favorites; pins/recents filtering [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Folder tree: create, rename, delete, move pages | 🟡 | Sidebar folder rows with counts, create/rename/delete, per-folder page list and per-note "Move to"; nested folder hierarchy [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Tags and tag filtering | ✅ | Inline tag strip on the page header with add/remove, context-menu editor, sidebar tag list with live counts and Home/palette filtering; existing `tags` block format |
+| Search: FTS, command palette entry, scoped search | ✅ | Command palette debounces FTS over titles/content with snippets and tag matching; active folder/tag scope the results |
+| Four note layouts (List/Gallery/Cards/Icons), sort orders | 🟡 | Dashboard List panel, Cards and Gallery tiles plus persisted Updated/Title/Created sort; icon layout [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Trash/archive screens, undo delete | 🟡 | Sidebar Trash view with restore and confirmed permanent delete; undo snackbar after trashing [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
 | Page templates and user templates (ADR 0010) | ⬜ | [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Create stack: text, checklist, folder, templates | 🟡 | New-note modal and text/checklist core; folder/template UI [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Command palette and keyboard shortcuts | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Create stack: text, checklist, folder, templates | 🟡 | New page, Today's Journal, folder creation and text notes; checklist/template choices [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Command palette and keyboard shortcuts | 🟡 | Ctrl/Cmd+K palette with FTS pages, snippets, tag matches and actions (page, folder, trash, lock); Ctrl/Cmd+N/F/B/L/S and Esc; import/export/sync/settings/theme commands and a shortcuts dialog remain [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 | Split view with autosaving panes | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 | Desktop wallpaper widget / tray quick capture | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Native menus, file dialogs, drag-and-drop, notifications, global shortcuts | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
@@ -50,7 +50,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 
 | Feature | Status | Where it lands / issue |
 | --- | --- | --- |
-| Paragraphs, headings 1–3, bold/italic/strike/code/link | ✅ | Headless engine + native view |
+| Paragraphs, headings 1–3, bold/italic/strike/code/link | ✅ | Headless engine + native view; bold uses the shipped Inter Bold face |
 | Page title rename | ✅ | Inline title field, saved through the core |
 | Bullet, ordered and task lists; task toggles | ✅ | Rendering, toolbar creation, task toggle, Enter-to-new-item, empty-item Backspace and Tab/Shift+Tab nesting [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Block split/merge, Backspace merge, Enter split | 🟡 | Implemented; list/table edge cases [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
@@ -63,7 +63,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Slash commands, bubble menu, block drag handles/menu | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Page links `[[`, mentions `@`, backlinks | 🟡 | Core backlinks; UI [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
 | Table of contents/outline | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Markdown source toggle, Markdown paste/input rules | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Markdown source toggle, Markdown paste/input rules | 🟡 | Input rules for headings, bullet/ordered/task lists; Markdown source toggle and paste remain [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Markdown/HTML export, per-page import/export | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Copy/paste rich text, images, files; clipboard HTML sanitization | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Find/replace | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |

@@ -12,20 +12,50 @@ use egui::{
     RichText, Stroke, TextStyle, Ui, Vec2,
 };
 
-pub const BG: Color32 = Color32::from_rgb(0x12, 0x12, 0x11);
-pub const SURFACE: Color32 = Color32::from_rgb(0x1B, 0x1A, 0x19);
-pub const SURFACE_VARIANT: Color32 = Color32::from_rgb(0x24, 0x23, 0x22);
-pub const PAPER: Color32 = Color32::from_rgb(0xEC, 0xE9, 0xE4);
-pub const MUTED: Color32 = Color32::from_rgb(0xB9, 0xB4, 0xAC);
-pub const ACCENT: Color32 = Color32::from_rgb(0xA9, 0x9B, 0xFF);
-pub const ON_ACCENT: Color32 = Color32::from_rgb(0x1B, 0x1A, 0x18);
-pub const OUTLINE: Color32 = Color32::from_rgb(0x3A, 0x38, 0x35);
-pub const ERROR: Color32 = Color32::from_rgb(0xF2, 0xB8, 0xB5);
+// Warm-charcoal matte palette from the retired Svelte shell: deep warm ink,
+// solid surfaces, hairline borders and a single violet accent.
+pub const BG: Color32 = Color32::from_rgb(0x16, 0x13, 0x0F);
+pub const SURFACE: Color32 = Color32::from_rgb(0x20, 0x1C, 0x17);
+pub const SURFACE_VARIANT: Color32 = Color32::from_rgb(0x2A, 0x25, 0x1F);
+pub const INSET: Color32 = Color32::from_rgb(0x10, 0x0E, 0x0B);
+pub const PAPER: Color32 = Color32::from_rgb(0xEC, 0xE7, 0xDF);
+pub const MUTED: Color32 = Color32::from_rgb(0xA3, 0x9B, 0x90);
+pub const FAINT: Color32 = Color32::from_rgb(0x8E, 0x86, 0x78);
+pub const ACCENT: Color32 = Color32::from_rgb(0x93, 0x86, 0xF6);
+pub const ON_ACCENT: Color32 = Color32::from_rgb(0x17, 0x13, 0x0E);
+pub const OUTLINE: Color32 = Color32::from_rgb(0x2F, 0x2A, 0x23);
+pub const OUTLINE_STRONG: Color32 = Color32::from_rgb(0x3F, 0x38, 0x30);
+pub const ERROR: Color32 = Color32::from_rgb(0xE0, 0x65, 0x5B);
+pub const WARNING: Color32 = Color32::from_rgb(0xD9, 0xA8, 0x51);
+pub const SUCCESS: Color32 = Color32::from_rgb(0x6F, 0xB9, 0x86);
 
 pub const LOCKUP_RATIO: f32 = 347.1 / 48.0;
 
 pub fn semibold() -> FontFamily {
     FontFamily::Name("enclave-sans-semibold".into())
+}
+
+/// The keyhole brand mark: a paper tile with the dark keyhole cut out. Drawn
+/// natively so the sidebar mark stays crisp at any scale and follows the
+/// palette without another asset.
+pub fn mark(ui: &mut Ui, size: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Enclave"));
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same((size * 0.225) as u8), PAPER);
+    let head = egui::pos2(rect.center().x, rect.top() + size * 0.375);
+    painter.circle_filled(head, size * 0.30, BG);
+    painter.circle_filled(head, size * 0.104, PAPER);
+    let stem = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + size * 0.354, rect.top() + size * 0.566),
+        egui::pos2(rect.right() - size * 0.354, rect.bottom() - size * 0.10),
+    );
+    painter.rect_filled(stem, egui::CornerRadius::same((size * 0.06) as u8), BG);
+    response
+}
+
+pub fn bold() -> FontFamily {
+    FontFamily::Name("enclave-sans-bold".into())
 }
 
 pub fn medium() -> FontFamily {
@@ -79,6 +109,13 @@ pub fn install(ctx: &egui::Context) {
         ],
     );
     fonts.families.insert(
+        bold(),
+        vec![
+            "enclave-sans-bold".to_owned(),
+            "enclave-sans-regular".to_owned(),
+        ],
+    );
+    fonts.families.insert(
         medium(),
         vec![
             "enclave-sans-medium".to_owned(),
@@ -100,8 +137,11 @@ pub fn install(ctx: &egui::Context) {
     style
         .text_styles
         .insert(TextStyle::Heading, FontId::new(26.0, semibold()));
-    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
-    style.spacing.button_padding = Vec2::new(14.0, 9.0);
+    style.spacing.item_spacing = Vec2::new(10.0, 8.0);
+    style.spacing.button_padding = Vec2::new(12.0, 7.0);
+    style.spacing.interact_size = Vec2::new(0.0, 26.0);
+    style.spacing.scroll.bar_width = 8.0;
+    style.spacing.scroll.floating = true;
     ctx.set_style_of(egui::Theme::Dark, style.clone());
     ctx.set_style_of(egui::Theme::Light, style);
 }
@@ -110,14 +150,16 @@ fn visuals() -> egui::Visuals {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG;
     visuals.window_fill = SURFACE;
-    visuals.extreme_bg_color = SURFACE_VARIANT;
+    visuals.extreme_bg_color = INSET;
     visuals.faint_bg_color = SURFACE_VARIANT;
     visuals.override_text_color = Some(PAPER);
     visuals.hyperlink_color = ACCENT;
     visuals.error_fg_color = ERROR;
     visuals.warn_fg_color = Color32::from_rgb(0xFB, 0xBF, 0x24);
-    visuals.selection.bg_fill = ACCENT.gamma_multiply(0.35);
+    visuals.selection.bg_fill = ACCENT.gamma_multiply(0.14);
     visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    visuals.window_corner_radius = egui::CornerRadius::same(14);
+    visuals.menu_corner_radius = egui::CornerRadius::same(12);
     visuals.widgets.noninteractive.bg_fill = BG;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, OUTLINE);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, MUTED);
@@ -125,11 +167,11 @@ fn visuals() -> egui::Visuals {
     visuals.widgets.inactive.weak_bg_fill = SURFACE_VARIANT;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, OUTLINE);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, PAPER);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x2E, 0x2C, 0x29);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2E, 0x2C, 0x29);
+    visuals.widgets.hovered.bg_fill = SURFACE_VARIANT;
+    visuals.widgets.hovered.weak_bg_fill = SURFACE_VARIANT;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.75));
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, PAPER);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(0x33, 0x31, 0x2D);
+    visuals.widgets.active.bg_fill = Color32::from_rgb(0x33, 0x2D, 0x26);
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, PAPER);
     visuals.widgets.open.bg_fill = SURFACE_VARIANT;
@@ -138,9 +180,13 @@ fn visuals() -> egui::Visuals {
         &mut visuals.widgets.inactive,
         &mut visuals.widgets.hovered,
         &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
     ] {
-        widget.corner_radius = egui::CornerRadius::same(9);
+        widget.corner_radius = egui::CornerRadius::same(8);
     }
+    visuals.widgets.inactive.expansion = 0.0;
+    visuals.widgets.hovered.expansion = 0.5;
+    visuals.widgets.active.expansion = 0.0;
     visuals
 }
 

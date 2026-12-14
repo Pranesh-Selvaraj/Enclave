@@ -21,6 +21,34 @@ pub struct NoteSummary {
     pub title: String,
     pub preview: String,
     pub emoji: Option<String>,
+    pub is_favorite: bool,
+    pub folder_id: Option<String>,
+    pub tags: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// A folder as the sidebar needs it; creation time stays in the core.
+#[derive(Debug, Clone)]
+pub struct FolderSummary {
+    pub id: String,
+    pub name: String,
+}
+
+/// One vault-local tag and the number of live pages using it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagSummary {
+    pub name: String,
+    pub count: usize,
+}
+
+/// One ranked full-text hit. Results are deduplicated per document so the
+/// sidebar shows pages, not every matching block.
+#[derive(Debug, Clone)]
+pub struct SearchHit {
+    pub id: String,
+    pub title: String,
+    pub snippet: String,
 }
 
 pub enum Command {
@@ -28,9 +56,43 @@ pub enum Command {
     Unlock(String),
     ListNotes,
     LoadNote(String),
-    SaveDoc { document_id: String, json: String },
-    RenameDocument { id: String, title: String },
+    SaveDoc {
+        document_id: String,
+        json: String,
+    },
+    RenameDocument {
+        id: String,
+        title: String,
+    },
     CreateNote(String),
+    FindOrCreateNote(String),
+    DeleteNote(String),
+    DuplicateNote(String),
+    Search(String),
+    ToggleFavorite(String),
+    ArchiveNote(String),
+    ListArchived,
+    RestoreNote(String),
+    ListFolders,
+    CreateFolder(String),
+    RenameFolder {
+        id: String,
+        name: String,
+    },
+    DeleteFolder(String),
+    MoveNote {
+        id: String,
+        folder_id: Option<String>,
+    },
+    ListTags,
+    SetTags {
+        id: String,
+        tags: Vec<String>,
+    },
+    LoadSettings,
+    SetAutoLock(i64),
+    SetLayout(String),
+    SetSort(String),
     Lock,
     Shutdown,
 }
@@ -40,6 +102,18 @@ pub enum Event {
     VaultCreated(String),
     Unlocked,
     Notes(Vec<NoteSummary>),
+    Archived(Vec<NoteSummary>),
+    Folders(Vec<FolderSummary>),
+    Tags(Vec<TagSummary>),
+    Settings {
+        auto_lock_minutes: i64,
+        layout: String,
+        sort: String,
+    },
+    SearchResults {
+        query: String,
+        hits: Vec<SearchHit>,
+    },
     NoteLoaded {
         id: String,
         doc_json: Option<String>,
@@ -202,6 +276,168 @@ impl CoreWorker {
                                 let _ = event_tx.send(Event::Error(error.to_string()));
                             }
                         },
+                        Command::FindOrCreateNote(title) => {
+                            match core.find_or_create_document(&title) {
+                                Ok(document) => {
+                                    let _ = event_tx.send(Event::NoteCreated { id: document.id });
+                                    let _ = event_tx.send(notes_event(&core));
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
+                        Command::DeleteNote(id) => match core.delete_document(&id) {
+                            Ok(()) => {
+                                let _ = event_tx.send(notes_event(&core));
+                                let _ = event_tx.send(archived_event(&core));
+                                let _ = event_tx.send(tags_event(&core));
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
+                        Command::DuplicateNote(id) => match core.duplicate_document(&id) {
+                            Ok(document) => {
+                                let _ = event_tx.send(Event::NoteCreated { id: document.id });
+                                let _ = event_tx.send(notes_event(&core));
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
+                        Command::Search(query) => match core.search_all(&query) {
+                            Ok(results) => {
+                                let _ = event_tx.send(Event::SearchResults {
+                                    query,
+                                    hits: dedupe_hits(results),
+                                });
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
+                        Command::ToggleFavorite(id) => match core.toggle_favorite(&id) {
+                            Ok(_) => {
+                                let _ = event_tx.send(notes_event(&core));
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
+                        Command::ArchiveNote(id) => match core.archive_document(&id) {
+                            Ok(_) => {
+                                let _ = event_tx.send(notes_event(&core));
+                                let _ = event_tx.send(archived_event(&core));
+                                let _ = event_tx.send(tags_event(&core));
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
+                        Command::ListArchived => {
+                            let _ = event_tx.send(archived_event(&core));
+                        }
+                        Command::RestoreNote(id) => match core.restore_document(&id) {
+                            Ok(_) => {
+                                let _ = event_tx.send(notes_event(&core));
+                                let _ = event_tx.send(archived_event(&core));
+                                let _ = event_tx.send(tags_event(&core));
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
+                        Command::ListFolders => {
+                            let _ = event_tx.send(folders_event(&core));
+                        }
+                        Command::CreateFolder(name) => match core.create_folder(&name) {
+                            Ok(_) => {
+                                let _ = event_tx.send(folders_event(&core));
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
+                        Command::RenameFolder { id, name } => {
+                            match core.rename_folder(&id, &name) {
+                                Ok(()) => {
+                                    let _ = event_tx.send(folders_event(&core));
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
+                        Command::DeleteFolder(id) => match core.delete_folder(&id) {
+                            Ok(()) => {
+                                let _ = event_tx.send(folders_event(&core));
+                                // Pages in the folder fall back to the root, so
+                                // the live list has to be re-read too.
+                                let _ = event_tx.send(notes_event(&core));
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
+                        Command::MoveNote { id, folder_id } => {
+                            match core.move_document(&id, folder_id.as_deref()) {
+                                Ok(_) => {
+                                    let _ = event_tx.send(notes_event(&core));
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
+                        Command::ListTags => {
+                            let _ = event_tx.send(tags_event(&core));
+                        }
+                        Command::SetTags { id, tags } => match normalize_tags(tags) {
+                            Ok(tags) => match set_document_tags(&core, &id, tags) {
+                                Ok(()) => {
+                                    let _ = event_tx.send(notes_event(&core));
+                                    let _ = event_tx.send(tags_event(&core));
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            },
+                            Err(message) => {
+                                let _ = event_tx.send(Event::Error(message));
+                            }
+                        },
+                        Command::LoadSettings => {
+                            let _ = event_tx.send(settings_event(&core));
+                        }
+                        Command::SetAutoLock(minutes) => {
+                            match core.set_setting("auto_lock_minutes", &minutes.to_string()) {
+                                Ok(()) => {
+                                    let _ = event_tx.send(settings_event(&core));
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
+                        Command::SetLayout(layout) => {
+                            match core.set_setting("desktop_layout", &layout) {
+                                Ok(()) => {
+                                    let _ = event_tx.send(settings_event(&core));
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
+                        Command::SetSort(sort) => match core.set_setting("desktop_sort", &sort) {
+                            Ok(()) => {
+                                let _ = event_tx.send(settings_event(&core));
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
                         Command::Lock => match runtime.block_on(core.lock_vault()) {
                             Ok(()) => {
                                 let _ = event_tx.send(Event::Locked);
@@ -234,35 +470,243 @@ impl CoreWorker {
 }
 
 fn notes_event(core: &EnclaveCore) -> Event {
-    match core.home_notes() {
-        Ok(rows) => {
-            let notes = rows
-                .into_iter()
-                .map(|row| {
-                    let mut preview = row
-                        .doc_json
-                        .as_deref()
-                        .map(|json| {
-                            crate::editor::ProseMirrorDoc::from_json_str(json)
-                                .map(|doc| doc.plain_text())
-                                .unwrap_or_else(|_| core_api::preview::plain_text(json))
-                        })
-                        .unwrap_or_default();
-                    if preview.chars().take(PREVIEW_LIMIT + 1).count() > PREVIEW_LIMIT {
-                        preview = preview.chars().take(PREVIEW_LIMIT).collect::<String>() + "…";
-                    }
-                    NoteSummary {
-                        id: row.document.id,
-                        title: row.document.title,
-                        preview,
-                        emoji: row.emoji,
-                    }
+    let (rows, tag_rows) = match (core.home_notes(), core.get_all_tags()) {
+        (Ok(rows), Ok(tags)) => (rows, tags),
+        (Err(error), _) | (_, Err(error)) => return Event::Error(error.to_string()),
+    };
+    let mut tags_by_doc: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for row in tag_rows {
+        let tags = tags_by_doc.entry(row.doc_id).or_default();
+        for tag in row.tags {
+            if !tag.is_empty()
+                && !tags
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&tag))
+            {
+                tags.push(tag);
+            }
+        }
+    }
+    let notes = rows
+        .into_iter()
+        .map(|row| {
+            let document_id = row.document.id;
+            let mut preview = row
+                .doc_json
+                .as_deref()
+                .map(|json| {
+                    crate::editor::ProseMirrorDoc::from_json_str(json)
+                        .map(|doc| doc.plain_text())
+                        .unwrap_or_else(|_| core_api::preview::plain_text(json))
                 })
-                .collect();
-            Event::Notes(notes)
+                .unwrap_or_default();
+            if preview.chars().take(PREVIEW_LIMIT + 1).count() > PREVIEW_LIMIT {
+                preview = preview.chars().take(PREVIEW_LIMIT).collect::<String>() + "…";
+            }
+            NoteSummary {
+                id: document_id.clone(),
+                title: row.document.title,
+                preview,
+                emoji: row.emoji,
+                is_favorite: row.document.is_favorite,
+                folder_id: row.document.folder_id,
+                tags: tags_by_doc.remove(&document_id).unwrap_or_default(),
+                created_at: row.document.created_at,
+                updated_at: row.document.updated_at,
+            }
+        })
+        .collect();
+    Event::Notes(notes)
+}
+
+fn archived_event(core: &EnclaveCore) -> Event {
+    match core.list_archived_documents() {
+        Ok(documents) => Event::Archived(
+            documents
+                .into_iter()
+                .map(|document| NoteSummary {
+                    id: document.id,
+                    title: document.title,
+                    preview: String::new(),
+                    emoji: None,
+                    is_favorite: document.is_favorite,
+                    folder_id: document.folder_id,
+                    tags: Vec::new(),
+                    created_at: document.created_at,
+                    updated_at: document.updated_at,
+                })
+                .collect(),
+        ),
+        Err(error) => Event::Error(error.to_string()),
+    }
+}
+
+fn settings_event(core: &EnclaveCore) -> Event {
+    // Settings live in the encrypted vault, so they travel with a restored
+    // vault and are read back after unlock. Default: lock after five idle
+    // minutes (0 = off), a comfortable card list, newest first.
+    let setting = |key: &str| core.get_setting(key).ok().flatten();
+    let minutes = setting("auto_lock_minutes")
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|minutes| matches!(minutes, 0 | 1 | 5 | 15 | 30))
+        .unwrap_or(5);
+    let layout = setting("desktop_layout")
+        .filter(|value| matches!(value.as_str(), "list" | "cards" | "gallery"))
+        .unwrap_or_else(|| "list".to_owned());
+    let sort = setting("desktop_sort")
+        .filter(|value| matches!(value.as_str(), "updated" | "title" | "created"))
+        .unwrap_or_else(|| "updated".to_owned());
+    Event::Settings {
+        auto_lock_minutes: minutes,
+        layout,
+        sort,
+    }
+}
+
+fn folders_event(core: &EnclaveCore) -> Event {
+    match core.list_folders() {
+        Ok(folders) => Event::Folders(
+            folders
+                .into_iter()
+                .map(|folder| FolderSummary {
+                    id: folder.id,
+                    name: folder.name,
+                })
+                .collect(),
+        ),
+        Err(error) => Event::Error(error.to_string()),
+    }
+}
+
+fn tags_event(core: &EnclaveCore) -> Event {
+    match core.get_all_tags() {
+        Ok(rows) => {
+            let mut pages_by_tag: std::collections::BTreeMap<
+                String,
+                std::collections::BTreeSet<String>,
+            > = std::collections::BTreeMap::new();
+            for row in rows {
+                for tag in row.tags {
+                    let tag = tag.trim();
+                    if !tag.is_empty() {
+                        pages_by_tag
+                            .entry(tag.to_owned())
+                            .or_default()
+                            .insert(row.doc_id.clone());
+                    }
+                }
+            }
+            Event::Tags(
+                pages_by_tag
+                    .into_iter()
+                    .map(|(name, pages)| TagSummary {
+                        name,
+                        count: pages.len(),
+                    })
+                    .collect(),
+            )
         }
         Err(error) => Event::Error(error.to_string()),
     }
+}
+
+/// Canonicalise user-entered labels before writing them into the vault. The
+/// cap bounds a single metadata block; case-insensitive dedup prevents visually
+/// identical chips from multiplying.
+pub fn normalize_tags(tags: Vec<String>) -> Result<Vec<String>, String> {
+    if tags.len() > 100 {
+        return Err("Use at most 50 tags on a page.".to_owned());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut normalized = Vec::new();
+    for tag in tags {
+        let tag = tag.trim().trim_start_matches('#').trim();
+        if tag.is_empty() {
+            continue;
+        }
+        if tag.chars().count() > 64 || tag.chars().any(char::is_control) {
+            return Err(
+                "Tags must be 64 characters or fewer and contain no control characters.".to_owned(),
+            );
+        }
+        if seen.insert(tag.to_lowercase()) {
+            normalized.push(tag.to_owned());
+            if normalized.len() > 50 {
+                return Err("Use at most 50 tags on a page.".to_owned());
+            }
+        }
+    }
+    Ok(normalized)
+}
+
+fn set_document_tags(core: &EnclaveCore, id: &str, tags: Vec<String>) -> Result<(), String> {
+    let blocks = core.get_blocks(id).map_err(|error| error.to_string())?;
+    let tag_blocks: Vec<_> = blocks
+        .iter()
+        .filter(|block| block.block_type == "tags")
+        .collect();
+    let existing = tag_blocks.first().copied();
+    if tags.is_empty() {
+        for block in tag_blocks {
+            core.delete_block(&block.id)
+                .map_err(|error| error.to_string())?;
+        }
+        return Ok(());
+    }
+
+    let block_id = existing
+        .map(|block| block.id.clone())
+        .unwrap_or_else(|| format!("{id}-tags"));
+    let sort_order = existing.map(|block| block.sort_order).unwrap_or_else(|| {
+        blocks
+            .iter()
+            .map(|block| block.sort_order)
+            .fold(0.0_f64, f64::max)
+            + 1.0
+    });
+    core.upsert_block(
+        &block_id,
+        id,
+        "tags",
+        serde_json::json!({"tags": tags}),
+        sort_order,
+    )
+    .map_err(|error| error.to_string())?;
+    // Consolidate any duplicate legacy metadata blocks after the canonical
+    // block has been written, keeping one source of truth per page.
+    for block in tag_blocks.into_iter().skip(1) {
+        core.delete_block(&block.id)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// FTS returns one row per matching block; the sidebar lists pages, so keep the
+/// best-ranked row for each document and turn it into a short snippet.
+fn dedupe_hits(results: Vec<core_api::SearchResult>) -> Vec<SearchHit> {
+    let mut hits: Vec<SearchHit> = Vec::new();
+    for result in results {
+        if hits.iter().any(|hit| hit.id == result.doc_id) {
+            continue;
+        }
+        hits.push(SearchHit {
+            id: result.doc_id,
+            title: result.doc_title,
+            snippet: snippet(&result.block_content, 120),
+        });
+    }
+    hits
+}
+
+fn snippet(text: &str, limit: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= limit {
+        return collapsed;
+    }
+    let mut out: String = collapsed.chars().take(limit).collect();
+    out.push('…');
+    out
 }
 
 impl Drop for CoreWorker {
@@ -382,5 +826,361 @@ mod tests {
             unreachable!()
         };
         assert_eq!(notes.len(), 1);
+    }
+
+    #[test]
+    fn worker_favorites_archives_restores_and_searches() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        worker.send(Command::CreateNote("Alpha".to_owned()));
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        let alpha = notes[0].id.clone();
+        assert!(!notes[0].is_favorite);
+
+        worker.send(Command::CreateNote("Beta".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::Notes(_)));
+
+        worker.send(Command::ToggleFavorite(alpha.clone()));
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.id == alpha && note.is_favorite),
+            "the toggled note comes back favorited"
+        );
+
+        worker.send(Command::ArchiveNote(alpha.clone()));
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert!(notes.iter().all(|note| note.id != alpha));
+        let Event::Archived(archived) =
+            wait_for(&worker, |event| matches!(event, Event::Archived(_)))
+        else {
+            unreachable!()
+        };
+        assert!(archived.iter().any(|note| note.id == alpha));
+
+        worker.send(Command::RestoreNote(alpha.clone()));
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert!(notes.iter().any(|note| note.id == alpha));
+
+        worker.send(Command::Search("Alpha".to_owned()));
+        let Event::SearchResults { query, hits } = wait_for(&worker, |event| {
+            matches!(event, Event::SearchResults { .. })
+        }) else {
+            unreachable!()
+        };
+        assert_eq!(query, "Alpha");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, alpha);
+        assert_eq!(hits[0].title, "Alpha");
+    }
+
+    #[test]
+    fn worker_persists_the_auto_lock_setting() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        worker.send(Command::LoadSettings);
+        let Event::Settings {
+            auto_lock_minutes,
+            layout,
+            sort,
+        } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(auto_lock_minutes, 5, "default auto-lock is five minutes");
+        assert_eq!(layout, "list", "default home layout is the list panel");
+        assert_eq!(sort, "updated", "default order is most recently updated");
+
+        worker.send(Command::SetAutoLock(15));
+        let Event::Settings {
+            auto_lock_minutes, ..
+        } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(auto_lock_minutes, 15);
+
+        worker.send(Command::SetLayout("gallery".to_owned()));
+        let Event::Settings { layout, .. } =
+            wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(layout, "gallery");
+
+        worker.send(Command::SetSort("title".to_owned()));
+        let Event::Settings { sort, .. } =
+            wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(sort, "title");
+
+        worker.send(Command::Lock);
+        wait_for(&worker, |event| matches!(event, Event::Locked));
+        worker.send(Command::Unlock("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::Unlocked));
+
+        worker.send(Command::LoadSettings);
+        let Event::Settings {
+            auto_lock_minutes,
+            layout,
+            sort,
+        } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(auto_lock_minutes, 15, "the setting survives a lock/unlock");
+        assert_eq!(layout, "gallery");
+        assert_eq!(sort, "title");
+    }
+
+    #[test]
+    fn worker_creates_moves_and_deletes_folders() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        worker.send(Command::CreateNote("In a folder".to_owned()));
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        let note_id = notes[0].id.clone();
+        assert!(notes[0].folder_id.is_none());
+
+        worker.send(Command::CreateFolder("Projects".to_owned()));
+        let Event::Folders(folders) = wait_for(&worker, |event| matches!(event, Event::Folders(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].name, "Projects");
+        let folder_id = folders[0].id.clone();
+
+        worker.send(Command::MoveNote {
+            id: note_id.clone(),
+            folder_id: Some(folder_id.clone()),
+        });
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            notes
+                .iter()
+                .find(|note| note.id == note_id)
+                .and_then(|note| note.folder_id.clone()),
+            Some(folder_id.clone())
+        );
+
+        worker.send(Command::RenameFolder {
+            id: folder_id.clone(),
+            name: "Work".to_owned(),
+        });
+        let Event::Folders(folders) = wait_for(&worker, |event| matches!(event, Event::Folders(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(folders[0].name, "Work");
+
+        worker.send(Command::DeleteFolder(folder_id.clone()));
+        let Event::Folders(folders) = wait_for(&worker, |event| matches!(event, Event::Folders(_)))
+        else {
+            unreachable!()
+        };
+        assert!(folders.is_empty());
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert!(
+            notes.iter().all(|note| note.folder_id.is_none()),
+            "deleting a folder moves its pages back to the root"
+        );
+    }
+
+    #[test]
+    fn worker_edits_and_lists_page_tags() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+        worker.send(Command::CreateNote("Tagged note".to_owned()));
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        let id = notes[0].id.clone();
+
+        worker.send(Command::SetTags {
+            id: id.clone(),
+            tags: vec![" #work ".to_owned(), "ideas".to_owned(), "WORK".to_owned()],
+        });
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(notes[0].tags, vec!["work", "ideas"]);
+        let Event::Tags(tags) = wait_for(&worker, |event| matches!(event, Event::Tags(_))) else {
+            unreachable!()
+        };
+        assert_eq!(tags.len(), 2);
+        assert!(tags.iter().all(|tag| tag.count == 1));
+
+        worker.send(Command::Lock);
+        wait_for(&worker, |event| matches!(event, Event::Locked));
+        worker.send(Command::Unlock("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::Unlocked));
+        worker.send(Command::ListNotes);
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(notes[0].tags, vec!["work", "ideas"]);
+
+        worker.send(Command::SetTags {
+            id,
+            tags: Vec::new(),
+        });
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert!(notes[0].tags.is_empty());
+        let Event::Tags(tags) = wait_for(&worker, |event| matches!(event, Event::Tags(_))) else {
+            unreachable!()
+        };
+        assert!(tags.is_empty());
+    }
+
+    #[test]
+    fn tag_normalization_is_bounded_and_deduplicates_case_insensitively() {
+        assert_eq!(
+            normalize_tags(vec![
+                " #work ".to_owned(),
+                "WORK".to_owned(),
+                " ideas ".to_owned(),
+                "".to_owned(),
+            ])
+            .unwrap(),
+            vec!["work", "ideas"]
+        );
+        assert!(normalize_tags(vec!["x".repeat(65)]).is_err());
+        assert!(normalize_tags(vec!["\u{7}bad".to_owned()]).is_err());
+        assert!(normalize_tags((0..51).map(|i| format!("tag-{i}")).collect()).is_err());
+    }
+
+    #[test]
+    fn worker_journals_duplicates_and_deletes_pages() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        worker.send(Command::FindOrCreateNote("2026-01-01".to_owned()));
+        let Event::NoteCreated { id } =
+            wait_for(&worker, |event| matches!(event, Event::NoteCreated { .. }))
+        else {
+            unreachable!()
+        };
+        let first = id;
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "2026-01-01");
+
+        // Opening the same journal twice must reuse the page, not create one.
+        worker.send(Command::FindOrCreateNote("2026-01-01".to_owned()));
+        let Event::NoteCreated { id } =
+            wait_for(&worker, |event| matches!(event, Event::NoteCreated { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(id, first);
+
+        worker.send(Command::DuplicateNote(first.clone()));
+        let Event::NoteCreated { id: duplicate } =
+            wait_for(&worker, |event| matches!(event, Event::NoteCreated { .. }))
+        else {
+            unreachable!()
+        };
+        assert_ne!(duplicate, first);
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(notes.len(), 2);
+
+        worker.send(Command::DeleteNote(duplicate));
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].id, first);
+    }
+
+    #[test]
+    fn search_hits_dedupe_by_document_and_shorten_snippets() {
+        let long = "word ".repeat(40);
+        let results = vec![
+            core_api::SearchResult {
+                doc_id: "a".to_owned(),
+                doc_title: "A".to_owned(),
+                block_content: "first  match".to_owned(),
+                r#type: "content".to_owned(),
+            },
+            core_api::SearchResult {
+                doc_id: "a".to_owned(),
+                doc_title: "A".to_owned(),
+                block_content: "second match".to_owned(),
+                r#type: "content".to_owned(),
+            },
+            core_api::SearchResult {
+                doc_id: "b".to_owned(),
+                doc_title: "B".to_owned(),
+                block_content: long,
+                r#type: "content".to_owned(),
+            },
+        ];
+        let hits = dedupe_hits(results);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].id, "a");
+        assert_eq!(hits[0].snippet, "first match");
+        assert!(hits[1].snippet.ends_with('…'));
+        assert!(hits[1].snippet.chars().count() <= 121);
     }
 }

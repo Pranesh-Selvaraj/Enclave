@@ -34,21 +34,57 @@ The gate opens with the Enclave lockup, then reveals the form.
 - The password has no length policy in the core. A longer password is harder to
   guess; the app does not impose a PIN-style rule.
 - The desktop gate is currently password-only and dark-theme only. Android's
-  PIN mode, restore, forgotten-password and auto-lock flows are not wired into
-  the desktop UI yet.
-- **Lock** in the top bar saves the open note and returns to the gate.
+  PIN mode, restore and forgotten-password flows are not wired into the desktop
+  UI yet.
+- **Lock** in the sidebar footer saves the open note and returns to the gate.
+  The adjacent **Auto-lock** menu can lock after 1, 5, 15 or 30 idle minutes, or
+  be turned off; the preference is stored in the encrypted vault and resets on
+  keyboard or pointer activity.
 
 The vault is local and encrypted at rest. There is no account, cloud service or
 telemetry.
 
-## Notes
+## Shell and sidebar
 
-- **+ New note** creates a page and opens it.
-- The title is an inline field above the document; edits are saved through the
-  core.
-- The left panel lists notes. Selecting another note flushes pending title and
-  document edits first.
-- The empty state also allows creating the first note.
+The native shell follows the retired Svelte desktop's warm-charcoal layout:
+a matte sidebar on the left and the current view on the right.
+
+- **Brand header** with the keyhole mark and a **‹** collapse control. **Ctrl/Cmd+B**
+  collapses the sidebar and a floating **☰** button restores it.
+- **Home** opens the dashboard. **Search** opens the command palette.
+- **Pages** holds **Favorites**, folders, root pages and the pages of the
+  selected folder. The **+** button creates a folder. Right-click a folder for
+  Rename/Delete; deleting a folder returns its pages to the root.
+- **Tags** lists `#label` with live page counts; click a tag to filter Home and
+  the palette, or click it again to clear the filter.
+- **Trash** opens archived pages with **Restore** and **Delete permanently**
+  (the latter asks for confirmation).
+- Right-click a page for favorite, duplicate, tags, move-to-folder and archive
+  actions. Each row has a star toggle on the right.
+- The footer holds **+ New page**, **Command**, **Auto-lock** and **Lock**.
+
+## Home dashboard
+
+The greeting (morning/afternoon/evening) sits above a two-column workspace:
+**Recent pages** on the left and **Quick actions** plus **Favorites** on the
+right. Narrow windows stack the rail above the pages.
+
+- **Today's Journal** opens or creates the page titled with today's local date
+  (`YYYY-MM-DD`).
+- **New Page** opens the title composer.
+- The **List / Cards / Gallery** menu chooses how pages render: the old
+  bordered list with icon, title, relative time and chevron; preview/tag cards;
+  or visual tiles with an emoji/initial badge. **Updated / Title / Created**
+  controls the order. Both settings are saved in the encrypted vault.
+- With no pages, the empty state shows the brand mark and the main shortcuts.
+
+## Command palette
+
+Press **Ctrl/Cmd+K** or select **Search** (or **Command** in the footer). The
+palette debounces full-text search as you type, matching page titles, body text
+(with a snippet) and tags. With an empty query it lists recent pages. It also
+lists actions matching the query: new page, new folder, search, show/hide
+trash, and lock. Use **Up/Down**, **Enter** and **Esc**.
 
 ## Document editing
 
@@ -56,12 +92,20 @@ Text blocks are native `TextEdit` widgets backed by the headless ProseMirror
 engine. The canonical document shape is
 [`core/core-db/tests/fixtures/block-schema-v1.json`](../core/core-db/tests/fixtures/block-schema-v1.json).
 
+- **Page header:** page icon, inline title, star toggle and the **⋯** action
+  menu (Tags…, Duplicate page, word count, Updated time, Move to trash).
+- **Tags:** the strip under the header shows `#tag ×` chips; click a chip to
+  remove it, or type in **Add tag** and press Enter. Tags are trimmed,
+  deduplicated case-insensitively, and limited to 50 per page and 64 characters
+  each.
 - **Paragraphs, headings, quotes, code blocks and rules** render and edit.
 - **Marks:** select text, then use **B**, *I*, **S** or `</>` in the bottom
   toolbar.
 - **Task lists:** click the checkbox to toggle a task through the core.
 - **Lists:** put the caret in a block and use **• List**, **1. List** or
-  **☑ Task** in the toolbar to create a list or change its type.
+  **☑ Task** in the toolbar to create a list or change its type. In an empty
+  paragraph, typing `- ` or `* ` starts a bullet list, `1. ` an ordered list,
+  `[] ` or `[ ] ` a task list, and `# ` through `### ` a heading.
 - **Tables:** click a cell and edit it. **Tab** moves to the next cell and
   **Shift+Tab** to the previous cell, wrapping at the table edges. Cell
   navigation does not mark the note dirty or create undo history. The
@@ -72,8 +116,8 @@ engine. The canonical document shape is
   are not implemented.
 - **Saving:** edits autosave after roughly 700 ms of inactivity. **Ctrl/Cmd+S**
   saves immediately, and locking or switching notes flushes pending edits.
-- **Undo/redo** are the arrow buttons in the toolbar. Keyboard shortcuts are
-  still pending.
+- **Undo/redo** are the arrow buttons in the toolbar; Ctrl/Cmd+Z and
+  Ctrl/Cmd+Shift+Z are not wired yet.
 
 ## Keyboard shortcuts
 
@@ -83,7 +127,13 @@ engine. The canonical document shape is
 | Backspace at the start | Merge a non-list block with the previous one; on an empty list item, remove the item |
 | Tab | Move to the next table cell; otherwise nest a list item |
 | Shift+Tab | Move to the previous table cell; otherwise outdent a list item |
+| Ctrl/Cmd+N | Create a note |
+| Ctrl/Cmd+F | Focus search |
+| Ctrl/Cmd+L | Save and lock the vault |
+| Ctrl/Cmd+B | Collapse or expand the sidebar |
+| Ctrl/Cmd+K | Open the command palette |
 | Ctrl/Cmd+S | Save the open note immediately |
+| Esc | Clear search or close the active note/folder/tag dialog |
 | Enter on the gate | Submit the password form when it is ready |
 
 Tab is deliberately kept inside the document editor. In a code block it inserts
@@ -109,9 +159,12 @@ required before desktop can leave the preview state.
 ## Known gaps
 
 The desktop is still missing the native editing-bar gate (real IME coverage,
-screen-reader and keyboard-only acceptance, and a 2,000-block latency pass), table
-merged cells, configurable column widths, image/attachment storage, search, folders, tags, trash, restore,
-auto-lock, backup import/export, settings, sync UI, packaging and updates.
+screen-reader and keyboard-only acceptance, and a 2,000-block latency pass), the
+remaining retired-app features (whiteboard, graph view, split view, AI panel,
+sync/peers UI, templates, import/export, slash/block menus, themes and
+appearance, settings, packaging and updates), table merged cells, configurable
+column widths, image/attachment storage and the icon layout. List-item mouse
+hit-testing needs a manual pass (#249).
 
 Do not treat this preview as a replacement for the historical Tauri desktop for
 daily data. The vault and block formats are shared, but the surrounding

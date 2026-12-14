@@ -2,16 +2,16 @@
 
 Living handoff for anyone (human or agent) picking this up. Keep it current in the same change that moves a workstream forward. The narrative record is in [`HISTORY.md`](HISTORY.md), the decisions in [`decisions/`](decisions/README.md), the plan in [`plans/dedicated-native-apps.md`](plans/dedicated-native-apps.md) and the desktop feature migration in [`plans/desktop-feature-parity.md`](plans/desktop-feature-parity.md); the desktop user guide is [`desktop.md`](desktop.md).
 
-Last updated: 2026-11-29 — `main` is **native-only**. The Tauri/Svelte desktop and Tauri Android shell are retired (ADR 0014); the Rust desktop and native Android app are the products. Dependency and licence policy is now enforced mechanically by `cargo deny` on both workspaces, on a daily schedule, with signed SBOMs on release (ADR 0015); three advisory findings are open and tracked (#242, #244, #247), the transitive unmaintained set is #245, and the serde_json advisories plus a set of yanked releases that the gate surfaced were fixed in the same change. The Rust desktop has a branded vault gate, list editing, writable tables and autosave through the in-house headless engine; the native editing bar (IME, screen-reader/keyboard-only acceptance, 2,000-block latency) is the open gate. Native release pipelines are the next release-level work.
+Last updated: 2026-12-14 — `main` is **native-only**. The Tauri/Svelte desktop and Tauri Android shell are retired (ADR 0014); the Rust desktop and native Android app are the products. Dependency and licence policy is now enforced mechanically by `cargo deny` on both workspaces, on a daily schedule, with signed SBOMs on release (ADR 0015); three advisory findings are open and tracked (#242, #244, #247), the transitive unmaintained set is #245, and the serde_json advisories plus a set of yanked releases that the gate surfaced were fixed in the same change. The Rust desktop now follows the retired Svelte layout: warm-charcoal sidebar tree, Home dashboard, page header with tags and page actions, FTS command palette and persisted layouts, with list editing, writable tables and autosave through the in-house headless engine. The native editing bar (IME, screen-reader/keyboard-only acceptance, 2,000-block latency) is the open gate; whiteboard, graph, settings/appearance, AI and sync UI remain. Native release pipelines are the next release-level work.
 
 ## Where we are
 
 | Area | State | Notes |
 | --- | --- | --- |
-| Rust core (`core/`) | ✅ In use | `core-db`, `core-network`, `core-api`; 76 tests; contract fixtures green |
-| Contract (ADR 0006) | ✅ Complete | vault schema v1, block JSON v1, sync protocol v3; app boundary documented |
+| Rust core (`core/`) | ✅ In use | `core-db`, `core-network`, `core-api`; 77 tests; contract fixtures green; vault schema v2 rebuilds the derived FTS projection |
+| Contract (ADR 0006) | ✅ Complete | vault schema v2 (v1 FTS rebuild), block JSON v1, sync protocol v3; app boundary documented |
 | Native Android (`apps/android`) | 🟡 Feature slice | builds and unit-tests clean; gate and much of the device pass verified on a Nothing A063; remaining hardware checklist in #188 |
-| Rust desktop (`apps/desktop`) | 🟡 Editor prototype | branded vault gate, notes list, editable text/marks/tasks, list creation/nesting, table-cell navigation and row/column editing, AccessKit labels, split/merge, undo/redo, autosave; 36 tests; IME/accessibility and advanced blocks next |
+| Rust desktop (`apps/desktop`) | 🟡 Feature migration | old warm-charcoal shell: brand/sidebar tree with folders, favorites, tags and trash; central Home dashboard with greeting, recent pages, quick actions and favorites; List/Cards/Gallery layouts with persisted sort; FTS command palette; page header with tags and page actions; idle auto-lock, Ctrl/Cmd+B/K/N/F/L/S; editable blocks with true bold and Markdown input rules, tables, split/merge, undo/redo, autosave; 48 tests (47 unit + smoke); whiteboard/graph/settings/AI/sync UI and IME gate next |
 | Tauri/Svelte app | 🗄️ Retired from `main` | code in Git history and `v1.15.0`; historical installers remain; no new builds |
 | Public homepage (`site/`) | ✅ Static | no framework, no third-party requests, no analytics |
 | Supply chain | ✅ Enforced | `cargo deny` on both lockfiles (advisories, licences, bans, sources), daily schedule, Actions pinned by SHA, signed SBOMs per release (ADR 0015) |
@@ -25,15 +25,24 @@ Last updated: 2026-11-29 — `main` is **native-only**. The Tauri/Svelte desktop
 - Headless engine: ProseMirror JSON, validation, selection, insert/delete/replace with mark preservation, block split/merge, headings, task toggles and undo/redo.
 - Save path through `core-api`: the doc block is created or updated; autosave is debounced, `Ctrl/Cmd+S` works, switch/lock/close save best-effort, and a failed switch-save restores the old note.
 - Mark toolbar (B/I/S/code), save state and a headless render test of the canonical fixture.
+- Shell migration: warm-charcoal palette and keyhole mark, sidebar brand/nav, Pages tree with Favorites/folders/root pages, tag counts, Trash view and a pinned footer (new page, command, auto-lock, lock). Ctrl/Cmd+B collapses the sidebar to a floating opener.
+- Home dashboard: greeting, Recent pages panel (old List rows or Cards/Gallery tiles), Quick actions (Today's Journal, New Page) and Favorites rail. Creating a page or journal clears folder/tag filters and opens the page.
+- Page header: page icon, inline title, favorite star, save state, inline tag chips (add/remove) and a ⋯ menu with Tags, Duplicate page, word count/updated time and Move to trash. Trash supports restore and confirmed permanent delete.
+- Search is the command palette: debounced FTS over titles/content with snippets, tag matching, folder/tag scoping, recent pages on an empty query and matching actions.
+- Folder and tag management is vault-local. Deleting a folder moves its pages back to the root; tags use the existing `tags` metadata block, are trimmed and case-insensitively deduplicated, and are limited to 50 per page and 64 characters each.
+- Editor: bold text is drawn in the bundled Inter Bold face rather than recoloured; typing `# `, `## `, `### `, `- `, `* `, `1. `, `[] ` or `[ ] ` in an empty paragraph converts it to the matching heading, bullet, ordered or task list, and only when the whole paragraph is the marker. Focus is requested before rendering the converted block so the first fast follow-up character is not dropped.
+- Safety and speed: search is debounced so typing does not queue an FTS query per keystroke; auto-lock (Off/1/5/15/30 min) is stored in the encrypted vault, locks the shell after idle time, and resets on input; Ctrl/Cmd+N/F/L/S and Esc drive the shell without the mouse. List-item mouse hit-testing remains under verification (#249).
+- Navigation and visual pass: List, Cards and Gallery layouts (one compact line, two-line card, or a visual tile with an emoji/initial badge) plus Updated/Title/Created sort orders, both persisted in vault settings. The sidebar and top bar use a raised surface, section headers are muted small caps, the editor toolbar is scoped to the document area, and the note list shows previews and tag chips.
+- Command palette (Ctrl/Cmd+K, **Search** or **Command** in the footer): FTS pages with snippets, tag matches, recent pages, and actions for new page, new folder, search, trash and lock.
 
 ## Rust desktop — next (in order)
 
 1. **Native editing bar:** real IME pass (CJK/dead keys/combining), screen-reader and keyboard-only acceptance, 2,000-block latency measurement.
-2. **Editor completeness:** merged table cells and column widths, Markdown paste/input rules, true bold typography ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
-3. **Home and organisation:** folders, favorites, tags, search, layouts, trash/archive, templates ([#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236)).
-4. **Advanced surfaces:** whiteboard, databases, graph, split view, command palette ([#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238)).
+2. **Editor completeness:** merged table cells and column widths, Markdown source toggle and paste ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
+3. **Home and organisation:** page templates, the create-stack menu (checklist/template choices) and the icon layout ([#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236)).
+4. **Advanced surfaces:** whiteboard, databases, graph, split view ([#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238)).
 5. **AI service:** local embeddings/RAG, opt-in remote, read-only agent with app-enforced permissions ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)).
-6. **Settings/platform:** themes, auto-lock, backup/restore, native menus/dialogs/tray/notifications, packaging, signed updates ([#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240), [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241)).
+6. **Settings/platform:** themes, backup/restore, native menus/dialogs/tray/notifications, packaging, signed updates ([#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240), [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241)).
 
 ## Native Android — done
 
@@ -68,7 +77,7 @@ Last updated: 2026-11-29 — `main` is **native-only**. The Tauri/Svelte desktop
 
 ## Compatibility and known gaps
 
-- **Tauri vaults:** schema v1 / protocol v3 are unchanged. A Tauri-created vault must open in both native apps; the Tauri app is a historical peer, not a current build.
+- **Tauri vaults:** historical vault schema v1 / protocol v3. Opening a Tauri-created vault migrates its database to schema v2 (a derived FTS rebuild); block JSON v1 and protocol v3 are unchanged, and both native apps continue to open it.
 - **Desktop feature parity is explicit:** see [`plans/desktop-feature-parity.md`](plans/desktop-feature-parity.md). Whiteboard, databases, graph, split view, AI, widgets, import/export, accessibility and packaging are planned, not silently dropped.
 - **Android is not yet the signed release build:** the native APK/AAB is built in CI for tags but the release-signing/update path needs the device/release pass.
 - **Templates do not sync between devices** (vault settings are local); sync v4 is the place to change that.

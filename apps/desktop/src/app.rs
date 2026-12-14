@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use zeroize::Zeroize;
 
-use crate::core_worker::{Command, CoreWorker, Event, NoteSummary};
+use crate::core_worker::{
+    Command, CoreWorker, Event, FolderSummary, NoteSummary, SearchHit, TagSummary,
+};
 use crate::editor::{
     Editor, NodePath, ProseMirrorDoc, ProseMirrorMark, ProseMirrorNode, Selection,
 };
@@ -46,6 +48,37 @@ pub struct EnclaveApp {
     new_title: String,
     composer_open: bool,
     composer_focus: bool,
+    search_query: String,
+    search_results: Vec<SearchHit>,
+    search_focus_pending: bool,
+    search_last_edit: Option<Instant>,
+    search_sent: String,
+    archived: Vec<NoteSummary>,
+    show_archive: bool,
+    auto_lock_minutes: i64,
+    note_layout: NoteLayout,
+    note_sort: NoteSort,
+    palette_open: bool,
+    palette_query: String,
+    palette_selection: usize,
+    palette_focus_pending: bool,
+    palette_last_edit: Option<Instant>,
+    palette_sent: String,
+    last_activity: Instant,
+    sidebar_open: bool,
+    show_all_home: bool,
+    pending_delete: Option<String>,
+    folders: Vec<FolderSummary>,
+    active_folder: Option<String>,
+    tags: Vec<TagSummary>,
+    active_tag: Option<String>,
+    tag_editor_note: Option<String>,
+    tag_editor_focus_pending: bool,
+    tag_input: String,
+    new_folder_open: bool,
+    new_folder_name: String,
+    renaming_folder: Option<(String, String)>,
+    rename_folder_name: String,
     mnemonic: Option<String>,
     glow_texture: egui::TextureHandle,
     started_at: Instant,
@@ -87,6 +120,37 @@ impl EnclaveApp {
             new_title: String::new(),
             composer_open: false,
             composer_focus: false,
+            search_query: String::new(),
+            search_results: Vec::new(),
+            search_focus_pending: false,
+            search_last_edit: None,
+            search_sent: String::new(),
+            archived: Vec::new(),
+            show_archive: false,
+            auto_lock_minutes: 5,
+            note_layout: NoteLayout::List,
+            note_sort: NoteSort::Updated,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_selection: 0,
+            palette_focus_pending: false,
+            palette_last_edit: None,
+            palette_sent: String::new(),
+            last_activity: Instant::now(),
+            sidebar_open: true,
+            show_all_home: false,
+            pending_delete: None,
+            folders: Vec::new(),
+            active_folder: None,
+            tags: Vec::new(),
+            active_tag: None,
+            tag_editor_note: None,
+            tag_editor_focus_pending: false,
+            tag_input: String::new(),
+            new_folder_open: false,
+            new_folder_name: String::new(),
+            renaming_folder: None,
+            rename_folder_name: String::new(),
             mnemonic: None,
             glow_texture,
             started_at: Instant::now(),
@@ -197,6 +261,13 @@ impl EnclaveApp {
         });
     }
 
+    fn lock_now(&mut self) {
+        self.flush_title();
+        self.save_selected();
+        self.busy = true;
+        self.worker.send(Command::Lock);
+    }
+
     fn select_note(&mut self, id: String) {
         if self.selected.as_deref() == Some(id.as_str()) && self.editor.is_some() {
             return;
@@ -212,6 +283,365 @@ impl EnclaveApp {
         self.pending_focus = None;
         self.busy = true;
         self.worker.send(Command::LoadNote(id));
+    }
+
+    /// Apply a sidebar click after the panel closure has released its borrows.
+    /// Leave the editor and return to the dashboard, flushing pending edits.
+    fn go_home(&mut self) {
+        self.flush_title();
+        self.save_before_switch();
+        self.clear_title_state();
+        self.selected = None;
+        self.editor = None;
+        self.loading_note = None;
+        self.show_archive = false;
+        self.active_folder = None;
+        self.active_tag = None;
+        self.pending_focus = None;
+        self.dirty = false;
+        self.saving = false;
+        self.pending_save = None;
+        self.last_edit = None;
+        self.focused_block = None;
+        self.focused_range = None;
+    }
+
+    fn go_trash(&mut self) {
+        self.flush_title();
+        self.save_before_switch();
+        self.clear_title_state();
+        self.selected = None;
+        self.editor = None;
+        self.loading_note = None;
+        self.show_archive = true;
+        self.pending_focus = None;
+        self.busy = true;
+        self.worker.send(Command::ListArchived);
+    }
+
+    fn play_journal(&mut self) {
+        use chrono::Datelike;
+        let today = chrono::Local::now().date_naive();
+        let title = format!(
+            "{:04}-{:02}-{:02}",
+            today.year(),
+            today.month(),
+            today.day()
+        );
+        self.show_archive = false;
+        self.active_folder = None;
+        self.active_tag = None;
+        self.busy = true;
+        self.worker.send(Command::FindOrCreateNote(title));
+    }
+
+    /// Apply a sidebar click after the panel closure has released its borrows.
+    fn apply_home_intent(&mut self, intent: HomeIntent) {
+        match intent {
+            HomeIntent::Home => self.go_home(),
+            HomeIntent::Search => {
+                self.palette_open = true;
+                self.palette_focus_pending = true;
+                self.palette_query.clear();
+                self.palette_selection = 0;
+            }
+            HomeIntent::Trash => self.go_trash(),
+            HomeIntent::NewNote => {
+                self.show_archive = false;
+                self.active_folder = None;
+                self.active_tag = None;
+                self.composer_open = true;
+                self.composer_focus = true;
+                self.new_title.clear();
+            }
+            HomeIntent::Journal => self.play_journal(),
+            HomeIntent::ShowAll => self.show_all_home = true,
+            HomeIntent::Select(id) => self.select_note(id),
+            HomeIntent::ToggleFavorite(id) => {
+                self.busy = true;
+                self.worker.send(Command::ToggleFavorite(id));
+            }
+            HomeIntent::Archive(id) => {
+                if self.selected.as_deref() == Some(id.as_str()) {
+                    // Autosave before the note leaves the live list, so an
+                    // unsaved edit is not silently discarded by archiving.
+                    self.save_before_switch();
+                    self.selected = None;
+                    self.editor = None;
+                    self.clear_title_state();
+                }
+                self.busy = true;
+                self.worker.send(Command::ArchiveNote(id));
+            }
+            HomeIntent::SelectFolder(folder) => {
+                self.active_folder = folder;
+            }
+            HomeIntent::SelectTag(tag) => {
+                self.active_tag = tag;
+            }
+            HomeIntent::EditTags(id) => {
+                self.tag_input = self
+                    .notes
+                    .iter()
+                    .find(|note| note.id == id)
+                    .map(|note| note.tags.join(", "))
+                    .unwrap_or_default();
+                self.tag_editor_note = Some(id);
+                self.tag_editor_focus_pending = true;
+            }
+            HomeIntent::NewFolder => {
+                self.new_folder_open = true;
+                self.new_folder_name.clear();
+            }
+            HomeIntent::RenameFolderStart { id, name } => {
+                self.renaming_folder = Some((id, name.clone()));
+                self.rename_folder_name = name;
+            }
+            HomeIntent::DeleteFolder(id) => {
+                if self.active_folder.as_deref() == Some(id.as_str()) {
+                    self.active_folder = None;
+                }
+                self.busy = true;
+                self.worker.send(Command::DeleteFolder(id));
+            }
+            HomeIntent::Move { id, folder_id } => {
+                self.busy = true;
+                self.worker.send(Command::MoveNote { id, folder_id });
+            }
+        }
+    }
+
+    fn note_matches_home_filters(&self, note: &NoteSummary) -> bool {
+        self.active_folder
+            .as_ref()
+            .is_none_or(|folder| note.folder_id.as_deref() == Some(folder.as_str()))
+            && self
+                .active_tag
+                .as_ref()
+                .is_none_or(|tag| note.tags.iter().any(|note_tag| note_tag == tag))
+    }
+
+    fn search_hit_matches_home_filters(&self, hit: &SearchHit) -> bool {
+        self.notes
+            .iter()
+            .find(|note| note.id == hit.id)
+            .is_some_and(|note| self.note_matches_home_filters(note))
+    }
+
+    /// Live pages matching the active folder/tag filters, in the chosen order.
+    fn visible_notes(&self) -> Vec<&NoteSummary> {
+        let mut visible: Vec<&NoteSummary> = self
+            .notes
+            .iter()
+            .filter(|note| self.note_matches_home_filters(note))
+            .collect();
+        match self.note_sort {
+            NoteSort::Updated => visible.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
+            NoteSort::Title => visible.sort_by_key(|note| note.title.to_lowercase()),
+            NoteSort::Created => visible.sort_by(|a, b| b.created_at.cmp(&a.created_at)),
+        }
+        visible
+    }
+
+    fn palette_items(&self) -> Vec<(PaletteItem, String)> {
+        let query = self.palette_query.trim();
+        let mut items: Vec<(PaletteItem, String)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        if query.is_empty() {
+            for note in self.visible_notes().iter().take(8) {
+                seen.insert(note.id.clone());
+                items.push((
+                    PaletteItem::Note(note.id.clone()),
+                    format!("Open page · {}", note.title),
+                ));
+            }
+        } else {
+            for hit in self
+                .search_results
+                .iter()
+                .filter(|hit| self.search_hit_matches_home_filters(hit))
+            {
+                if !seen.insert(hit.id.clone()) {
+                    continue;
+                }
+                let label = if hit.snippet.is_empty() {
+                    format!("Open page · {}", hit.title)
+                } else {
+                    format!(
+                        "Open page · {}  —  {}",
+                        hit.title,
+                        clip_text(&hit.snippet, 44)
+                    )
+                };
+                items.push((PaletteItem::Note(hit.id.clone()), label));
+            }
+            for note in self.visible_notes() {
+                if seen.contains(&note.id) {
+                    continue;
+                }
+                if palette_matches(&note.title, query)
+                    || note.tags.iter().any(|tag| palette_matches(tag, query))
+                {
+                    seen.insert(note.id.clone());
+                    let tags = if note.tags.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "  {}",
+                            note.tags
+                                .iter()
+                                .map(|tag| format!("#{tag}"))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        )
+                    };
+                    items.push((
+                        PaletteItem::Note(note.id.clone()),
+                        format!("Open page · {}{}", note.title, tags),
+                    ));
+                }
+            }
+        }
+
+        let archive_label = if self.show_archive {
+            "Hide trash"
+        } else {
+            "Show trash"
+        };
+        let actions = [
+            (PaletteItem::NewNote, "New page"),
+            (PaletteItem::NewFolder, "New folder"),
+            (PaletteItem::Search, "Search pages"),
+            (PaletteItem::ToggleArchive, archive_label),
+            (PaletteItem::Lock, "Lock vault"),
+        ];
+        for (item, label) in actions {
+            if palette_matches(label, query) {
+                items.push((item, label.to_owned()));
+            }
+        }
+        items.truncate(12);
+        items
+    }
+
+    fn run_palette_item(&mut self, item: PaletteItem) {
+        self.palette_open = false;
+        self.palette_query.clear();
+        self.palette_selection = 0;
+        match item {
+            PaletteItem::NewNote => {
+                self.composer_open = true;
+                self.composer_focus = true;
+                self.new_title.clear();
+            }
+            PaletteItem::NewFolder => {
+                self.new_folder_open = true;
+                self.new_folder_name.clear();
+            }
+            PaletteItem::Search => self.search_focus_pending = true,
+            PaletteItem::ToggleArchive => {
+                self.show_archive = !self.show_archive;
+                if self.show_archive {
+                    self.worker.send(Command::ListArchived);
+                }
+            }
+            PaletteItem::Lock => self.lock_now(),
+            PaletteItem::Note(id) => self.select_note(id),
+        }
+    }
+
+    fn palette_ui(&mut self, ctx: &egui::Context) {
+        let items = self.palette_items();
+        if self.palette_selection >= items.len() {
+            self.palette_selection = items.len().saturating_sub(1);
+        }
+        let mut execute = None;
+        let mut close = false;
+        egui::Window::new("Command palette")
+            .id(egui::Id::unique("command-palette"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 84.0))
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(540.0)
+            .min_width(540.0)
+            .frame(
+                egui::Frame::window(&ctx.global_style())
+                    .fill(crate::brand::SURFACE)
+                    .inner_margin(egui::Margin::symmetric(14, 12)),
+            )
+            .show(ctx, |ui| {
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.palette_query)
+                        .hint_text("Type a command or page…")
+                        .desired_width(f32::INFINITY),
+                );
+                if self.palette_focus_pending {
+                    response.request_focus();
+                    self.palette_focus_pending = false;
+                }
+                if response.changed() {
+                    self.palette_selection = 0;
+                    if self.palette_query.trim().is_empty() {
+                        self.search_results.clear();
+                        self.palette_sent.clear();
+                        self.palette_last_edit = None;
+                    } else {
+                        self.palette_last_edit = Some(Instant::now());
+                    }
+                }
+                if let Some(last) = self.palette_last_edit {
+                    let query = self.palette_query.trim().to_owned();
+                    if last.elapsed() >= Duration::from_millis(150) {
+                        self.palette_last_edit = None;
+                        if query != self.palette_sent {
+                            self.palette_sent = query.clone();
+                            self.worker.send(Command::Search(query));
+                        }
+                    } else {
+                        ui.ctx().request_repaint_after(Duration::from_millis(150));
+                    }
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                    close = true;
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::ArrowDown)) && !items.is_empty() {
+                    self.palette_selection = (self.palette_selection + 1) % items.len();
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::ArrowUp)) && !items.is_empty() {
+                    self.palette_selection =
+                        (self.palette_selection + items.len() - 1) % items.len();
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    if let Some((item, _)) = items.get(self.palette_selection) {
+                        execute = Some(item.clone());
+                    }
+                }
+                ui.add_space(4.0);
+                if items.is_empty() {
+                    ui.weak("No matching commands.");
+                }
+                for (index, (item, label)) in items.iter().enumerate() {
+                    let selected = index == self.palette_selection;
+                    if ui.selectable_label(selected, label).clicked() {
+                        execute = Some(item.clone());
+                    }
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("↑↓ move · Enter run · Esc close")
+                        .small()
+                        .color(crate::brand::MUTED),
+                );
+            });
+        if let Some(item) = execute {
+            self.run_palette_item(item);
+        }
+        if close {
+            self.palette_open = false;
+            self.palette_query.clear();
+            self.palette_selection = 0;
+        }
     }
 
     fn load_selected(&mut self) {
@@ -455,7 +885,23 @@ impl EnclaveApp {
         let mut changed = false;
         for action in actions {
             changed |= match action {
-                EditorAction::Replace { path, text } => replace_text(editor, &path, &text),
+                EditorAction::Replace { path, text } => {
+                    let changed = replace_text(editor, &path, &text);
+                    // An input rule can wrap the paragraph in a list, which
+                    // moves the text widget to a nested path; follow it so the
+                    // caret stays in the block the user just started.
+                    if changed
+                        && editor.doc().node(&path).is_some_and(|node| {
+                            matches!(
+                                node.node_type.as_str(),
+                                "bulletList" | "orderedList" | "taskList"
+                            )
+                        })
+                    {
+                        self.pending_focus = Some(editor.selection().path.clone());
+                    }
+                    changed
+                }
                 EditorAction::Split { path, offset } => {
                     editor.set_selection(Selection::caret(path, offset));
                     let changed = editor.split_block();
@@ -504,6 +950,10 @@ impl EnclaveApp {
         self.screen = Screen::Unlocked;
         self.busy = true;
         self.worker.send(Command::ListNotes);
+        self.worker.send(Command::ListFolders);
+        self.worker.send(Command::ListTags);
+        self.worker.send(Command::ListArchived);
+        self.worker.send(Command::LoadSettings);
     }
 
     fn handle_event(&mut self, event: Event) {
@@ -530,6 +980,11 @@ impl EnclaveApp {
                 self.clear_mnemonic();
                 self.clear_secrets();
                 self.worker.send(Command::ListNotes);
+                self.worker.send(Command::ListFolders);
+                self.worker.send(Command::ListTags);
+                self.worker.send(Command::ListArchived);
+                self.worker.send(Command::LoadSettings);
+                self.last_activity = Instant::now();
             }
             Event::Notes(notes) => {
                 self.notes = notes;
@@ -553,6 +1008,44 @@ impl EnclaveApp {
                     }
                 }
                 self.load_selected();
+            }
+            Event::Archived(archived) => {
+                self.archived = archived;
+                self.busy = false;
+                self.error = None;
+            }
+            Event::Folders(folders) => {
+                self.folders = folders;
+                if let Some(active) = &self.active_folder {
+                    if !self.folders.iter().any(|folder| &folder.id == active) {
+                        self.active_folder = None;
+                    }
+                }
+            }
+            Event::Tags(tags) => {
+                self.tags = tags;
+                if let Some(active) = &self.active_tag {
+                    if !self.tags.iter().any(|tag| &tag.name == active) {
+                        self.active_tag = None;
+                    }
+                }
+            }
+            Event::Settings {
+                auto_lock_minutes,
+                layout,
+                sort,
+            } => {
+                self.auto_lock_minutes = auto_lock_minutes;
+                self.note_layout = NoteLayout::parse(&layout);
+                self.note_sort = NoteSort::parse(&sort);
+            }
+            Event::SearchResults { query, hits } => {
+                // Ignore a reply that belongs to a query the user already moved
+                // past. The palette is the only FTS caller, and its debounced
+                // query is stored in `palette_sent`.
+                if query == self.palette_sent || query == self.search_sent {
+                    self.search_results = hits;
+                }
             }
             Event::NoteLoaded { id, doc_json } => {
                 if self.selected.as_deref() != Some(id.as_str()) {
@@ -636,6 +1129,18 @@ impl EnclaveApp {
                 self.selected = None;
                 self.editor = None;
                 self.loading_note = None;
+                self.search_query.clear();
+                self.search_results.clear();
+                self.archived.clear();
+                self.show_archive = false;
+                self.folders.clear();
+                self.active_folder = None;
+                self.tags.clear();
+                self.active_tag = None;
+                self.tag_editor_note = None;
+                self.tag_input.clear();
+                self.new_folder_open = false;
+                self.renaming_folder = None;
                 self.clear_title_state();
                 self.dirty = false;
                 self.saving = false;
@@ -935,143 +1440,691 @@ impl EnclaveApp {
         acknowledged
     }
 
-    fn unlocked_ui(&mut self, ui: &mut egui::Ui) {
-        self.editor_tools(ui);
-        egui::Panel::left("notes")
+    fn view_controls(&mut self, ui: &mut egui::Ui) {
+        let mut layout = self.note_layout;
+        egui::ComboBox::from_id_salt("note-layout")
+            .width(88.0)
+            .selected_text(layout.label())
+            .show_ui(ui, |ui| {
+                for option in [NoteLayout::List, NoteLayout::Cards, NoteLayout::Gallery] {
+                    ui.selectable_value(&mut layout, option, option.label());
+                }
+            });
+        if layout != self.note_layout {
+            self.note_layout = layout;
+            self.worker
+                .send(Command::SetLayout(layout.as_str().to_owned()));
+        }
+        let mut sort = self.note_sort;
+        egui::ComboBox::from_id_salt("note-sort")
+            .width(98.0)
+            .selected_text(sort.label())
+            .show_ui(ui, |ui| {
+                for option in [NoteSort::Updated, NoteSort::Title, NoteSort::Created] {
+                    ui.selectable_value(&mut sort, option, option.label());
+                }
+            });
+        if sort != self.note_sort {
+            self.note_sort = sort;
+            self.worker.send(Command::SetSort(sort.as_str().to_owned()));
+        }
+    }
+
+    fn sidebar_ui(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("sidebar")
             .resizable(false)
-            .default_size(280.0)
+            .default_size(260.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(crate::brand::SURFACE)
+                    .inner_margin(egui::Margin::symmetric(10, 10)),
+            )
             .show(ui, |ui| {
-                ui.add_space(8.0);
-                ui.heading("Notes");
-                if ui.button("+ New note").clicked() {
-                    self.composer_open = true;
-                    self.composer_focus = true;
-                    self.new_title.clear();
+                let mut intents = Vec::new();
+                ui.horizontal(|ui| {
+                    crate::brand::mark(ui, 22.0);
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new("Enclave")
+                            .size(17.0)
+                            .family(crate::brand::semibold()),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::new("‹").frame(false))
+                            .on_hover_text("Collapse sidebar (Ctrl/Cmd+B)")
+                            .clicked()
+                        {
+                            self.sidebar_open = false;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                let home_active = !self.show_archive
+                    && self.selected.is_none()
+                    && self.active_folder.is_none()
+                    && self.active_tag.is_none();
+                if nav_row(ui, "Home", home_active).clicked() {
+                    intents.push(HomeIntent::Home);
                 }
-                if self.busy {
-                    ui.spinner();
+                if nav_row(ui, "Search", false).clicked() {
+                    intents.push(HomeIntent::Search);
                 }
+                ui.add_space(6.0);
                 ui.separator();
 
-                let notes = self.notes.clone();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if notes.is_empty() {
-                        ui.weak("No notes yet. Create one to begin.");
-                    }
-                    for note in &notes {
-                        let selected = self.selected.as_deref() == Some(note.id.as_str());
-                        let label = match &note.emoji {
-                            Some(emoji) => format!("{emoji}  {}", note.title),
-                            None => note.title.clone(),
-                        };
-                        if ui.selectable_label(selected, label).clicked() {
-                            self.select_note(note.id.clone());
-                        }
-                    }
-                });
-            });
+                let footer_height = 108.0;
+                let scroll_height = (ui.available_height() - footer_height).max(140.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("sidebar-scroll")
+                    .max_height(scroll_height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let visible = self.visible_notes();
+                        let favorites: Vec<&NoteSummary> =
+                            self.notes.iter().filter(|note| note.is_favorite).collect();
+                        let pages: Vec<&NoteSummary> =
+                            if self.active_folder.is_some() || self.active_tag.is_some() {
+                                visible.clone()
+                            } else {
+                                visible
+                                    .iter()
+                                    .copied()
+                                    .filter(|note| note.folder_id.is_none())
+                                    .collect()
+                            };
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            let selected = self
-                .selected
-                .as_ref()
-                .and_then(|id| self.notes.iter().find(|note| &note.id == id))
-                .cloned();
-
-            match selected {
-                Some(_) if self.editor.is_some() => {
-                    ui.add_space(12.0);
-                    let mut title = self.title_edit.clone();
-                    let title_response = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut title)
-                                .font(egui::TextStyle::Heading)
-                                .frame(egui::Frame::NONE)
-                                .desired_width(f32::INFINITY)
-                                .hint_text("Note title"),
-                        )
-                        .accessible_name("Note title");
-                    if title_response.changed() {
-                        self.title_edit = title;
-                        self.title_dirty = true;
-                        self.title_last_edit = Some(Instant::now());
-                    }
-                    if title_response.lost_focus() {
-                        self.flush_title();
-                    }
-                    if self.dirty || self.title_dirty {
-                        ui.weak("● unsaved");
-                    }
-                    ui.separator();
-                    let ime_active = ui.input(|input| {
-                        input
-                            .events
-                            .iter()
-                            .any(|event| matches!(event, egui::Event::Ime(_)))
-                    });
-                    let view_input = ViewInput {
-                        enter: !ime_active
-                            && ui.input(|input| {
-                                input.key_pressed(egui::Key::Enter) && input.modifiers.is_none()
-                            }),
-                        backspace: !ime_active
-                            && ui.input(|input| {
-                                input.key_pressed(egui::Key::Backspace) && input.modifiers.is_none()
-                            }),
-                        indent: !ime_active
-                            && ui.input(|input| {
-                                input.key_pressed(egui::Key::Tab) && !input.modifiers.shift
-                            }),
-                        outdent: !ime_active
-                            && ui.input(|input| {
-                                input.key_pressed(egui::Key::Tab) && input.modifiers.shift
-                            }),
-                    };
-                    let mut actions = Vec::new();
-                    let mut focus = ViewFocus::default();
-                    let mut focus_request = self.pending_focus.take();
-                    if let Some(editor) = &self.editor {
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            let mut path = Vec::new();
-                            for (index, node) in editor.doc().content.iter().enumerate() {
-                                path.push(index);
-                                render_block(
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("PAGES")
+                                    .size(10.0)
+                                    .color(crate::brand::FAINT),
+                            );
+                            ui.label(
+                                egui::RichText::new(self.notes.len().to_string())
+                                    .size(10.0)
+                                    .color(crate::brand::FAINT),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .add(egui::Button::new("+").frame(false))
+                                        .on_hover_text("New folder")
+                                        .clicked()
+                                    {
+                                        intents.push(HomeIntent::NewFolder);
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(2.0);
+                        if !favorites.is_empty() {
+                            ui.label(
+                                egui::RichText::new("Favorites")
+                                    .size(10.5)
+                                    .color(crate::brand::FAINT),
+                            );
+                            for note in favorites {
+                                let selected = self.selected.as_deref() == Some(note.id.as_str());
+                                if let Some(intent) = sidebar_note_row(
                                     ui,
-                                    node,
-                                    0,
-                                    &mut path,
-                                    &mut actions,
-                                    &view_input,
-                                    &mut focus,
-                                    &mut focus_request,
-                                );
-                                path.pop();
+                                    note,
+                                    &self.folders,
+                                    selected,
+                                    "favorites-list",
+                                ) {
+                                    intents.push(intent);
+                                }
+                            }
+                            ui.add_space(4.0);
+                        }
+
+                        if self.active_folder.is_none() {
+                            for folder in &self.folders {
+                                let count = self
+                                    .notes
+                                    .iter()
+                                    .filter(|note| {
+                                        note.folder_id.as_deref() == Some(folder.id.as_str())
+                                    })
+                                    .count();
+                                let active =
+                                    self.active_folder.as_deref() == Some(folder.id.as_str());
+                                let response = sidebar_folder_row(ui, folder, count, active);
+                                if response.clicked() {
+                                    intents.push(HomeIntent::SelectFolder(Some(folder.id.clone())));
+                                }
+                                response.context_menu(|ui| {
+                                    if ui.button("Rename…").clicked() {
+                                        intents.push(HomeIntent::RenameFolderStart {
+                                            id: folder.id.clone(),
+                                            name: folder.name.clone(),
+                                        });
+                                    }
+                                    if ui.button("Delete").clicked() {
+                                        intents.push(HomeIntent::DeleteFolder(folder.id.clone()));
+                                    }
+                                });
+                            }
+                        } else if let Some(folder_id) = &self.active_folder {
+                            let name = self
+                                .folders
+                                .iter()
+                                .find(|folder| &folder.id == folder_id)
+                                .map(|folder| folder.name.clone())
+                                .unwrap_or_else(|| "Folder".to_owned());
+                            section_label(ui, &name, Some(pages.len()));
+                        }
+
+                        if self.active_folder.is_none() {
+                            section_label(ui, "Notes", Some(pages.len()));
+                        }
+                        if pages.is_empty() {
+                            ui.label(
+                                egui::RichText::new("No pages here yet.")
+                                    .size(11.5)
+                                    .color(crate::brand::FAINT),
+                            );
+                        }
+                        for note in &pages {
+                            let selected = self.selected.as_deref() == Some(note.id.as_str());
+                            if let Some(intent) =
+                                sidebar_note_row(ui, note, &self.folders, selected, "pages")
+                            {
+                                intents.push(intent);
+                            }
+                        }
+
+                        ui.add_space(8.0);
+                        section_label(ui, "Tags", Some(self.tags.len()));
+                        if self.tags.is_empty() {
+                            ui.label(
+                                egui::RichText::new("Right-click a page to add tags.")
+                                    .size(10.5)
+                                    .color(crate::brand::FAINT),
+                            );
+                        }
+                        for tag in &self.tags {
+                            let active = self.active_tag.as_deref() == Some(tag.name.as_str());
+                            if tag_row(ui, &tag.name, tag.count, active).clicked() {
+                                let next = if active { None } else { Some(tag.name.clone()) };
+                                intents.push(HomeIntent::SelectTag(next));
+                            }
+                        }
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        let trash_label = format!("Trash · {}", self.archived.len());
+                        if nav_row(ui, &trash_label, self.show_archive).clicked() {
+                            intents.push(HomeIntent::Trash);
+                        }
+                    });
+
+                ui.separator();
+                let width = ui.available_width();
+                if ui
+                    .add_sized(
+                        [width, 34.0],
+                        egui::Button::new(
+                            egui::RichText::new("+  New page")
+                                .size(13.5)
+                                .color(crate::brand::PAPER),
+                        )
+                        .fill(crate::brand::ACCENT.gamma_multiply(0.16))
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(8),
+                    )
+                    .clicked()
+                {
+                    intents.push(HomeIntent::NewNote);
+                }
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_sized([64.0, 26.0], egui::Button::new("Command").small())
+                        .on_hover_text("Command palette (Ctrl/Cmd+K)")
+                        .clicked()
+                    {
+                        intents.push(HomeIntent::Search);
+                    }
+                    let mut minutes = self.auto_lock_minutes;
+                    egui::ComboBox::from_id_salt("auto-lock")
+                        .width(74.0)
+                        .selected_text(auto_lock_label(minutes))
+                        .show_ui(ui, |ui| {
+                            for value in [0, 1, 5, 15, 30] {
+                                ui.selectable_value(&mut minutes, value, auto_lock_label(value));
                             }
                         });
+                    if minutes != self.auto_lock_minutes {
+                        self.auto_lock_minutes = minutes;
+                        self.last_activity = Instant::now();
+                        self.worker.send(Command::SetAutoLock(minutes));
                     }
-                    self.pending_focus = None;
-                    self.apply_actions(actions);
-                    self.focused_block = focus.path;
-                    self.focused_range = focus.range;
+                    if ui
+                        .add_sized([46.0, 26.0], egui::Button::new("Lock"))
+                        .clicked()
+                    {
+                        self.lock_now();
+                    }
+                });
+
+                for intent in intents {
+                    self.apply_home_intent(intent);
                 }
-                Some(note) => {
-                    ui.add_space(16.0);
-                    ui.heading(&note.title);
-                    ui.label(egui::RichText::new("Loading the page through the core…").weak());
-                    if !note.preview.is_empty() {
+            });
+    }
+
+    fn central_ui(&mut self, ui: &mut egui::Ui) {
+        let left = if self.sidebar_open { 30 } else { 58 };
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(crate::brand::BG)
+                    .inner_margin(egui::Margin {
+                        left,
+                        right: 30,
+                        top: 18,
+                        bottom: 18,
+                    }),
+            )
+            .show(ui, |ui| {
+                if self.show_archive {
+                    self.archive_ui(ui);
+                    return;
+                }
+                let note = self
+                    .selected
+                    .as_ref()
+                    .and_then(|id| self.notes.iter().find(|note| &note.id == id))
+                    .cloned();
+                match note {
+                    Some(note) if self.editor.is_some() => self.editor_ui(ui, &note),
+                    Some(note) => {
                         ui.add_space(16.0);
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            ui.label(note.preview);
-                        });
+                        ui.heading(&note.title);
+                        ui.label(egui::RichText::new("Loading the page through the core…").weak());
                     }
+                    None => self.home_ui(ui),
                 }
-                None => {
-                    ui.centered_and_justified(|ui| {
-                        ui.weak("Select a note, or create one from the sidebar.");
+            });
+    }
+
+    fn home_ui(&mut self, ui: &mut egui::Ui) {
+        use chrono::Timelike;
+        let mut intents = Vec::new();
+        let greeting = match chrono::Local::now().hour() {
+            0..=11 => "Good morning",
+            12..=17 => "Good afternoon",
+            _ => "Good evening",
+        };
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new(greeting)
+                        .size(26.0)
+                        .family(crate::brand::semibold()),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Your encrypted workspace — everything stays on this device.",
+                    )
+                    .size(13.0)
+                    .color(crate::brand::MUTED),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.view_controls(ui);
+            });
+        });
+        ui.add_space(18.0);
+
+        let width = ui.available_width();
+        if width >= 820.0 {
+            ui.horizontal_top(|ui| {
+                let main_width = (ui.available_width() - 322.0).max(360.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(main_width, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        let visible = self.visible_notes();
+                        home_main_ui(
+                            ui,
+                            &visible,
+                            &self.folders,
+                            self.note_layout,
+                            self.selected.as_deref(),
+                            self.show_all_home,
+                            self.active_folder.as_ref(),
+                            self.active_tag.as_ref(),
+                            &mut intents,
+                        );
+                    },
+                );
+                ui.add_space(22.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(300.0, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        let favorites: Vec<&NoteSummary> =
+                            self.notes.iter().filter(|note| note.is_favorite).collect();
+                        home_rail_ui(ui, &favorites, &self.folders, &mut intents);
+                    },
+                );
+            });
+        } else {
+            home_actions_row(ui, &mut intents);
+            ui.add_space(14.0);
+            let visible = self.visible_notes();
+            home_main_ui(
+                ui,
+                &visible,
+                &self.folders,
+                self.note_layout,
+                self.selected.as_deref(),
+                self.show_all_home,
+                self.active_folder.as_ref(),
+                self.active_tag.as_ref(),
+                &mut intents,
+            );
+            let favorites: Vec<&NoteSummary> =
+                self.notes.iter().filter(|note| note.is_favorite).collect();
+            if !favorites.is_empty() {
+                ui.add_space(16.0);
+                home_rail_ui(ui, &favorites, &self.folders, &mut intents);
+            }
+        }
+
+        for intent in intents {
+            self.apply_home_intent(intent);
+        }
+    }
+
+    fn archive_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            egui::RichText::new("Trash")
+                .size(26.0)
+                .family(crate::brand::semibold()),
+        );
+        ui.label(
+            egui::RichText::new(
+                "Archived pages stay encrypted in the vault. Restore them or delete permanently.",
+            )
+            .size(13.0)
+            .color(crate::brand::MUTED),
+        );
+        ui.add_space(16.0);
+        let archived = self.archived.clone();
+        if archived.is_empty() {
+            ui.label(egui::RichText::new("The trash is empty.").color(crate::brand::FAINT));
+            return;
+        }
+        egui::Frame::new()
+            .fill(crate::brand::SURFACE)
+            .stroke(egui::Stroke::new(1.0, crate::brand::OUTLINE))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                for note in archived {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("▤")
+                                .size(12.0)
+                                .color(crate::brand::FAINT),
+                        );
+                        ui.label(
+                            egui::RichText::new(&note.title)
+                                .size(13.5)
+                                .color(crate::brand::PAPER),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Delete permanently").clicked() {
+                                self.pending_delete = Some(note.id.clone());
+                            }
+                            if ui.button("Restore").clicked() {
+                                self.worker.send(Command::RestoreNote(note.id.clone()));
+                            }
+                        });
                     });
+                    ui.separator();
                 }
+            });
+    }
+
+    fn editor_ui(&mut self, ui: &mut egui::Ui, note: &NoteSummary) {
+        ui.add_space(6.0);
+        let mut title = self.title_edit.clone();
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(note.emoji.clone().unwrap_or_else(|| "▤".to_owned()))
+                    .size(20.0)
+                    .color(crate::brand::MUTED),
+            );
+            let title_width = (ui.available_width() - 76.0).max(180.0);
+            let title_response = ui
+                .add_sized(
+                    [title_width, 36.0],
+                    egui::TextEdit::singleline(&mut title)
+                        .font(egui::FontId::new(27.0, crate::brand::semibold()))
+                        .frame(egui::Frame::NONE)
+                        .hint_text("Untitled"),
+                )
+                .accessible_name("Page title");
+            if title_response.changed() {
+                self.title_edit = title;
+                self.title_dirty = true;
+                self.title_last_edit = Some(Instant::now());
+            }
+            if title_response.lost_focus() {
+                self.flush_title();
+            }
+            let star = if note.is_favorite { "★" } else { "☆" };
+            if ui
+                .add(egui::Button::new(egui::RichText::new(star).size(16.0)).frame(false))
+                .on_hover_text(if note.is_favorite {
+                    "Remove from favorites"
+                } else {
+                    "Add to favorites"
+                })
+                .clicked()
+            {
+                self.worker.send(Command::ToggleFavorite(note.id.clone()));
+            }
+            let words = self
+                .editor
+                .as_ref()
+                .map(|editor| editor.doc().plain_text().split_whitespace().count())
+                .unwrap_or(0);
+            ui.menu_button("⋯", |ui| {
+                if ui.button("Tags…").clicked() {
+                    self.tag_input = note.tags.join(", ");
+                    self.tag_editor_note = Some(note.id.clone());
+                    self.tag_editor_focus_pending = true;
+                    ui.close();
+                }
+                if ui.button("Duplicate page").clicked() {
+                    self.busy = true;
+                    self.worker.send(Command::DuplicateNote(note.id.clone()));
+                    ui.close();
+                }
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(format!("{words} words"))
+                        .size(11.0)
+                        .color(crate::brand::MUTED),
+                );
+                ui.label(
+                    egui::RichText::new(format!("Updated {}", time_ago(&note.updated_at)))
+                        .size(11.0)
+                        .color(crate::brand::FAINT),
+                );
+                ui.separator();
+                if ui.button("Move to trash").clicked() {
+                    self.apply_home_intent(HomeIntent::Archive(note.id.clone()));
+                    ui.close();
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            if self.saving {
+                ui.label(
+                    egui::RichText::new("Saving…")
+                        .size(11.5)
+                        .color(crate::brand::MUTED),
+                );
+            } else if self.dirty || self.title_dirty {
+                ui.label(
+                    egui::RichText::new("● Unsaved")
+                        .size(11.5)
+                        .color(crate::brand::WARNING),
+                );
+            } else {
+                ui.label(
+                    egui::RichText::new("● Saved")
+                        .size(11.5)
+                        .color(crate::brand::SUCCESS),
+                );
             }
         });
+        self.tag_strip(ui, note);
+        ui.add_space(6.0);
+        ui.separator();
+        let ime_active = ui.input(|input| {
+            input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Ime(_)))
+        });
+        let view_input = ViewInput {
+            enter: !ime_active
+                && ui.input(|input| {
+                    input.key_pressed(egui::Key::Enter) && input.modifiers.is_none()
+                }),
+            backspace: !ime_active
+                && ui.input(|input| {
+                    input.key_pressed(egui::Key::Backspace) && input.modifiers.is_none()
+                }),
+            indent: !ime_active
+                && ui.input(|input| input.key_pressed(egui::Key::Tab) && !input.modifiers.shift),
+            outdent: !ime_active
+                && ui.input(|input| input.key_pressed(egui::Key::Tab) && input.modifiers.shift),
+        };
+        let mut actions = Vec::new();
+        let mut focus = ViewFocus::default();
+        let mut focus_request = self.pending_focus.take();
+        if let Some(editor) = &self.editor {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let mut path = Vec::new();
+                for (index, node) in editor.doc().content.iter().enumerate() {
+                    path.push(index);
+                    render_block(
+                        ui,
+                        node,
+                        0,
+                        &mut path,
+                        &mut actions,
+                        &view_input,
+                        &mut focus,
+                        &mut focus_request,
+                    );
+                    path.pop();
+                }
+            });
+        }
+        self.pending_focus = None;
+        self.apply_actions(actions);
+        self.focused_block = focus.path;
+        self.focused_range = focus.range;
+    }
+
+    fn tag_strip(&mut self, ui: &mut egui::Ui, note: &NoteSummary) {
+        let mut remove = None;
+        let mut add = None;
+        ui.horizontal_wrapped(|ui| {
+            for tag in &note.tags {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new(format!("#{tag}  ×"))
+                                .size(11.5)
+                                .color(crate::brand::ACCENT),
+                        )
+                        .frame(false),
+                    )
+                    .clicked()
+                {
+                    remove = Some(tag.clone());
+                }
+            }
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.tag_input)
+                    .hint_text("Add tag")
+                    .desired_width(90.0)
+                    .frame(egui::Frame::NONE),
+            );
+            if response.lost_focus()
+                && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                && !self.tag_input.trim().is_empty()
+            {
+                add = Some(self.tag_input.trim().to_owned());
+                self.tag_input.clear();
+            }
+        });
+        if let Some(tag) = remove {
+            let tags = note
+                .tags
+                .iter()
+                .filter(|existing| **existing != tag)
+                .cloned()
+                .collect();
+            self.busy = true;
+            self.worker.send(Command::SetTags {
+                id: note.id.clone(),
+                tags,
+            });
+        }
+        if let Some(tag) = add {
+            let mut tags = note.tags.clone();
+            if !tags
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&tag))
+            {
+                tags.push(tag);
+            }
+            self.busy = true;
+            self.worker.send(Command::SetTags {
+                id: note.id.clone(),
+                tags,
+            });
+        }
+    }
+
+    fn unlocked_ui(&mut self, ui: &mut egui::Ui) {
+        if !self.sidebar_open {
+            egui::Area::new(egui::Id::unique("sidebar-expand"))
+                .fixed_pos(egui::pos2(8.0, 8.0))
+                .show(ui.ctx(), |ui| {
+                    if ui
+                        .button("☰")
+                        .on_hover_text("Expand sidebar (Ctrl/Cmd+B)")
+                        .clicked()
+                    {
+                        self.sidebar_open = true;
+                    }
+                });
+        }
+        if self.sidebar_open {
+            self.sidebar_ui(ui);
+        }
+
+        // The editor toolbar belongs to the document area, not beneath the
+        // sidebar. Creating it after the side panel keeps it inside the
+        // remaining rectangle and lets the note cards use the full height.
+        self.editor_tools(ui);
+
+        self.central_ui(ui);
 
         if self.composer_open {
             let mut create = false;
@@ -1115,6 +2168,184 @@ impl EnclaveApp {
                 self.new_title.clear();
             }
         }
+
+        if self.new_folder_open {
+            let mut create = false;
+            let mut cancel = false;
+            egui::Window::new("New folder")
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label("Name");
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.new_folder_name)
+                            .hint_text("Folder name"),
+                    );
+                    if response.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    {
+                        create = true;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Create").clicked() {
+                            create = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if create && !self.new_folder_name.trim().is_empty() {
+                let name = self.new_folder_name.trim().to_owned();
+                self.new_folder_name.clear();
+                self.new_folder_open = false;
+                self.worker.send(Command::CreateFolder(name));
+            }
+            if cancel {
+                self.new_folder_open = false;
+                self.new_folder_name.clear();
+            }
+        }
+
+        if let Some((id, _)) = self.renaming_folder.clone() {
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("Rename folder")
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label("Name");
+                    let response = ui.add(egui::TextEdit::singleline(&mut self.rename_folder_name));
+                    if response.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    {
+                        save = true;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            save = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if save && !self.rename_folder_name.trim().is_empty() {
+                let name = self.rename_folder_name.trim().to_owned();
+                self.renaming_folder = None;
+                self.worker.send(Command::RenameFolder { id, name });
+            }
+            if cancel {
+                self.renaming_folder = None;
+            }
+        }
+
+        if let Some(id) = self.tag_editor_note.clone() {
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("Page tags")
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label("Separate tags with commas. A page can have up to 50 tags.");
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.tag_input)
+                            .hint_text("work, reading, ideas")
+                            .char_limit(4096)
+                            .desired_width(360.0),
+                    );
+                    if self.tag_editor_focus_pending {
+                        response.request_focus();
+                        self.tag_editor_focus_pending = false;
+                    }
+                    if response.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    {
+                        save = true;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Save tags").clicked() {
+                            save = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if save {
+                let raw_tags = self
+                    .tag_input
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                match crate::core_worker::normalize_tags(raw_tags) {
+                    Ok(tags) => {
+                        self.worker.send(Command::SetTags { id, tags });
+                        self.tag_editor_note = None;
+                        self.tag_editor_focus_pending = false;
+                        self.tag_input.clear();
+                        self.busy = true;
+                        self.error = None;
+                    }
+                    Err(message) => {
+                        // Keep the dialog open so the user can correct the
+                        // value instead of losing the text on validation.
+                        self.error = Some(message);
+                    }
+                }
+            }
+            if cancel {
+                self.tag_editor_note = None;
+                self.tag_editor_focus_pending = false;
+                self.tag_input.clear();
+            }
+        }
+
+        if let Some(id) = self.pending_delete.clone() {
+            let title = self
+                .archived
+                .iter()
+                .find(|note| note.id == id)
+                .map(|note| note.title.clone())
+                .unwrap_or_else(|| "This page".to_owned());
+            let mut confirm = false;
+            let mut cancel = false;
+            egui::Window::new("Delete permanently?")
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label(format!(
+                        "\"{title}\" will be gone forever. This cannot be undone."
+                    ));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Delete permanently").clicked() {
+                            confirm = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if confirm {
+                self.pending_delete = None;
+                self.busy = true;
+                self.worker.send(Command::DeleteNote(id));
+            }
+            if cancel {
+                self.pending_delete = None;
+            }
+        }
+
+        if self.palette_open {
+            self.palette_ui(ui.ctx());
+        }
     }
 }
 
@@ -1153,6 +2384,69 @@ impl eframe::App for EnclaveApp {
         while let Some(event) = self.worker.try_recv() {
             self.handle_event(event);
         }
+
+        // Any input counts as activity for the idle auto-lock timer.
+        if ui.input(|input| !input.events.is_empty()) {
+            self.last_activity = Instant::now();
+        }
+
+        if matches!(self.screen, Screen::Unlocked) {
+            if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::N))
+                && !self.composer_open
+            {
+                self.composer_open = true;
+                self.composer_focus = true;
+                self.new_title.clear();
+            }
+            if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::F)) {
+                self.search_focus_pending = true;
+            }
+            if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::L)) {
+                self.lock_now();
+            }
+            if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::B)) {
+                self.sidebar_open = !self.sidebar_open;
+            }
+            if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::K)) {
+                self.palette_open = true;
+                self.palette_focus_pending = true;
+                self.palette_query.clear();
+                self.palette_selection = 0;
+            }
+            if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                if self.palette_open {
+                    self.palette_open = false;
+                    self.palette_query.clear();
+                    self.palette_selection = 0;
+                } else if !self.search_query.is_empty() {
+                    self.search_query.clear();
+                    self.search_results.clear();
+                    self.search_sent.clear();
+                    self.search_last_edit = None;
+                } else if self.composer_open {
+                    self.composer_open = false;
+                    self.new_title.clear();
+                } else if self.new_folder_open {
+                    self.new_folder_open = false;
+                    self.new_folder_name.clear();
+                } else if self.renaming_folder.is_some() {
+                    self.renaming_folder = None;
+                } else if self.tag_editor_note.is_some() {
+                    self.tag_editor_note = None;
+                    self.tag_editor_focus_pending = false;
+                    self.tag_input.clear();
+                }
+            }
+            if self.auto_lock_minutes > 0 && !self.busy {
+                if self.last_activity.elapsed()
+                    >= Duration::from_secs(self.auto_lock_minutes as u64 * 60)
+                {
+                    self.lock_now();
+                } else {
+                    ui.ctx().request_repaint_after(Duration::from_secs(1));
+                }
+            }
+        }
         if ui.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.command) {
             self.save_selected();
         }
@@ -1182,30 +2476,21 @@ impl eframe::App for EnclaveApp {
         }
 
         if matches!(self.screen, Screen::Unlocked) {
-            egui::Panel::top("top").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Enclave").strong());
-                    ui.label(egui::RichText::new("encrypted · local-first").weak());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Lock").clicked() {
-                            self.flush_title();
-                            self.save_selected();
-                            self.busy = true;
-                            self.worker.send(Command::Lock);
-                        }
-                    });
-                });
-            });
-
             if let Some(error) = self.error.clone() {
-                egui::Panel::bottom("error").show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(crate::brand::ERROR, error);
-                        if ui.button("Dismiss").clicked() {
-                            self.error = None;
-                        }
+                egui::Panel::bottom("error")
+                    .frame(
+                        egui::Frame::new()
+                            .fill(crate::brand::SURFACE)
+                            .inner_margin(egui::Margin::symmetric(16, 6)),
+                    )
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(crate::brand::ERROR, error);
+                            if ui.button("Dismiss").clicked() {
+                                self.error = None;
+                            }
+                        });
                     });
-                });
             }
         }
 
@@ -1261,6 +2546,882 @@ enum EditorAction {
     Tab { path: NodePath, backwards: bool },
 }
 
+/// A sidebar action. Rendered rows only produce intents; the app applies them
+/// after the panel closure returns so `self` is not mutably borrowed twice.
+enum HomeIntent {
+    Home,
+    Search,
+    Trash,
+    NewNote,
+    Journal,
+    ShowAll,
+    Select(String),
+    ToggleFavorite(String),
+    Archive(String),
+    SelectFolder(Option<String>),
+    SelectTag(Option<String>),
+    EditTags(String),
+    NewFolder,
+    RenameFolderStart {
+        id: String,
+        name: String,
+    },
+    DeleteFolder(String),
+    Move {
+        id: String,
+        folder_id: Option<String>,
+    },
+}
+
+/// How the home list draws pages. `List` is one compact line, `Cards` adds a
+/// preview line, `Gallery` is a two-column card grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoteLayout {
+    List,
+    Cards,
+    Gallery,
+}
+
+impl NoteLayout {
+    fn parse(value: &str) -> Self {
+        match value {
+            "cards" => Self::Cards,
+            "gallery" => Self::Gallery,
+            _ => Self::List,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Cards => "cards",
+            Self::Gallery => "gallery",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::List => "List",
+            Self::Cards => "Cards",
+            Self::Gallery => "Gallery",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoteSort {
+    Updated,
+    Title,
+    Created,
+}
+
+impl NoteSort {
+    fn parse(value: &str) -> Self {
+        match value {
+            "title" => Self::Title,
+            "created" => Self::Created,
+            _ => Self::Updated,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Updated => "updated",
+            Self::Title => "title",
+            Self::Created => "created",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Updated => "Updated",
+            Self::Title => "Title",
+            Self::Created => "Created",
+        }
+    }
+}
+
+/// One row in the command palette.
+#[derive(Clone, PartialEq, Eq)]
+enum PaletteItem {
+    NewNote,
+    NewFolder,
+    Search,
+    ToggleArchive,
+    Lock,
+    Note(String),
+}
+
+/// Case-insensitive substring match used by the command palette.
+fn palette_matches(label: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    label.to_lowercase().contains(&query.to_lowercase())
+}
+
+fn auto_lock_label(minutes: i64) -> &'static str {
+    match minutes {
+        0 => "Off",
+        1 => "1 min",
+        15 => "15 min",
+        30 => "30 min",
+        _ => "5 min",
+    }
+}
+
+/// Draw one live note: the favourite star, the title, and a context menu with
+/// the archive and move actions. Returns an intent for the caller to apply.
+fn clip_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn section_label(ui: &mut egui::Ui, title: &str, count: Option<usize>) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(title.to_uppercase())
+                .size(10.0)
+                .color(crate::brand::FAINT),
+        );
+        if let Some(count) = count {
+            ui.label(
+                egui::RichText::new(count.to_string())
+                    .size(10.0)
+                    .color(crate::brand::FAINT),
+            );
+        }
+    });
+    ui.add_space(2.0);
+}
+
+fn nav_row(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+    let fill = if active {
+        crate::brand::ACCENT.gamma_multiply(0.14)
+    } else if response.hovered() {
+        crate::brand::SURFACE_VARIANT
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(8), fill);
+    ui.painter().text(
+        rect.left_center() + egui::vec2(10.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::new(13.5, crate::brand::medium()),
+        if active {
+            crate::brand::PAPER
+        } else {
+            crate::brand::MUTED
+        },
+    );
+    response
+}
+
+fn sidebar_note_row(
+    ui: &mut egui::Ui,
+    note: &NoteSummary,
+    folders: &[FolderSummary],
+    selected: bool,
+    salt: &'static str,
+) -> Option<HomeIntent> {
+    let mut intent = None;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 27.0), egui::Sense::click());
+    let hovered = response.hovered();
+    let fill = if selected {
+        crate::brand::ACCENT.gamma_multiply(0.14)
+    } else if hovered {
+        crate::brand::SURFACE_VARIANT
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(8), fill);
+    let leading = note
+        .emoji
+        .clone()
+        .unwrap_or_else(|| if note.is_favorite { "★" } else { "▤" }.to_owned());
+    painter.text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        leading,
+        egui::FontId::new(12.0, crate::brand::medium()),
+        if note.is_favorite {
+            crate::brand::WARNING
+        } else if selected {
+            crate::brand::ACCENT
+        } else {
+            crate::brand::FAINT
+        },
+    );
+    let max_chars = (((rect.width() - 64.0) / 6.7).max(6.0)) as usize;
+    painter.text(
+        egui::pos2(rect.left() + 28.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        clip_text(&note.title, max_chars),
+        egui::FontId::new(13.0, crate::brand::medium()),
+        if selected || hovered {
+            crate::brand::PAPER
+        } else {
+            crate::brand::MUTED
+        },
+    );
+    let star_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 13.0, rect.center().y),
+        egui::vec2(22.0, 22.0),
+    );
+    let star_response = ui.interact(
+        star_rect,
+        ui.make_persistent_id(("sidebar-star", salt, note.id.clone())),
+        egui::Sense::click(),
+    );
+    if star_response.hovered() {
+        ui.painter().rect_filled(
+            star_rect,
+            egui::CornerRadius::same(6),
+            crate::brand::SURFACE_VARIANT,
+        );
+    }
+    ui.painter().text(
+        star_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        if note.is_favorite { "★" } else { "☆" },
+        egui::FontId::new(12.0, crate::brand::medium()),
+        if note.is_favorite {
+            crate::brand::WARNING
+        } else {
+            crate::brand::FAINT
+        },
+    );
+    if star_response.clicked() {
+        intent = Some(HomeIntent::ToggleFavorite(note.id.clone()));
+    } else if response.clicked() {
+        intent = Some(HomeIntent::Select(note.id.clone()));
+    }
+    response.context_menu(|ui| note_menu(ui, note, folders, &mut intent));
+    intent
+}
+
+fn sidebar_folder_row(
+    ui: &mut egui::Ui,
+    folder: &FolderSummary,
+    count: usize,
+    active: bool,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
+    let fill = if active {
+        crate::brand::ACCENT.gamma_multiply(0.14)
+    } else if response.hovered() {
+        crate::brand::SURFACE_VARIANT
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(8), fill);
+    painter.text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        if active { "▾" } else { "▸" },
+        egui::FontId::new(11.0, crate::brand::medium()),
+        crate::brand::FAINT,
+    );
+    let max_chars = (((rect.width() - 70.0) / 6.7).max(6.0)) as usize;
+    painter.text(
+        egui::pos2(rect.left() + 26.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        clip_text(&folder.name, max_chars),
+        egui::FontId::new(13.0, crate::brand::medium()),
+        crate::brand::MUTED,
+    );
+    painter.text(
+        egui::pos2(rect.right() - 10.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        count.to_string(),
+        egui::FontId::new(10.5, crate::brand::medium()),
+        crate::brand::FAINT,
+    );
+    response
+}
+
+fn tag_row(ui: &mut egui::Ui, name: &str, count: usize, active: bool) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
+    let fill = if active {
+        crate::brand::ACCENT.gamma_multiply(0.14)
+    } else if response.hovered() {
+        crate::brand::SURFACE_VARIANT
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(6), fill);
+    painter.text(
+        egui::pos2(rect.left() + 9.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "#",
+        egui::FontId::new(12.0, crate::brand::semibold()),
+        crate::brand::ACCENT,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 20.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        clip_text(name, ((rect.width() - 60.0) / 6.7).max(4.0) as usize),
+        egui::FontId::new(12.5, crate::brand::medium()),
+        crate::brand::MUTED,
+    );
+    painter.text(
+        egui::pos2(rect.right() - 9.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        count.to_string(),
+        egui::FontId::new(10.5, crate::brand::medium()),
+        crate::brand::FAINT,
+    );
+    response
+}
+
+fn quick_button(ui: &mut egui::Ui, label: &str, primary: bool, width: f32) -> bool {
+    let fill = if primary {
+        crate::brand::ACCENT
+    } else {
+        crate::brand::SURFACE
+    };
+    let color = if primary {
+        crate::brand::ON_ACCENT
+    } else {
+        crate::brand::PAPER
+    };
+    let stroke = if primary {
+        egui::Stroke::NONE
+    } else {
+        egui::Stroke::new(1.0, crate::brand::OUTLINE)
+    };
+    ui.add_sized(
+        [width, 38.0],
+        egui::Button::new(egui::RichText::new(label).size(13.0).color(color))
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(8),
+    )
+    .clicked()
+}
+
+fn home_actions_row(ui: &mut egui::Ui, intents: &mut Vec<HomeIntent>) {
+    let width = ((ui.available_width() - 8.0) / 2.0).max(120.0);
+    ui.horizontal(|ui| {
+        if quick_button(ui, "Today's Journal", false, width) {
+            intents.push(HomeIntent::Journal);
+        }
+        ui.add_space(4.0);
+        if quick_button(ui, "New Page", true, width) {
+            intents.push(HomeIntent::NewNote);
+        }
+    });
+}
+
+fn home_empty_ui(ui: &mut egui::Ui) {
+    egui::Frame::new()
+        .fill(crate::brand::SURFACE)
+        .stroke(egui::Stroke::new(1.0, crate::brand::OUTLINE_STRONG))
+        .corner_radius(14)
+        .inner_margin(egui::Margin::symmetric(24, 26))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                crate::brand::mark(ui, 40.0);
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new("Welcome to Enclave")
+                        .size(19.0)
+                        .family(crate::brand::semibold()),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Create your first page or start today's journal. Everything is encrypted and stored locally.",
+                    )
+                    .size(13.0)
+                    .color(crate::brand::MUTED),
+                );
+                ui.add_space(16.0);
+                for tip in [
+                    "Ctrl/Cmd+K   Command palette & search",
+                    "Ctrl/Cmd+N   New page",
+                    "Ctrl/Cmd+F   Focus search",
+                    "Ctrl/Cmd+S   Save now",
+                ] {
+                    ui.label(
+                        egui::RichText::new(tip)
+                            .size(12.0)
+                            .color(crate::brand::FAINT),
+                    );
+                }
+            });
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn home_main_ui(
+    ui: &mut egui::Ui,
+    notes: &[&NoteSummary],
+    folders: &[FolderSummary],
+    layout: NoteLayout,
+    selected: Option<&str>,
+    show_all: bool,
+    active_folder: Option<&String>,
+    active_tag: Option<&String>,
+    intents: &mut Vec<HomeIntent>,
+) {
+    let title = if let Some(folder) = active_folder {
+        folders
+            .iter()
+            .find(|candidate| &candidate.id == folder)
+            .map(|folder| folder.name.clone())
+            .unwrap_or_else(|| "Folder".to_owned())
+    } else if let Some(tag) = active_tag {
+        format!("#{tag}")
+    } else {
+        "Recent pages".to_owned()
+    };
+    section_label(ui, &title, Some(notes.len()));
+    if notes.is_empty() {
+        home_empty_ui(ui);
+        return;
+    }
+    let shown = if show_all {
+        notes.len()
+    } else {
+        notes.len().min(12)
+    };
+    note_entries(ui, &notes[..shown], folders, layout, selected, intents);
+    if shown < notes.len() && ui.link(format!("Show all {} pages", notes.len())).clicked() {
+        intents.push(HomeIntent::ShowAll);
+    }
+}
+
+fn home_rail_ui(
+    ui: &mut egui::Ui,
+    favorites: &[&NoteSummary],
+    folders: &[FolderSummary],
+    intents: &mut Vec<HomeIntent>,
+) {
+    section_label(ui, "Quick actions", None);
+    let width = ui.available_width();
+    if quick_button(ui, "Today's Journal", false, width) {
+        intents.push(HomeIntent::Journal);
+    }
+    ui.add_space(4.0);
+    if quick_button(ui, "New Page", true, width) {
+        intents.push(HomeIntent::NewNote);
+    }
+    ui.add_space(14.0);
+    section_label(ui, "Favorites", Some(favorites.len()));
+    if favorites.is_empty() {
+        ui.label(
+            egui::RichText::new("Star a page to keep it here.")
+                .size(11.5)
+                .color(crate::brand::FAINT),
+        );
+    }
+    for note in favorites.iter().take(10) {
+        if let Some(intent) = sidebar_note_row(ui, note, folders, false, "rail") {
+            intents.push(intent);
+        }
+    }
+}
+
+fn time_ago(iso: &str) -> String {
+    use chrono::TimeZone;
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(iso) else {
+        return String::new();
+    };
+    let local = parsed.with_timezone(&chrono::Local);
+    let seconds = (chrono::Local::now() - local).num_seconds().max(0);
+    if seconds < 60 {
+        "just now".to_owned()
+    } else if seconds < 3600 {
+        format!("{}m ago", seconds / 60)
+    } else if seconds < 86_400 {
+        format!("{}h ago", seconds / 3600)
+    } else if seconds < 7 * 86_400 {
+        format!("{}d ago", seconds / 86_400)
+    } else {
+        chrono::Local
+            .timestamp_opt(local.timestamp(), 0)
+            .single()
+            .map(|date| date.format("%d %b").to_string())
+            .unwrap_or_default()
+    }
+}
+
+/// The old desktop home row: page icon, title, relative time and a chevron,
+/// inside a single bordered panel.
+fn home_list_row(
+    ui: &mut egui::Ui,
+    note: &NoteSummary,
+    folders: &[FolderSummary],
+    selected: bool,
+    last: bool,
+) -> Option<HomeIntent> {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+    let hovered = response.hovered();
+    if selected || hovered {
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(6),
+            if selected {
+                crate::brand::ACCENT.gamma_multiply(0.12)
+            } else {
+                crate::brand::SURFACE_VARIANT
+            },
+        );
+    }
+    let painter = ui.painter();
+    painter.text(
+        egui::pos2(rect.left() + 12.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        if note.is_favorite { "★" } else { "▤" },
+        egui::FontId::new(13.0, crate::brand::medium()),
+        if note.is_favorite {
+            crate::brand::WARNING
+        } else {
+            crate::brand::FAINT
+        },
+    );
+    let max_chars = (((rect.width() - 170.0) / 6.8).max(8.0)) as usize;
+    painter.text(
+        egui::pos2(rect.left() + 32.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        clip_text(&note.title, max_chars),
+        egui::FontId::new(13.5, crate::brand::medium()),
+        crate::brand::PAPER,
+    );
+    painter.text(
+        egui::pos2(rect.right() - 28.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        time_ago(&note.updated_at),
+        egui::FontId::new(11.5, crate::brand::medium()),
+        crate::brand::FAINT,
+    );
+    painter.text(
+        egui::pos2(rect.right() - 10.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        "›",
+        egui::FontId::new(14.0, crate::brand::medium()),
+        crate::brand::FAINT,
+    );
+    if !last {
+        painter.hline(
+            (rect.left() + 12.0)..=(rect.right() - 12.0),
+            rect.bottom() - 0.5,
+            egui::Stroke::new(1.0, crate::brand::OUTLINE),
+        );
+    }
+    if response.clicked() {
+        return Some(HomeIntent::Select(note.id.clone()));
+    }
+    let mut intent = None;
+    response.context_menu(|ui| note_menu(ui, note, folders, &mut intent));
+    intent
+}
+
+/// A richer card used by the Cards and Gallery layouts.
+fn note_card(
+    ui: &mut egui::Ui,
+    note: &NoteSummary,
+    folders: &[FolderSummary],
+    selected: bool,
+) -> Option<HomeIntent> {
+    let mut intent = None;
+    let stroke = if selected {
+        crate::brand::ACCENT
+    } else {
+        crate::brand::OUTLINE
+    };
+    let fill = if selected {
+        crate::brand::ACCENT.gamma_multiply(0.14)
+    } else {
+        crate::brand::SURFACE_VARIANT
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, stroke))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(11, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let star = if note.is_favorite { "★" } else { "☆" };
+                let star_button = ui.add(egui::Button::new(star).frame(false)).on_hover_text(
+                    if note.is_favorite {
+                        "Remove from favorites"
+                    } else {
+                        "Add to favorites"
+                    },
+                );
+                star_button.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::CheckBox,
+                        true,
+                        note.is_favorite,
+                        format!("Favorite: {}", note.title),
+                    )
+                });
+                if star_button.clicked() {
+                    intent = Some(HomeIntent::ToggleFavorite(note.id.clone()));
+                }
+                let label = match &note.emoji {
+                    Some(emoji) => format!("{emoji}  {}", note.title),
+                    None => note.title.clone(),
+                };
+                let title = ui.add(
+                    egui::Label::new(egui::RichText::new(label).strong())
+                        .truncate()
+                        .sense(egui::Sense::click()),
+                );
+                if title.clicked() {
+                    intent = Some(HomeIntent::Select(note.id.clone()));
+                }
+                title.context_menu(|ui| note_menu(ui, note, folders, &mut intent));
+            });
+            if !note.preview.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&note.preview)
+                            .small()
+                            .color(crate::brand::MUTED),
+                    )
+                    .truncate(),
+                );
+            }
+            if !note.tags.is_empty() {
+                let tags = note
+                    .tags
+                    .iter()
+                    .map(|tag| format!("#{tag}"))
+                    .collect::<Vec<_>>()
+                    .join("  ");
+                ui.label(
+                    egui::RichText::new(tags)
+                        .small()
+                        .color(crate::brand::ACCENT),
+                );
+            }
+        });
+    intent
+}
+
+/// A visually distinct tile for the Gallery layout: a leading emoji/initial
+/// badge, title, preview and tags in one readable column.
+fn note_tile(
+    ui: &mut egui::Ui,
+    note: &NoteSummary,
+    folders: &[FolderSummary],
+    selected: bool,
+) -> Option<HomeIntent> {
+    let mut intent = None;
+    let stroke = if selected {
+        crate::brand::ACCENT
+    } else {
+        crate::brand::OUTLINE
+    };
+    let fill = if selected {
+        crate::brand::ACCENT.gamma_multiply(0.14)
+    } else {
+        crate::brand::SURFACE_VARIANT
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, stroke))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(10, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let badge = note
+                    .emoji
+                    .clone()
+                    .or_else(|| {
+                        note.title
+                            .chars()
+                            .next()
+                            .map(|c| c.to_uppercase().to_string())
+                    })
+                    .unwrap_or_else(|| "?".to_owned());
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
+                ui.painter().rect_filled(
+                    rect,
+                    egui::CornerRadius::same(9),
+                    crate::brand::ACCENT.gamma_multiply(0.20),
+                );
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    badge,
+                    egui::FontId::new(16.0, crate::brand::semibold()),
+                    crate::brand::ACCENT,
+                );
+                let width = ui.available_width();
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        let star = if note.is_favorite { "★" } else { "☆" };
+                        let star_button = ui
+                            .add(egui::Button::new(star).frame(false))
+                            .on_hover_text(if note.is_favorite {
+                                "Remove from favorites"
+                            } else {
+                                "Add to favorites"
+                            });
+                        star_button.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::CheckBox,
+                                true,
+                                note.is_favorite,
+                                format!("Favorite: {}", note.title),
+                            )
+                        });
+                        if star_button.clicked() {
+                            intent = Some(HomeIntent::ToggleFavorite(note.id.clone()));
+                        }
+                        let title = ui.add(
+                            egui::Label::new(egui::RichText::new(&note.title).strong())
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                        );
+                        if title.clicked() {
+                            intent = Some(HomeIntent::Select(note.id.clone()));
+                        }
+                        title.context_menu(|ui| note_menu(ui, note, folders, &mut intent));
+                    });
+                    if !note.preview.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&note.preview)
+                                    .small()
+                                    .color(crate::brand::MUTED),
+                            )
+                            .truncate(),
+                        );
+                    }
+                    if !note.tags.is_empty() {
+                        let tags = note
+                            .tags
+                            .iter()
+                            .map(|tag| format!("#{tag}"))
+                            .collect::<Vec<_>>()
+                            .join("  ");
+                        ui.label(
+                            egui::RichText::new(tags)
+                                .small()
+                                .color(crate::brand::ACCENT),
+                        );
+                    }
+                });
+            });
+        });
+    intent
+}
+
+fn note_menu(
+    ui: &mut egui::Ui,
+    note: &NoteSummary,
+    folders: &[FolderSummary],
+    intent: &mut Option<HomeIntent>,
+) {
+    let favorite_label = if note.is_favorite {
+        "Remove favorite"
+    } else {
+        "Add favorite"
+    };
+    if ui.button(favorite_label).clicked() {
+        *intent = Some(HomeIntent::ToggleFavorite(note.id.clone()));
+    }
+    if ui.button("Archive").clicked() {
+        *intent = Some(HomeIntent::Archive(note.id.clone()));
+    }
+    if ui.button("Tags…").clicked() {
+        *intent = Some(HomeIntent::EditTags(note.id.clone()));
+    }
+    ui.menu_button("Move to", |ui| {
+        if note.folder_id.is_some() && ui.button("Root").clicked() {
+            *intent = Some(HomeIntent::Move {
+                id: note.id.clone(),
+                folder_id: None,
+            });
+        }
+        for folder in folders {
+            if note.folder_id.as_deref() == Some(folder.id.as_str()) {
+                continue;
+            }
+            if ui.button(&folder.name).clicked() {
+                *intent = Some(HomeIntent::Move {
+                    id: note.id.clone(),
+                    folder_id: Some(folder.id.clone()),
+                });
+            }
+        }
+    });
+}
+
+fn note_entries(
+    ui: &mut egui::Ui,
+    notes: &[&NoteSummary],
+    folders: &[FolderSummary],
+    layout: NoteLayout,
+    selected: Option<&str>,
+    intents: &mut Vec<HomeIntent>,
+) {
+    match layout {
+        NoteLayout::List => {
+            egui::Frame::new()
+                .fill(crate::brand::SURFACE)
+                .stroke(egui::Stroke::new(1.0, crate::brand::OUTLINE))
+                .corner_radius(10)
+                .inner_margin(egui::Margin::symmetric(2, 4))
+                .show(ui, |ui| {
+                    for (index, note) in notes.iter().enumerate() {
+                        let is_selected = selected == Some(note.id.as_str());
+                        if let Some(intent) =
+                            home_list_row(ui, note, folders, is_selected, index + 1 == notes.len())
+                        {
+                            intents.push(intent);
+                        }
+                    }
+                });
+        }
+        NoteLayout::Cards => {
+            for note in notes {
+                let is_selected = selected == Some(note.id.as_str());
+                if let Some(intent) = note_card(ui, note, folders, is_selected) {
+                    intents.push(intent);
+                }
+                ui.add_space(6.0);
+            }
+        }
+        NoteLayout::Gallery => {
+            for note in notes {
+                let is_selected = selected == Some(note.id.as_str());
+                if let Some(intent) = note_tile(ui, note, folders, is_selected) {
+                    intents.push(intent);
+                }
+                ui.add_space(6.0);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct ViewFocus {
     path: Option<NodePath>,
@@ -1275,6 +3436,27 @@ struct ViewInput {
     outdent: bool,
 }
 
+/// Markdown input rules that only fire when the whole paragraph becomes the
+/// marker. Typing `# ` in an empty block turns it into a heading, `- ` into a
+/// bullet, `1. ` into an ordered item and `[] ` into a task, matching the
+/// behaviour of the retired editor without a separate shortcut layer.
+enum InputRule {
+    Heading(u8),
+    List(&'static str),
+}
+
+fn input_rule(text: &str) -> Option<InputRule> {
+    match text {
+        "# " => Some(InputRule::Heading(1)),
+        "## " => Some(InputRule::Heading(2)),
+        "### " => Some(InputRule::Heading(3)),
+        "- " | "* " => Some(InputRule::List("bulletList")),
+        "1. " => Some(InputRule::List("orderedList")),
+        "[] " | "[ ] " => Some(InputRule::List("taskList")),
+        _ => None,
+    }
+}
+
 /// The view reports a whole new string; replace only the changed span so marks
 /// outside it survive. Newlines are not valid inside a paragraph, so they are
 /// folded to spaces; code blocks keep them.
@@ -1282,8 +3464,9 @@ fn replace_text(editor: &mut Editor, path: &NodePath, next: &str) -> bool {
     let Some(node) = editor.doc().node(path) else {
         return false;
     };
+    let node_type = node.node_type.clone();
     let old = node.inline_text();
-    let next = if node.node_type == "codeBlock" {
+    let next = if node_type == "codeBlock" {
         next.to_owned()
     } else {
         next.replace('\n', " ")
@@ -1309,7 +3492,25 @@ fn replace_text(editor: &mut Editor, path: &NodePath, next: &str) -> bool {
     let inserted: String = next_chars[prefix..next_chars.len() - suffix]
         .iter()
         .collect();
-    editor.replace_range(path.clone(), prefix, end, &inserted)
+    let changed = editor.replace_range(path.clone(), prefix, end, &inserted);
+    // Only a paragraph becomes a heading/list; never rewrite a block that is
+    // already a heading or a list, and never touch code.
+    if changed && node_type == "paragraph" {
+        if let Some(rule) = input_rule(&next) {
+            let len = next.chars().count();
+            editor.set_selection(Selection::caret(path.clone(), len));
+            editor.replace_range(path.clone(), 0, len, "");
+            match rule {
+                InputRule::Heading(level) => {
+                    editor.set_heading_level(level);
+                }
+                InputRule::List(kind) => {
+                    editor.set_list_type(kind);
+                }
+            }
+        }
+    }
+    changed
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1421,6 +3622,15 @@ fn render_text_block(
 ) {
     let mut buffer = node.inline_text();
     let id = ui.make_persistent_id(("doc-text", path.to_vec()));
+    let request_focus = focus_request.as_deref() == Some(path);
+    if request_focus {
+        // Request focus before `show`: TextEdit reads focus and input events
+        // while it is being shown. Asking afterward defers activation until a
+        // later frame, which can drop a fast first character after an input
+        // rule changes the node's path.
+        ui.memory_mut(|memory| memory.request_focus(id));
+        *focus_request = None;
+    }
     let monospace = node.node_type == "codeBlock";
     let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
         let job = text_layout(ui, node, text.as_str(), wrap_width, size, monospace);
@@ -1440,10 +3650,6 @@ fn render_text_block(
         })
         .layouter(&mut layouter)
         .show(ui);
-    if focus_request.as_deref() == Some(path) {
-        output.response.response.request_focus();
-        *focus_request = None;
-    }
     let response = output.response.response;
     // `TextEdit::multiline` turns Tab into a literal tab before we see it.
     // Outside code blocks, suppress that edit and let the document decide
@@ -1637,7 +3843,15 @@ fn text_layout(
             if let Some(marks) = &child.marks {
                 for mark in marks {
                     match mark.mark_type.as_str() {
-                        "bold" => format.color = ui.visuals().strong_text_color(),
+                        "bold" => {
+                            if monospace {
+                                // No bold mono face is shipped; keep the
+                                // emphasis visible through the colour instead.
+                                format.color = ui.visuals().strong_text_color();
+                            } else {
+                                format.font_id = egui::FontId::new(base_size, crate::brand::bold());
+                            }
+                        }
                         "italic" => format.italics = true,
                         "strike" => {
                             format.strikethrough = egui::Stroke::new(1.0, format.color);
@@ -1743,5 +3957,165 @@ mod tests {
             }
         });
         output.textures_delta.clear();
+    }
+
+    fn empty_doc() -> ProseMirrorDoc {
+        ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(Vec::new())],
+        }
+    }
+
+    #[test]
+    fn list_row_helpers_truncate_and_ignore_bad_dates() {
+        assert_eq!(clip_text("abcdef", 4), "abc…");
+        assert_eq!(clip_text("abc", 4), "abc");
+        assert_eq!(time_ago("not a timestamp"), "");
+    }
+
+    #[test]
+    fn command_palette_and_view_settings_parse_expected_values() {
+        assert!(palette_matches("Open page · Getting started", "started"));
+        assert!(palette_matches("Lock vault", "LOCK"));
+        assert!(!palette_matches("New note", "archive"));
+        assert!(palette_matches("New note", ""));
+        assert_eq!(NoteLayout::parse("gallery"), NoteLayout::Gallery);
+        assert_eq!(NoteLayout::parse("bogus"), NoteLayout::List);
+        assert_eq!(NoteSort::parse("title"), NoteSort::Title);
+        assert_eq!(NoteSort::parse("bogus"), NoteSort::Updated);
+    }
+
+    #[test]
+    fn first_character_after_a_list_input_rule_is_not_dropped() {
+        let context = egui::Context::default();
+        let mut editor = Editor::new(empty_doc());
+        let mut actions = Vec::new();
+        let mut focus = ViewFocus::default();
+        let mut focus_request = Some(vec![0]);
+        let input = ViewInput::default();
+        let mut first_frame = context.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Text("- ".to_owned())],
+                ..Default::default()
+            },
+            |ui| {
+                let mut path = vec![0];
+                render_block(
+                    ui,
+                    &editor.doc().content[0],
+                    0,
+                    &mut path,
+                    &mut actions,
+                    &input,
+                    &mut focus,
+                    &mut focus_request,
+                );
+            },
+        );
+        first_frame.textures_delta.clear();
+        let Some(EditorAction::Replace { path, text }) = actions.pop() else {
+            panic!("the focused paragraph should receive the marker input");
+        };
+        assert_eq!(text, "- ");
+        assert!(replace_text(&mut editor, &path, &text));
+        assert_eq!(editor.doc().content[0].node_type, "bulletList");
+        let new_path = editor.selection().path.clone();
+
+        let mut next_actions = Vec::new();
+        let mut focus_request = Some(new_path.clone());
+        let mut second_frame = context.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Text("L".to_owned())],
+                ..Default::default()
+            },
+            |ui| {
+                let mut path = Vec::new();
+                for (index, node) in editor.doc().content.iter().enumerate() {
+                    path.push(index);
+                    render_block(
+                        ui,
+                        node,
+                        0,
+                        &mut path,
+                        &mut next_actions,
+                        &input,
+                        &mut focus,
+                        &mut focus_request,
+                    );
+                    path.pop();
+                }
+            },
+        );
+        second_frame.textures_delta.clear();
+        assert!(
+            next_actions.iter().any(|action| matches!(
+                action,
+                EditorAction::Replace { path, text } if *path == new_path && text == "L"
+            )),
+            "the replacement text must reach the newly focused list-item widget in this frame"
+        );
+    }
+
+    #[test]
+    fn markdown_input_rules_convert_an_empty_paragraph() {
+        let path = vec![0];
+        let mut editor = Editor::new(empty_doc());
+        assert!(replace_text(&mut editor, &path, "# "));
+        let block = &editor.doc().content[0];
+        assert_eq!(block.node_type, "heading");
+        assert_eq!(attr_i64(block, "level"), Some(1));
+
+        let mut editor = Editor::new(empty_doc());
+        assert!(replace_text(&mut editor, &path, "- "));
+        assert_eq!(editor.doc().content[0].node_type, "bulletList");
+
+        let mut editor = Editor::new(empty_doc());
+        assert!(replace_text(&mut editor, &path, "[] "));
+        assert_eq!(editor.doc().content[0].node_type, "taskList");
+
+        // A marker in the middle of existing text is not an input rule.
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![ProseMirrorNode {
+                node_type: "text".to_owned(),
+                attrs: None,
+                content: None,
+                marks: None,
+                text: Some("hi".to_owned()),
+            }])],
+        });
+        assert!(replace_text(&mut editor, &path, "hi - "));
+        assert_eq!(editor.doc().content[0].node_type, "paragraph");
+    }
+
+    #[test]
+    fn bold_marks_use_the_bold_face() {
+        let node = ProseMirrorNode {
+            node_type: "paragraph".to_owned(),
+            attrs: None,
+            content: Some(vec![ProseMirrorNode {
+                node_type: "text".to_owned(),
+                attrs: None,
+                content: None,
+                marks: Some(vec![ProseMirrorMark::new("bold")]),
+                text: Some("strong".to_owned()),
+            }]),
+            marks: None,
+            text: None,
+        };
+        let context = egui::Context::default();
+        let mut job = None;
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            job = Some(text_layout(ui, &node, "strong", 400.0, None, false));
+        });
+        output.textures_delta.clear();
+        let job = job.expect("layout job");
+        assert!(
+            job.sections.iter().any(|section| matches!(
+                &section.format.font_id.family,
+                egui::FontFamily::Name(name) if name.as_ref() == "enclave-sans-bold"
+            )),
+            "a bold run is laid out in the bold face, not recoloured regular text"
+        );
     }
 }
