@@ -1416,6 +1416,26 @@ impl EnclaveApp {
                     edit_relation = Some((path, row_index, column_id, false));
                     false
                 }
+                EditorAction::CreateLinkedDatabase { path } => {
+                    let source = path.first().copied().and_then(|index| {
+                        let node = editor.doc().content.get(index)?;
+                        if attr_str(node, "sourceId").is_some_and(|id| !id.trim().is_empty()) {
+                            return None;
+                        }
+                        let data = attr_str(node, "data")?.to_owned();
+                        let database = crate::database::parse(&data)?;
+                        Some((index, database.id?, data))
+                    });
+                    if let Some((index, source_id, data)) = source {
+                        let changed = editor.insert_linked_database_after(index, &source_id, &data);
+                        if changed {
+                            self.pending_focus = Some(editor.selection().path.clone());
+                        }
+                        changed
+                    } else {
+                        false
+                    }
+                }
                 EditorAction::EditBookmark(path) => {
                     if let Some(node) = editor.doc().node(&path) {
                         edit_bookmark = Some((
@@ -4556,6 +4576,26 @@ impl EnclaveApp {
                     edit_relation = Some((path, row_index, column_id, true));
                     false
                 }
+                EditorAction::CreateLinkedDatabase { path } => {
+                    let source = path.first().copied().and_then(|index| {
+                        let node = editor.doc().content.get(index)?;
+                        if attr_str(node, "sourceId").is_some_and(|id| !id.trim().is_empty()) {
+                            return None;
+                        }
+                        let data = attr_str(node, "data")?.to_owned();
+                        let database = crate::database::parse(&data)?;
+                        Some((index, database.id?, data))
+                    });
+                    if let Some((index, source_id, data)) = source {
+                        let changed = editor.insert_linked_database_after(index, &source_id, &data);
+                        if changed {
+                            self.split_pending_focus = Some(editor.selection().path.clone());
+                        }
+                        changed
+                    } else {
+                        false
+                    }
+                }
                 EditorAction::Tab { path, backwards } => {
                     editor.set_selection(Selection::caret(path, 0));
                     if editor.move_table_cell(backwards) {
@@ -6732,6 +6772,9 @@ enum EditorAction {
         row_index: usize,
         column_id: String,
     },
+    CreateLinkedDatabase {
+        path: NodePath,
+    },
     Tab {
         path: NodePath,
         backwards: bool,
@@ -8621,6 +8664,8 @@ fn render_block(
                 ui.add_space(6.0);
                 return;
             };
+            let read_only =
+                attr_str(node, "sourceId").is_some_and(|value| !value.trim().is_empty());
             let mut changed = false;
             let mut add_row = false;
             let mut add_column = false;
@@ -8657,6 +8702,14 @@ fn render_block(
                                     .strong()
                                     .color(ui.faint()),
                             );
+                            if read_only {
+                                ui.label(
+                                    egui::RichText::new("LINKED")
+                                        .size(9.5)
+                                        .strong()
+                                        .color(ui.accent()),
+                                );
+                            }
                             let rows_summary = if order.len() == database.rows.len() {
                                 format!(
                                     "{} rows · {} columns",
@@ -8679,11 +8732,28 @@ fn render_block(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    if read_only {
+                                        ui.label(
+                                            egui::RichText::new("read-only mirror")
+                                                .size(10.0)
+                                                .color(ui.faint()),
+                                        );
+                                        return;
+                                    }
                                     if ui.small_button("+ Column").clicked() {
                                         add_column = true;
                                     }
                                     if ui.small_button("+ Row").clicked() {
                                         add_row = true;
+                                    }
+                                    if ui
+                                        .small_button("Linked view")
+                                        .on_hover_text("Insert a read-only linked mirror")
+                                        .clicked()
+                                    {
+                                        actions.push(EditorAction::CreateLinkedDatabase {
+                                            path: path.clone(),
+                                        });
                                     }
                                     let active_filter_count = active_filters
                                         .values()
@@ -8707,27 +8777,29 @@ fn render_block(
                             );
                         });
                         ui.horizontal_wrapped(|ui| {
-                            for (id, label) in [
-                                ("table", "Table"),
-                                ("list", "List"),
-                                ("kanban", "Kanban"),
-                                ("gallery", "Gallery"),
-                                ("timeline", "Timeline"),
-                            ] {
-                                if ui
-                                    .selectable_label(
-                                        view_mode == id,
-                                        egui::RichText::new(label).size(11.0),
-                                    )
-                                    .clicked()
-                                {
-                                    database.view = Some(id.to_owned());
-                                    if id == "kanban" {
-                                        crate::database::ensure_kanban_group(&mut database);
+                            ui.add_enabled_ui(!read_only, |ui| {
+                                for (id, label) in [
+                                    ("table", "Table"),
+                                    ("list", "List"),
+                                    ("kanban", "Kanban"),
+                                    ("gallery", "Gallery"),
+                                    ("timeline", "Timeline"),
+                                ] {
+                                    if ui
+                                        .selectable_label(
+                                            view_mode == id,
+                                            egui::RichText::new(label).size(11.0),
+                                        )
+                                        .clicked()
+                                    {
+                                        database.view = Some(id.to_owned());
+                                        if id == "kanban" {
+                                            crate::database::ensure_kanban_group(&mut database);
+                                        }
+                                        changed = true;
                                     }
-                                    changed = true;
                                 }
-                            }
+                            });
                             if view_mode == "kanban" {
                                 ui.separator();
                                 let select_columns: Vec<(String, String)> = database
@@ -8768,7 +8840,7 @@ fn render_block(
                                                 ui.selectable_value(&mut chosen, id.clone(), name);
                                             }
                                         });
-                                    if chosen != current {
+                                    if !read_only && chosen != current {
                                         crate::database::set_group_by(
                                             &mut database,
                                             (!chosen.is_empty()).then_some(chosen.as_str()),
@@ -8780,7 +8852,7 @@ fn render_block(
                         });
                         ui.add_space(4.0);
                         let columns_snapshot = database.columns.clone();
-                        if filter_open || has_filters {
+                        if !read_only && (filter_open || has_filters) {
                             ui.horizontal_wrapped(|ui| {
                                 for column in &columns_snapshot {
                                     ui.vertical(|ui| {
@@ -8853,6 +8925,7 @@ fn render_block(
                                                                 120.0,
                                                                 path,
                                                                 actions,
+                                                                read_only,
                                                             ) {
                                                                 changed = true;
                                                             }
@@ -8860,7 +8933,7 @@ fn render_block(
                                                     }
                                                 });
                                             });
-                                        if ui
+                                        if !read_only && ui
                                             .small_button("×")
                                             .on_hover_text("Delete row")
                                             .clicked()
@@ -8892,7 +8965,7 @@ fn render_block(
                                                                 egui::Align::Center,
                                                             ),
                                                             |ui| {
-                                                                if ui
+                                                                if !read_only && ui
                                                                     .small_button("×")
                                                                     .on_hover_text("Delete row")
                                                                     .clicked()
@@ -8911,6 +8984,7 @@ fn render_block(
                                                         &mut changed,
                                                         path,
                                                         actions,
+                                                        read_only,
                                                     );
                                                 });
                                             });
@@ -8980,7 +9054,7 @@ fn render_block(
                                                             egui::Align::Center,
                                                         ),
                                                         |ui| {
-                                                            if ui
+                                                            if !read_only && ui
                                                                 .small_button("×")
                                                                 .on_hover_text("Delete row")
                                                                 .clicked()
@@ -8999,6 +9073,7 @@ fn render_block(
                                                     &mut changed,
                                                     path,
                                                     actions,
+                                                    read_only,
                                                 );
                                             });
                                     }
@@ -9119,6 +9194,7 @@ fn render_block(
                                                                         &mut changed,
                                                                         path,
                                                                         actions,
+                                                                        read_only,
                                                                     );
                                                                 });
                                                             });
@@ -9152,6 +9228,7 @@ fn render_block(
                                                         crate::brand::medium(),
                                                     ))
                                                     .frame(egui::Frame::NONE)
+                                                    .interactive(!read_only)
                                                     .hint_text("Column"),
                                             );
                                             if name_response
@@ -9186,8 +9263,10 @@ fn render_block(
                                                             )
                                                             .clicked()
                                                         {
-                                                            column_type_request =
-                                                                Some((column_index, kind));
+                                                            if !read_only {
+                                                                column_type_request =
+                                                                    Some((column_index, kind));
+                                                            }
                                                             ui.close();
                                                         }
                                                     }
@@ -9197,27 +9276,34 @@ fn render_block(
                                                     ) {
                                                         ui.separator();
                                                         if ui.button("Edit options…").clicked() {
-                                                            actions.push(
-                                                                EditorAction::EditDatabaseOptions {
-                                                                    path: path.clone(),
-                                                                    column_id: column_id.clone(),
-                                                                },
-                                                            );
+                                                            if !read_only {
+                                                                actions.push(
+                                                                    EditorAction::EditDatabaseOptions {
+                                                                        path: path.clone(),
+                                                                        column_id: column_id.clone(),
+                                                                    },
+                                                                );
+                                                            }
                                                             ui.close();
                                                         }
                                                     }
                                                     ui.separator();
-                                                    if ui.button("Sort ascending").clicked() {
+                                                    if !read_only
+                                                        && ui.button("Sort ascending").clicked()
+                                                    {
                                                         sort_request =
                                                             Some((column_id.clone(), Some(false)));
                                                         ui.close();
                                                     }
-                                                    if ui.button("Sort descending").clicked() {
+                                                    if !read_only
+                                                        && ui.button("Sort descending").clicked()
+                                                    {
                                                         sort_request =
                                                             Some((column_id.clone(), Some(true)));
                                                         ui.close();
                                                     }
-                                                    if sorted_here
+                                                    if !read_only
+                                                        && sorted_here
                                                         && ui.button("Clear sort").clicked()
                                                     {
                                                         sort_request =
@@ -9227,7 +9313,7 @@ fn render_block(
                                                     ui.separator();
                                                     if ui
                                                         .add_enabled(
-                                                            can_delete,
+                                                            can_delete && !read_only,
                                                             egui::Button::new("Delete column"),
                                                         )
                                                         .clicked()
@@ -9256,11 +9342,12 @@ fn render_block(
                                                     110.0,
                                                     path,
                                                     actions,
+                                                    read_only,
                                                 ) {
                                                     changed = true;
                                                 }
                                             }
-                                            if ui
+                                            if !read_only && ui
                                                 .small_button("×")
                                                 .on_hover_text("Delete row")
                                                 .clicked()
@@ -9631,6 +9718,7 @@ fn database_card_fields_ui(
     changed: &mut bool,
     path: &[usize],
     actions: &mut Vec<EditorAction>,
+    read_only: bool,
 ) {
     for column in columns {
         if skip == Some(column.id.as_str()) {
@@ -9645,7 +9733,9 @@ fn database_card_fields_ui(
             .size(9.5)
             .color(ui.faint()),
         );
-        if database_cell_ui(ui, database, row_index, column, 140.0, path, actions) {
+        if database_cell_ui(
+            ui, database, row_index, column, 140.0, path, actions, read_only,
+        ) {
             *changed = true;
         }
     }
@@ -9660,6 +9750,7 @@ fn database_cell_ui(
     width: f32,
     path: &[usize],
     actions: &mut Vec<EditorAction>,
+    read_only: bool,
 ) -> bool {
     let Some(row) = database.rows.get(row_index) else {
         return false;
@@ -9674,13 +9765,16 @@ fn database_cell_ui(
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().slider_width = (width - 48.0).max(44.0);
-            let response = ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).show_value(false));
+            let response = ui.add_enabled(
+                !read_only,
+                egui::Slider::new(&mut percent, 0.0..=100.0).show_value(false),
+            );
             ui.label(
                 egui::RichText::new(format!("{:.0}%", percent))
                     .size(10.5)
                     .color(ui.muted()),
             );
-            if response.changed() {
+            if response.changed() && !read_only {
                 changed = true;
             }
         });
@@ -9782,6 +9876,22 @@ fn database_cell_ui(
         } else {
             clip_text(&current_text, 16)
         };
+        if read_only {
+            ui.label(
+                egui::RichText::new(if current_text.trim().is_empty() {
+                    "—".to_owned()
+                } else {
+                    clip_text(&current_text, 18)
+                })
+                .size(11.0)
+                .color(if current_text.trim().is_empty() {
+                    ui.faint()
+                } else {
+                    ui.paper()
+                }),
+            );
+            return false;
+        }
         let options = column.options.clone().unwrap_or_default();
         let mut changed_cell = false;
         ui.menu_button(egui::RichText::new(label).size(11.5), |ui| {
@@ -9840,7 +9950,11 @@ fn database_cell_ui(
     }
     if crate::database::is_checkbox(column) {
         let mut checked = crate::database::cell_checked(row.cells.get(&column.id));
-        if ui.checkbox(&mut checked, "").changed() {
+        if ui
+            .add_enabled(!read_only, egui::Checkbox::new(&mut checked, ""))
+            .changed()
+            && !read_only
+        {
             if let Some(row) = database.rows.get_mut(row_index) {
                 row.cells
                     .insert(column.id.clone(), serde_json::Value::Bool(checked));

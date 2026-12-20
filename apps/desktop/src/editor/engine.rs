@@ -867,13 +867,22 @@ impl Editor {
         true
     }
 
-    /// Update the JSON payload of a database block while preserving sibling
-    /// attributes such as a linked database's `sourceId`.
+    /// Update the JSON payload of a source database block and refresh every
+    /// linked database whose `sourceId` matches its `data.id`.
     pub fn update_database(&mut self, path: &[usize], data: &str) -> bool {
         let Some(node) = self.doc.node(path) else {
             return false;
         };
         if node.node_type != "database" {
+            return false;
+        }
+        if node
+            .attrs
+            .as_ref()
+            .and_then(|attrs| attrs.get("sourceId"))
+            .and_then(Value::as_str)
+            .is_some_and(|source_id| !source_id.is_empty())
+        {
             return false;
         }
         let before = self.snapshot();
@@ -886,6 +895,38 @@ impl Editor {
         } else {
             node.attrs = Some(json!({ "data": data }));
         }
+        if let Some(source_id) = crate::database::parse(data).and_then(|database| database.id) {
+            mirror_linked_databases(&mut self.doc.content, &source_id, data);
+        }
+        self.finish_edit(before);
+        true
+    }
+
+    /// Insert a read-only linked database mirror after a top-level block.
+    pub fn insert_linked_database_after(
+        &mut self,
+        after: usize,
+        source_id: &str,
+        data: &str,
+    ) -> bool {
+        if after >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        self.doc.content.insert(
+            after + 1,
+            ProseMirrorNode {
+                node_type: "database".to_owned(),
+                attrs: Some(json!({ "data": data, "sourceId": source_id })),
+                content: None,
+                marks: None,
+                text: None,
+            },
+        );
+        self.doc
+            .content
+            .insert(after + 2, ProseMirrorNode::paragraph(Vec::new()));
+        self.selection = Selection::caret(vec![after + 2], 0);
         self.finish_edit(before);
         true
     }
@@ -1522,6 +1563,26 @@ impl Editor {
         rebuild_inline(target, merged);
         self.doc.remove_node(&next_path);
         true
+    }
+}
+
+fn mirror_linked_databases(nodes: &mut [ProseMirrorNode], source_id: &str, data: &str) {
+    for node in nodes {
+        if node.node_type == "database"
+            && node
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("sourceId"))
+                .and_then(Value::as_str)
+                == Some(source_id)
+        {
+            if let Some(attrs) = node.attrs.as_mut().and_then(Value::as_object_mut) {
+                attrs.insert("data".to_owned(), Value::String(data.to_owned()));
+            }
+        }
+        if let Some(children) = node.content.as_mut() {
+            mirror_linked_databases(children, source_id, data);
+        }
     }
 }
 
@@ -2445,6 +2506,59 @@ mod tests {
         assert_eq!(editor.doc().content[1].node_type, "database");
         assert_eq!(editor.doc().content[2].node_type, "paragraph");
         assert_eq!(editor.selection().path, vec![2]);
+
+        let mut mirrored = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![
+                ProseMirrorNode {
+                    node_type: "database".to_owned(),
+                    attrs: Some(json!({
+                        "data": "{\"id\":\"shared\",\"columns\":[],\"rows\":[]}",
+                        "sourceId": ""
+                    })),
+                    content: None,
+                    marks: None,
+                    text: None,
+                },
+                ProseMirrorNode {
+                    node_type: "database".to_owned(),
+                    attrs: Some(json!({
+                        "data": "{\"id\":\"shared\",\"columns\":[],\"rows\":[]}",
+                        "sourceId": "shared"
+                    })),
+                    content: None,
+                    marks: None,
+                    text: None,
+                },
+            ],
+        });
+        assert!(mirrored.update_database(
+            &[0],
+            "{\"id\":\"shared\",\"columns\":[],\"rows\":[{\"id\":\"r1\"}]}"
+        ));
+        assert_eq!(
+            mirrored.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("data"))
+                .and_then(Value::as_str),
+            Some("{\"id\":\"shared\",\"columns\":[],\"rows\":[{\"id\":\"r1\"}]}")
+        );
+        assert!(!mirrored.update_database(&[1], "{}"));
+        assert!(mirrored.undo());
+        assert_eq!(
+            mirrored.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("data"))
+                .and_then(Value::as_str),
+            Some("{\"id\":\"shared\",\"columns\":[],\"rows\":[]}")
+        );
+        assert!(mirrored.insert_linked_database_after(
+            0,
+            "shared",
+            "{\"id\":\"shared\",\"columns\":[],\"rows\":[]}"
+        ));
     }
 
     #[test]
