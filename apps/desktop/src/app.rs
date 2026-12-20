@@ -153,6 +153,14 @@ pub struct EnclaveApp {
     whiteboard_fit_requested: bool,
     whiteboard_edit_focus: bool,
     pending_whiteboard_save: Option<(String, String)>,
+    graph_open: bool,
+    graph_loaded: bool,
+    graph_nodes: Vec<GraphNode>,
+    graph_edges: Vec<(usize, usize)>,
+    graph_pan: egui::Vec2,
+    graph_zoom: f32,
+    graph_fit_requested: bool,
+    graph_drag: Option<egui::Pos2>,
     search_focus_pending: bool,
     search_last_edit: Option<Instant>,
     search_sent: String,
@@ -258,6 +266,14 @@ impl EnclaveApp {
             whiteboard_fit_requested: false,
             whiteboard_edit_focus: false,
             pending_whiteboard_save: None,
+            graph_open: false,
+            graph_loaded: false,
+            graph_nodes: Vec::new(),
+            graph_edges: Vec::new(),
+            graph_pan: egui::Vec2::ZERO,
+            graph_zoom: 1.0,
+            graph_fit_requested: false,
+            graph_drag: None,
             search_focus_pending: false,
             search_last_edit: None,
             search_sent: String::new(),
@@ -449,10 +465,24 @@ impl EnclaveApp {
         self.new_note_template = NoteTemplate::Blank;
     }
 
+    fn open_graph(&mut self) {
+        self.go_home();
+        self.graph_open = true;
+        self.graph_loaded = false;
+        self.graph_nodes.clear();
+        self.graph_edges.clear();
+        self.graph_pan = egui::Vec2::ZERO;
+        self.graph_zoom = 1.0;
+        self.graph_drag = None;
+        self.graph_fit_requested = true;
+        self.worker.send(Command::LoadGraph);
+    }
+
     fn select_note(&mut self, id: String) {
         if self.selected.as_deref() == Some(id.as_str()) && self.editor.is_some() {
             return;
         }
+        self.graph_open = false;
         self.save_whiteboard();
         self.flush_title();
         self.save_before_switch();
@@ -483,6 +513,7 @@ impl EnclaveApp {
         self.editor = None;
         self.loading_note = None;
         self.show_archive = false;
+        self.graph_open = false;
         self.active_folder = None;
         self.active_tag = None;
         self.page_icon.clear();
@@ -516,6 +547,7 @@ impl EnclaveApp {
         self.editor = None;
         self.loading_note = None;
         self.show_archive = true;
+        self.graph_open = false;
         self.page_icon.clear();
         self.page_cover.clear();
         self.meta_open = false;
@@ -560,6 +592,7 @@ impl EnclaveApp {
                 self.palette_query.clear();
                 self.palette_selection = 0;
             }
+            HomeIntent::Graph => self.open_graph(),
             HomeIntent::Trash => self.go_trash(),
             HomeIntent::NewNote => {
                 self.show_archive = false;
@@ -588,9 +621,11 @@ impl EnclaveApp {
                 self.worker.send(Command::ArchiveNote(id));
             }
             HomeIntent::SelectFolder(folder) => {
+                self.graph_open = false;
                 self.active_folder = folder;
             }
             HomeIntent::SelectTag(tag) => {
+                self.graph_open = false;
                 self.active_tag = tag;
             }
             HomeIntent::EditTags(id) => {
@@ -726,6 +761,7 @@ impl EnclaveApp {
             (PaletteItem::NewNote, "New page"),
             (PaletteItem::NewFolder, "New folder"),
             (PaletteItem::Search, "Search pages"),
+            (PaletteItem::Graph, "Graph view"),
             (PaletteItem::ToggleArchive, archive_label),
             (PaletteItem::Lock, "Lock vault"),
         ];
@@ -749,6 +785,7 @@ impl EnclaveApp {
                 self.new_folder_name.clear();
             }
             PaletteItem::Search => self.search_focus_pending = true,
+            PaletteItem::Graph => self.open_graph(),
             PaletteItem::ToggleArchive => {
                 self.show_archive = !self.show_archive;
                 if self.show_archive {
@@ -865,7 +902,7 @@ impl EnclaveApp {
     }
 
     fn editor_tools(&mut self, ui: &mut egui::Ui) {
-        if self.editor.is_none() || self.whiteboard_mode {
+        if self.editor.is_none() || self.whiteboard_mode || self.graph_open {
             return;
         }
         let mut undo = false;
@@ -1261,6 +1298,41 @@ impl EnclaveApp {
                 self.editor_font = editor_font;
                 self.appearance_dirty = true;
             }
+            Event::Graph { nodes, edges } => {
+                let mut index = std::collections::HashMap::new();
+                let mut graph_nodes: Vec<GraphNode> = nodes
+                    .into_iter()
+                    .enumerate()
+                    .map(|(position, node)| {
+                        index.insert(node.id.clone(), position);
+                        GraphNode {
+                            id: node.id,
+                            title: node.title,
+                            x: 0.0,
+                            y: 0.0,
+                            degree: 0,
+                        }
+                    })
+                    .collect();
+                let mut graph_edges = Vec::new();
+                for (source, target) in edges {
+                    let (Some(&source), Some(&target)) = (index.get(&source), index.get(&target))
+                    else {
+                        continue;
+                    };
+                    if source == target {
+                        continue;
+                    }
+                    graph_edges.push((source, target));
+                    graph_nodes[source].degree += 1;
+                    graph_nodes[target].degree += 1;
+                }
+                layout_graph(&mut graph_nodes, &graph_edges);
+                self.graph_nodes = graph_nodes;
+                self.graph_edges = graph_edges;
+                self.graph_loaded = true;
+                self.graph_fit_requested = true;
+            }
             Event::Backlinks { title, links } => {
                 if title == self.title_edit.trim() || title == self.backlinks_title {
                     self.backlinks = links;
@@ -1419,6 +1491,7 @@ impl EnclaveApp {
                 self.search_results.clear();
                 self.archived.clear();
                 self.show_archive = false;
+                self.graph_open = false;
                 self.folders.clear();
                 self.active_folder = None;
                 self.tags.clear();
@@ -1788,6 +1861,305 @@ impl EnclaveApp {
         }
     }
 
+    fn graph_ui(&mut self, ui: &mut egui::Ui) {
+        let mut reload = false;
+        let mut open_note = None;
+        let mut zoom_in = false;
+        let mut zoom_out = false;
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Graph")
+                    .size(24.0)
+                    .family(crate::brand::semibold()),
+            );
+            if self.graph_loaded {
+                let page_word = if self.graph_nodes.len() == 1 {
+                    "page"
+                } else {
+                    "pages"
+                };
+                let link_word = if self.graph_edges.len() == 1 {
+                    "link"
+                } else {
+                    "links"
+                };
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} {page_word} · {} {link_word}",
+                        self.graph_nodes.len(),
+                        self.graph_edges.len()
+                    ))
+                    .size(11.5)
+                    .color(ui.muted()),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("Refresh")
+                    .on_hover_text("Reload links from the vault")
+                    .clicked()
+                {
+                    reload = true;
+                }
+                if ui.button("Fit").clicked() {
+                    self.graph_fit_requested = true;
+                }
+                if ui.small_button("+").clicked() {
+                    zoom_in = true;
+                }
+                ui.label(format!("{:.0}%", self.graph_zoom * 100.0));
+                if ui.small_button("−").clicked() {
+                    zoom_out = true;
+                }
+            });
+        });
+        if reload {
+            self.graph_loaded = false;
+            self.worker.send(Command::LoadGraph);
+        }
+        if zoom_in {
+            self.graph_zoom = (self.graph_zoom * 1.15).clamp(0.35, 2.5);
+        }
+        if zoom_out {
+            self.graph_zoom = (self.graph_zoom / 1.15).clamp(0.35, 2.5);
+        }
+        ui.add_space(6.0);
+        ui.separator();
+        if !self.graph_loaded {
+            ui.add_space(24.0);
+            ui.label(
+                egui::RichText::new("Loading the link graph…")
+                    .size(12.0)
+                    .color(ui.muted()),
+            );
+            return;
+        }
+        if self.graph_nodes.is_empty() {
+            ui.add_space(24.0);
+            ui.label(
+                egui::RichText::new("No pages to graph yet.")
+                    .size(13.0)
+                    .color(ui.muted()),
+            );
+            ui.label(
+                egui::RichText::new("Write [[Page name]] in a page to connect two notes.")
+                    .size(11.0)
+                    .color(ui.faint()),
+            );
+            return;
+        }
+        let size = ui.available_size();
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Backlink graph"));
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0, ui.bg());
+        if self.graph_fit_requested {
+            self.graph_fit_requested = false;
+            let min_x = self
+                .graph_nodes
+                .iter()
+                .map(|node| node.x)
+                .fold(f32::INFINITY, f32::min);
+            let max_x = self
+                .graph_nodes
+                .iter()
+                .map(|node| node.x)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let min_y = self
+                .graph_nodes
+                .iter()
+                .map(|node| node.y)
+                .fold(f32::INFINITY, f32::min);
+            let max_y = self
+                .graph_nodes
+                .iter()
+                .map(|node| node.y)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let width = (max_x - min_x + 160.0).max(140.0);
+            let height = (max_y - min_y + 160.0).max(140.0);
+            let zoom = ((rect.width() - 50.0) / width)
+                .min((rect.height() - 50.0) / height)
+                .clamp(0.35, 2.0);
+            let center = egui::vec2((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
+            self.graph_zoom = zoom;
+            self.graph_pan =
+                rect.center() - rect.min - egui::vec2(center.x * zoom, center.y * zoom);
+        }
+        let pointer = ui.input(|input| input.pointer.interact_pos());
+        let zoom = self.graph_zoom;
+        let pan = self.graph_pan;
+        let to_screen = |x: f32, y: f32| rect.min + pan + egui::vec2(x * zoom, y * zoom);
+        let hit = pointer.and_then(|point| {
+            if !rect.contains(point) {
+                return None;
+            }
+            self.graph_nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(index, node)| {
+                    let pos = to_screen(node.x, node.y);
+                    let radius =
+                        ((9.0 + (node.degree as f32).sqrt() * 2.0) * zoom).clamp(6.0, 22.0);
+                    let label = if node.title.trim().is_empty() {
+                        "Untitled"
+                    } else {
+                        node.title.trim()
+                    };
+                    let label_width = if zoom >= 0.55 || node.degree > 1 {
+                        clip_text(label, 26).chars().count() as f32 * 7.0 * zoom + 14.0
+                    } else {
+                        0.0
+                    };
+                    let on_node = pos.distance(point) <= radius + 6.0;
+                    let on_label = label_width > 0.0
+                        && point.y >= pos.y - 10.0 * zoom
+                        && point.y <= pos.y + 10.0 * zoom
+                        && point.x >= pos.x
+                        && point.x <= pos.x + radius + 6.0 + label_width;
+                    (on_node || on_label).then_some((index, pos.distance(point)))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(index, _)| index)
+        });
+        if response.drag_started() {
+            self.graph_drag = pointer;
+        }
+        if response.dragged() {
+            if let (Some(last), Some(point)) = (self.graph_drag, pointer) {
+                self.graph_pan += point - last;
+                self.graph_drag = Some(point);
+            }
+        }
+        if response.drag_stopped() {
+            self.graph_drag = None;
+        }
+        if response.clicked() {
+            if let Some(index) = hit {
+                open_note = Some(self.graph_nodes[index].id.clone());
+            }
+        }
+        if response.hovered() {
+            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 && pointer.is_some() {
+                let point = pointer.unwrap_or(rect.center());
+                let old = self.graph_zoom;
+                let next = (old * (1.0 + scroll * 0.0015)).clamp(0.35, 2.5);
+                let before = (point - rect.min - self.graph_pan) / old;
+                self.graph_pan = point - rect.min - before * next;
+                self.graph_zoom = next;
+            }
+        }
+        let zoom = self.graph_zoom;
+        let pan = self.graph_pan;
+        let to_screen = |x: f32, y: f32| rect.min + pan + egui::vec2(x * zoom, y * zoom);
+        for &(source, target) in &self.graph_edges {
+            let (Some(source_node), Some(target_node)) =
+                (self.graph_nodes.get(source), self.graph_nodes.get(target))
+            else {
+                continue;
+            };
+            let start = to_screen(source_node.x, source_node.y);
+            let end = to_screen(target_node.x, target_node.y);
+            let highlighted = hit == Some(source) || hit == Some(target);
+            painter.line_segment(
+                [start, end],
+                egui::Stroke::new(
+                    if highlighted { 1.6 } else { 1.0 },
+                    if highlighted {
+                        ui.accent().gamma_multiply(0.7)
+                    } else {
+                        ui.outline_strong().gamma_multiply(0.8)
+                    },
+                ),
+            );
+        }
+        for (index, node) in self.graph_nodes.iter().enumerate() {
+            let pos = to_screen(node.x, node.y);
+            let radius = ((9.0 + (node.degree as f32).sqrt() * 2.0) * zoom).clamp(6.0, 22.0);
+            let hovered = hit == Some(index);
+            painter.circle_filled(pos, radius + 2.0, ui.bg());
+            painter.circle_filled(
+                pos,
+                radius,
+                if hovered { ui.accent() } else { ui.surface() },
+            );
+            painter.circle_stroke(
+                pos,
+                radius,
+                egui::Stroke::new(
+                    if hovered { 2.0 } else { 1.4 },
+                    if hovered {
+                        ui.accent()
+                    } else {
+                        ui.outline_strong()
+                    },
+                ),
+            );
+            if zoom >= 0.55 || hovered || node.degree > 1 {
+                let title = if node.title.trim().is_empty() {
+                    "Untitled".to_owned()
+                } else {
+                    node.title.trim().to_owned()
+                };
+                let emoji = self
+                    .notes
+                    .iter()
+                    .find(|note| note.id == node.id)
+                    .and_then(|note| note.emoji.as_deref())
+                    .unwrap_or("");
+                let label = if hovered {
+                    format!("{emoji}{} · {} links", clip_text(&title, 24), node.degree)
+                } else {
+                    format!("{emoji}{}", clip_text(&title, 26))
+                };
+                painter.text(
+                    pos + egui::vec2(radius + 6.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::new(
+                        (12.0 * zoom).clamp(10.0, 16.0),
+                        egui::FontFamily::Proportional,
+                    ),
+                    if hovered { ui.paper() } else { ui.muted() },
+                );
+            }
+        }
+        if let Some(index) = hit {
+            if let Some(node) = self.graph_nodes.get(index) {
+                let point = pointer.unwrap_or(rect.center());
+                let label = if node.title.trim().is_empty() {
+                    "Untitled".to_owned()
+                } else {
+                    node.title.clone()
+                };
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                let text = format!("Open {label}");
+                let galley = ui.painter().layout_no_wrap(
+                    text,
+                    egui::FontId::new(11.0, egui::FontFamily::Proportional),
+                    ui.paper(),
+                );
+                let card = egui::Rect::from_min_size(
+                    point + egui::vec2(14.0, 18.0),
+                    galley.size() + egui::vec2(14.0, 8.0),
+                );
+                painter.rect_filled(card, 6, ui.surface());
+                painter.rect_stroke(
+                    card,
+                    6,
+                    egui::Stroke::new(1.0, ui.outline()),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(card.min + egui::vec2(7.0, 4.0), galley, ui.paper());
+            }
+        }
+        if let Some(id) = open_note {
+            self.graph_open = false;
+            self.select_note(id);
+        }
+    }
+
     fn settings_ui(&mut self, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new("Settings")
@@ -2009,6 +2381,7 @@ impl EnclaveApp {
                 });
                 ui.add_space(10.0);
                 let home_active = !self.show_archive
+                    && !self.graph_open
                     && self.selected.is_none()
                     && self.active_folder.is_none()
                     && self.active_tag.is_none();
@@ -2017,6 +2390,9 @@ impl EnclaveApp {
                 }
                 if nav_row(ui, "Search", false).clicked() {
                     intents.push(HomeIntent::Search);
+                }
+                if nav_row(ui, "Graph", self.graph_open).clicked() {
+                    intents.push(HomeIntent::Graph);
                 }
                 ui.add_space(6.0);
                 ui.separator();
@@ -2238,6 +2614,10 @@ impl EnclaveApp {
                     self.archive_ui(ui);
                     return;
                 }
+                if self.graph_open {
+                    self.graph_ui(ui);
+                    return;
+                }
                 let note = self
                     .selected
                     .as_ref()
@@ -2447,6 +2827,7 @@ impl EnclaveApp {
 
     fn mark_bubble_ui(&mut self, ctx: &egui::Context) {
         if self.whiteboard_mode
+            || self.graph_open
             || self.block_insert.is_some()
             || self.slash.is_some()
             || self.meta_open
@@ -3894,7 +4275,11 @@ impl EnclaveApp {
         if self.sidebar_open {
             self.sidebar_ui(ui);
         }
-        if self.editor.is_some() && self.outline_open && !self.show_archive && !self.whiteboard_mode
+        if self.editor.is_some()
+            && self.outline_open
+            && !self.show_archive
+            && !self.whiteboard_mode
+            && !self.graph_open
         {
             self.outline_ui(ui);
         }
@@ -4455,6 +4840,7 @@ enum EditorAction {
 enum HomeIntent {
     Home,
     Search,
+    Graph,
     Trash,
     NewNote,
     Journal,
@@ -4556,6 +4942,7 @@ enum PaletteItem {
     NewNote,
     NewFolder,
     Search,
+    Graph,
     ToggleArchive,
     Lock,
     Note(String),
@@ -5607,6 +5994,92 @@ struct WhiteboardDoc {
     extra: serde_json::Map<String, serde_json::Value>,
 }
 
+#[derive(Clone)]
+struct GraphNode {
+    id: String,
+    title: String,
+    x: f32,
+    y: f32,
+    degree: usize,
+}
+
+/// Deterministic Fruchterman-Reingold layout in document space. Kept in the
+/// UI so a reload never changes the shape unless the links changed.
+fn layout_graph(nodes: &mut [GraphNode], edges: &[(usize, usize)]) {
+    let count = nodes.len();
+    if count == 0 {
+        return;
+    }
+    if count == 1 {
+        nodes[0].x = 0.0;
+        nodes[0].y = 0.0;
+        return;
+    }
+    let radius = (count as f32).sqrt() * 140.0;
+    for (index, node) in nodes.iter_mut().enumerate() {
+        let angle = std::f32::consts::TAU * index as f32 / count as f32;
+        node.x = angle.cos() * radius;
+        node.y = angle.sin() * radius;
+    }
+    let k = ((radius * radius * 4.0) / count as f32).sqrt().max(110.0);
+    let iterations = if count <= 60 {
+        140
+    } else if count <= 100 {
+        80
+    } else {
+        40
+    };
+    let mut temperature = radius.max(120.0) * 0.6;
+    for _ in 0..iterations {
+        let mut forces = vec![(0.0f32, 0.0f32); count];
+        for left in 0..count {
+            for right in (left + 1)..count {
+                let dx = nodes[right].x - nodes[left].x;
+                let dy = nodes[right].y - nodes[left].y;
+                let distance = (dx * dx + dy * dy).sqrt().max(1.0);
+                let repulsion = k * k / distance;
+                let (ux, uy) = (dx / distance, dy / distance);
+                forces[left].0 -= ux * repulsion;
+                forces[left].1 -= uy * repulsion;
+                forces[right].0 += ux * repulsion;
+                forces[right].1 += uy * repulsion;
+            }
+        }
+        for &(source, target) in edges {
+            if source >= count || target >= count || source == target {
+                continue;
+            }
+            let dx = nodes[target].x - nodes[source].x;
+            let dy = nodes[target].y - nodes[source].y;
+            let distance = (dx * dx + dy * dy).sqrt().max(1.0);
+            let attraction = distance * distance / k;
+            let (ux, uy) = (dx / distance, dy / distance);
+            forces[source].0 += ux * attraction;
+            forces[source].1 += uy * attraction;
+            forces[target].0 -= ux * attraction;
+            forces[target].1 -= uy * attraction;
+        }
+        for (index, node) in nodes.iter_mut().enumerate() {
+            forces[index].0 -= node.x * 0.02;
+            forces[index].1 -= node.y * 0.02;
+            let magnitude =
+                (forces[index].0 * forces[index].0 + forces[index].1 * forces[index].1).sqrt();
+            if magnitude > 1e-4 {
+                let step = magnitude.min(temperature);
+                node.x += forces[index].0 / magnitude * step;
+                node.y += forces[index].1 / magnitude * step;
+            }
+            if !node.x.is_finite() {
+                node.x = 0.0;
+            }
+            if !node.y.is_finite() {
+                node.y = 0.0;
+            }
+        }
+        temperature *= 0.94;
+    }
+}
+
 #[derive(Clone, Copy)]
 struct BlockDrag {
     source: usize,
@@ -6458,6 +6931,56 @@ mod tests {
         editor.set_heading_level(1);
         assert!(replace_text(&mut editor, &path, "/hea"));
         assert!(slash_state(&editor, &path).is_none());
+    }
+
+    #[test]
+    fn graph_layout_is_deterministic_and_finite() {
+        let make = || {
+            vec![
+                GraphNode {
+                    id: "a".to_owned(),
+                    title: "A".to_owned(),
+                    x: 0.0,
+                    y: 0.0,
+                    degree: 1,
+                },
+                GraphNode {
+                    id: "b".to_owned(),
+                    title: "B".to_owned(),
+                    x: 0.0,
+                    y: 0.0,
+                    degree: 2,
+                },
+                GraphNode {
+                    id: "c".to_owned(),
+                    title: "C".to_owned(),
+                    x: 0.0,
+                    y: 0.0,
+                    degree: 1,
+                },
+            ]
+        };
+        let edges = [(0, 1), (1, 2), (2, 99)];
+        let mut first = make();
+        let mut second = make();
+        layout_graph(&mut first, &edges);
+        layout_graph(&mut second, &edges);
+        for (a, b) in first.iter().zip(&second) {
+            assert!(a.x.is_finite() && a.y.is_finite());
+            assert_eq!(a.x, b.x);
+            assert_eq!(a.y, b.y);
+        }
+        assert_ne!(first[0].x, first[1].x);
+
+        let mut single = vec![GraphNode {
+            id: "only".to_owned(),
+            title: "Only".to_owned(),
+            x: 12.0,
+            y: -8.0,
+            degree: 0,
+        }];
+        layout_graph(&mut single, &[]);
+        assert_eq!((single[0].x, single[0].y), (0.0, 0.0));
     }
 
     #[test]

@@ -57,6 +57,14 @@ pub struct BacklinkSummary {
     pub snippet: String,
 }
 
+/// One page in the vault-wide backlink graph. Edges are computed separately
+/// from `[[title]]` references.
+#[derive(Debug, Clone)]
+pub struct GraphNodeSummary {
+    pub id: String,
+    pub title: String,
+}
+
 /// One ranked full-text hit. Results are deduplicated per document so the
 /// sidebar shows pages, not every matching block.
 #[derive(Debug, Clone)]
@@ -82,6 +90,7 @@ pub enum Command {
     CreateNote(String),
     FindOrCreateNote(String),
     LoadBacklinks(String),
+    LoadGraph,
     SaveWhiteboard {
         document_id: String,
         json: String,
@@ -155,6 +164,10 @@ pub enum Event {
     Backlinks {
         title: String,
         links: Vec<BacklinkSummary>,
+    },
+    Graph {
+        nodes: Vec<GraphNodeSummary>,
+        edges: Vec<(String, String)>,
     },
     NoteLoaded {
         id: String,
@@ -373,6 +386,9 @@ impl CoreWorker {
                                     let _ = event_tx.send(Event::Error(error.to_string()));
                                 }
                             }
+                        }
+                        Command::LoadGraph => {
+                            let _ = event_tx.send(graph_event(&core));
                         }
                         Command::LoadBacklinks(title) => match core.get_backlinks(&title) {
                             Ok(rows) => {
@@ -868,6 +884,53 @@ fn valid_appearance(key: &str, value: &str) -> bool {
         "desktop_editor_font" => matches!(value, "small" | "normal" | "large" | "xlarge"),
         _ => false,
     }
+}
+
+fn graph_event(core: &EnclaveCore) -> Event {
+    let mut docs = match core.list_documents() {
+        Ok(docs) => docs,
+        Err(error) => return Event::Error(error.to_string()),
+    };
+    docs.retain(|doc| !doc.is_archived && doc.deleted_at.is_none());
+    docs.sort_by(|a, b| {
+        a.title
+            .to_lowercase()
+            .cmp(&b.title.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    // A force layout is quadratic; keep the graph responsive on large vaults.
+    docs.truncate(150);
+    let active: std::collections::HashSet<&str> = docs.iter().map(|doc| doc.id.as_str()).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut edges = Vec::new();
+    for target in &docs {
+        let links = match core.get_backlinks(&target.title) {
+            Ok(links) => links,
+            Err(error) => return Event::Error(error.to_string()),
+        };
+        for link in links {
+            if link.doc_id == target.id || !active.contains(link.doc_id.as_str()) {
+                continue;
+            }
+            // The graph is undirected; mutual links draw one edge.
+            let (left, right) = if link.doc_id < target.id {
+                (link.doc_id.clone(), target.id.clone())
+            } else {
+                (target.id.clone(), link.doc_id.clone())
+            };
+            if seen.insert((left.clone(), right.clone())) {
+                edges.push((left, right));
+            }
+        }
+    }
+    let nodes = docs
+        .into_iter()
+        .map(|doc| GraphNodeSummary {
+            id: doc.id,
+            title: doc.title,
+        })
+        .collect();
+    Event::Graph { nodes, edges }
 }
 
 fn folders_event(core: &EnclaveCore) -> Event {
@@ -1640,6 +1703,68 @@ mod tests {
         assert_eq!(links[0].id, source_id);
         assert_eq!(links[0].title, "Source");
         assert!(links[0].snippet.contains("See [[Target]]"));
+    }
+
+    #[test]
+    fn worker_builds_a_graph_from_wikilinks() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        let source_doc = serde_json::json!({
+            "type": "doc",
+            "content": [{
+                "type": "paragraph",
+                "content": [{ "type": "text", "text": "See [[Target]] and [[Other]]" }]
+            }]
+        });
+        worker.send(Command::CreateNoteFromTemplate {
+            title: "Source".to_owned(),
+            json: source_doc.to_string(),
+        });
+        let Event::NoteCreated { id: source_id } =
+            wait_for(&worker, |event| matches!(event, Event::NoteCreated { .. }))
+        else {
+            unreachable!()
+        };
+        wait_for(&worker, |event| matches!(event, Event::Notes(_)));
+
+        worker.send(Command::CreateNote("Target".to_owned()));
+        let Event::NoteCreated { id: target_id } =
+            wait_for(&worker, |event| matches!(event, Event::NoteCreated { .. }))
+        else {
+            unreachable!()
+        };
+        wait_for(&worker, |event| matches!(event, Event::Notes(_)));
+        worker.send(Command::CreateNote("Other".to_owned()));
+        let Event::NoteCreated { id: other_id } =
+            wait_for(&worker, |event| matches!(event, Event::NoteCreated { .. }))
+        else {
+            unreachable!()
+        };
+        wait_for(&worker, |event| matches!(event, Event::Notes(_)));
+
+        worker.send(Command::LoadGraph);
+        let Event::Graph { nodes, edges } =
+            wait_for(&worker, |event| matches!(event, Event::Graph { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(nodes.len(), 3);
+        assert!(nodes.iter().any(|node| node.title == "Source"));
+        assert!(nodes.iter().any(|node| node.title == "Target"));
+        assert!(nodes.iter().any(|node| node.title == "Other"));
+        assert_eq!(edges.len(), 2, "each wikilink yields one undirected edge");
+        assert!(edges.iter().any(|(left, right)| {
+            (left == &source_id && right == &target_id)
+                || (left == &target_id && right == &source_id)
+        }));
+        assert!(edges.iter().any(|(left, right)| {
+            (left == &source_id && right == &other_id) || (left == &other_id && right == &source_id)
+        }));
     }
 
     #[test]

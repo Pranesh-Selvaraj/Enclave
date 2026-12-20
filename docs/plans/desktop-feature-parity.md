@@ -84,7 +84,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Mind maps (Tab child), drag/align | ⬜ | [`#238`](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 | Presentation mode, PNG export | ⬜ | [`#238`](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 | Whiteboard layout persisted per page | ✅ | One `whiteboard` block per document (`{docId}-whiteboard`, sort 1), block-JSON v1 compatible with the retired app; view mode resets to Paper on open |
-| Backlink graph, zoom/pan/focus | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Backlink graph, zoom/pan/focus | ✅ | Sidebar **Graph** and palette **Graph view**: active pages as nodes, `[[title]]` references as undirected edges, deterministic force layout, hover link highlight, click-to-open, drag pan, pointer-anchored zoom, Fit and Refresh; first 150 pages by title, archived excluded |
 | Split view, draggable divider, autosave both panes | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 
 ## 4. AI and knowledge

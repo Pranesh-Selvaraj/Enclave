@@ -133,6 +133,22 @@ resize handles, arrows, frames, page embeds, mind maps and presentation/PNG
 export are not implemented yet
 ([#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238)).
 
+## Graph
+
+Select **Graph** in the sidebar (or run **Graph view** from the command
+palette) to see the vault's pages as a node-link graph. Nodes are active pages;
+an edge joins two pages when either contains a `[[Page title]]` reference to the
+other. Hovering a node or its label highlights its links, and clicking opens the
+page. Dragging the background pans, scrolling zooms around the pointer, and
+**Fit** frames the layout; **Refresh** rebuilds the graph from the current
+vault.
+
+The layout is a deterministic force-directed placement (the same links produce
+the same shape) computed from the first 150 active pages sorted by title, with
+archived pages excluded. Graph view is read-only: rename, link or delete pages
+in the editor and refresh. The graph opens from the sidebar and the command
+palette; it is not itself persisted as a setting.
+
 ## Command palette
 
 Press **Ctrl/Cmd+K** or select **Search** (or **Command** in the footer). The
@@ -238,9 +254,9 @@ required before desktop can leave the preview state.
 
 The desktop is still missing the native editing-bar gate (real IME coverage,
 screen-reader and keyboard-only acceptance, and a 2,000-block latency pass), the
-remaining retired-app features (graph view, split view, advanced whiteboard
-elements, AI panel, sync/peers UI, import/export, custom backgrounds/fonts and
-platform integration), table merged cells, configurable column widths and
+remaining retired-app features (split view, advanced whiteboard elements, AI
+panel, sync/peers UI, import/export, custom backgrounds/fonts and platform
+integration), table merged cells, configurable column widths and
 image/attachment storage. List-item mouse hit-testing needs a manual pass
 (#249).
 
