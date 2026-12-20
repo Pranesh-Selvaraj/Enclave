@@ -170,6 +170,20 @@ pub struct EnclaveApp {
     page_embed_modal: Option<PageEmbedModal>,
     open_page_request: Option<String>,
     shortcuts_open: bool,
+    split_open: bool,
+    split_note_id: Option<String>,
+    split_loading: Option<String>,
+    split_editor: Option<Editor>,
+    split_dirty: bool,
+    split_saving: bool,
+    split_pending_save: Option<(String, String)>,
+    split_last_edit: Option<Instant>,
+    split_focused_block: Option<NodePath>,
+    split_focused_range: Option<(usize, usize)>,
+    split_focused_rect: Option<egui::Rect>,
+    split_pending_focus: Option<NodePath>,
+    split_error: Option<String>,
+    split_ratio: f32,
     search_focus_pending: bool,
     search_last_edit: Option<Instant>,
     search_sent: String,
@@ -292,6 +306,20 @@ impl EnclaveApp {
             page_embed_modal: None,
             open_page_request: None,
             shortcuts_open: false,
+            split_open: false,
+            split_note_id: None,
+            split_loading: None,
+            split_editor: None,
+            split_dirty: false,
+            split_saving: false,
+            split_pending_save: None,
+            split_last_edit: None,
+            split_focused_block: None,
+            split_focused_range: None,
+            split_focused_rect: None,
+            split_pending_focus: None,
+            split_error: None,
+            split_ratio: 0.5,
             search_focus_pending: false,
             search_last_edit: None,
             search_sent: String::new(),
@@ -445,6 +473,78 @@ impl EnclaveApp {
         });
     }
 
+    fn save_split(&mut self) {
+        if !self.split_dirty || self.split_saving {
+            return;
+        }
+        let (Some(id), Some(editor)) = (self.split_note_id.clone(), self.split_editor.as_ref())
+        else {
+            return;
+        };
+        let json = editor.to_json_string();
+        self.split_dirty = false;
+        self.split_saving = true;
+        self.split_pending_save = Some((id.clone(), json.clone()));
+        self.worker.send(Command::SaveDoc {
+            document_id: id,
+            json,
+        });
+    }
+
+    fn clear_split_pane(&mut self) {
+        self.split_note_id = None;
+        self.split_loading = None;
+        self.split_editor = None;
+        self.split_dirty = false;
+        self.split_saving = false;
+        self.split_pending_save = None;
+        self.split_last_edit = None;
+        self.split_focused_block = None;
+        self.split_focused_range = None;
+        self.split_focused_rect = None;
+        self.split_pending_focus = None;
+        self.split_error = None;
+    }
+
+    fn load_split_note(&mut self, id: String) {
+        if self.selected.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        self.save_split();
+        self.clear_split_pane();
+        self.split_note_id = Some(id.clone());
+        self.split_loading = Some(id.clone());
+        self.worker.send(Command::LoadNote(id));
+    }
+
+    fn toggle_split_view(&mut self) {
+        if self.split_open {
+            self.close_split();
+            return;
+        }
+        if self.editor.is_none() {
+            return;
+        }
+        self.split_open = true;
+        self.outline_open = false;
+        if self.split_editor.is_none() && self.split_loading.is_none() {
+            let next = self
+                .notes
+                .iter()
+                .find(|note| self.selected.as_deref() != Some(note.id.as_str()))
+                .map(|note| note.id.clone());
+            if let Some(id) = next {
+                self.load_split_note(id);
+            }
+        }
+    }
+
+    fn close_split(&mut self) {
+        self.save_split();
+        self.split_open = false;
+        self.clear_split_pane();
+    }
+
     fn save_before_switch(&mut self) {
         if self.saving || !self.dirty {
             return;
@@ -466,6 +566,8 @@ impl EnclaveApp {
         self.flush_title();
         self.save_selected();
         self.save_whiteboard();
+        self.save_split();
+        self.split_open = false;
         if let Some(value) = self.accent_pending.take() {
             self.worker.send(Command::SetAppearance {
                 key: "desktop_accent".to_owned(),
@@ -500,6 +602,10 @@ impl EnclaveApp {
     fn select_note(&mut self, id: String) {
         if self.selected.as_deref() == Some(id.as_str()) && self.editor.is_some() {
             return;
+        }
+        if self.split_note_id.as_deref() == Some(id.as_str()) {
+            self.save_split();
+            self.clear_split_pane();
         }
         self.graph_open = false;
         self.markdown_open = false;
@@ -537,6 +643,9 @@ impl EnclaveApp {
         self.editor = None;
         self.loading_note = None;
         self.show_archive = false;
+        self.save_split();
+        self.split_open = false;
+        self.clear_split_pane();
         self.graph_open = false;
         self.markdown_open = false;
         self.markdown_error = None;
@@ -576,6 +685,9 @@ impl EnclaveApp {
         self.editor = None;
         self.loading_note = None;
         self.show_archive = true;
+        self.save_split();
+        self.split_open = false;
+        self.clear_split_pane();
         self.graph_open = false;
         self.markdown_open = false;
         self.markdown_error = None;
@@ -796,6 +908,11 @@ impl EnclaveApp {
         } else {
             "Open settings"
         };
+        let split_label = if self.split_open {
+            "Close split view"
+        } else {
+            "Open split view"
+        };
         let theme_label = if self.theme_mode == "light" {
             "Switch to dark theme"
         } else {
@@ -809,6 +926,7 @@ impl EnclaveApp {
             (PaletteItem::ToggleArchive, archive_label),
             (PaletteItem::Settings, settings_label),
             (PaletteItem::Shortcuts, "Keyboard shortcuts"),
+            (PaletteItem::Split, split_label),
             (PaletteItem::Theme, theme_label),
             (PaletteItem::Lock, "Lock vault"),
         ];
@@ -841,6 +959,7 @@ impl EnclaveApp {
             }
             PaletteItem::Settings => self.settings_open = !self.settings_open,
             PaletteItem::Shortcuts => self.shortcuts_open = true,
+            PaletteItem::Split => self.toggle_split_view(),
             PaletteItem::Theme => {
                 let next = if self.theme_mode == "light" {
                     "dark"
@@ -1444,6 +1563,33 @@ impl EnclaveApp {
                 whiteboard_json,
             } => {
                 if self.selected.as_deref() != Some(id.as_str()) {
+                    if self.split_loading.as_deref() == Some(id.as_str()) {
+                        self.split_loading = None;
+                        self.split_note_id = Some(id.clone());
+                        self.split_dirty = false;
+                        self.split_saving = false;
+                        self.split_pending_save = None;
+                        self.split_last_edit = None;
+                        self.split_focused_block = None;
+                        self.split_focused_range = None;
+                        self.split_focused_rect = None;
+                        self.split_pending_focus = None;
+                        self.split_error = None;
+                        self.split_editor = match doc_json {
+                            Some(json) => match Editor::from_json_str(&json) {
+                                Ok(editor) => Some(editor),
+                                Err(error) => {
+                                    self.split_error =
+                                        Some(format!("This page could not be opened: {error}"));
+                                    None
+                                }
+                            },
+                            None => Some(Editor::new(ProseMirrorDoc {
+                                node_type: "doc".to_owned(),
+                                content: vec![ProseMirrorNode::paragraph(Vec::new())],
+                            })),
+                        };
+                    }
                     return;
                 }
                 self.loading_note = None;
@@ -1561,15 +1707,23 @@ impl EnclaveApp {
                 }
             }
             Event::Saved { id } => {
-                if self
+                let main_saved = self
                     .pending_save
+                    .as_ref()
+                    .is_some_and(|(pending_id, _)| pending_id == &id);
+                if main_saved {
+                    self.pending_save = None;
+                    self.saving = false;
+                    self.error = None;
+                }
+                if self
+                    .split_pending_save
                     .as_ref()
                     .is_some_and(|(pending_id, _)| pending_id == &id)
                 {
-                    self.pending_save = None;
+                    self.split_pending_save = None;
+                    self.split_saving = false;
                 }
-                self.saving = false;
-                self.error = None;
             }
             Event::Locked => {
                 self.screen = Screen::Locked;
@@ -1645,6 +1799,12 @@ impl EnclaveApp {
                             self.loading_note = None;
                         }
                     }
+                }
+                if self.split_saving {
+                    self.split_saving = false;
+                    self.split_dirty = true;
+                    self.split_last_edit = None;
+                    self.split_pending_save = None;
                 }
             }
         }
@@ -3830,6 +3990,321 @@ impl EnclaveApp {
     }
 
     fn editor_ui(&mut self, ui: &mut egui::Ui, note: &NoteSummary) {
+        if self.split_open {
+            self.split_view_ui(ui, note);
+        } else {
+            self.single_editor_ui(ui, note);
+        }
+    }
+
+    fn split_view_ui(&mut self, ui: &mut egui::Ui, note: &NoteSummary) {
+        let total_width = ui.available_width().max(360.0);
+        let height = ui.available_height();
+        let divider = 8.0;
+        let usable = (total_width - divider).max(200.0);
+        let left_width = (usable * self.split_ratio.clamp(0.32, 0.68)).clamp(150.0, usable - 150.0);
+        let mut next_ratio = None;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_width, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_width(left_width);
+                    ui.set_max_width(left_width);
+                    ui.set_min_height(height);
+                    self.single_editor_ui(ui, note);
+                },
+            );
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(divider, height), egui::Sense::click_and_drag());
+            let active = response.hovered() || response.dragged();
+            if active {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            let line = egui::Rect::from_center_size(rect.center(), egui::vec2(2.0, height));
+            ui.painter().rect_filled(
+                line,
+                0,
+                if active {
+                    ui.accent().gamma_multiply(0.5)
+                } else {
+                    ui.outline().gamma_multiply(0.35)
+                },
+            );
+            let pill = egui::Rect::from_center_size(rect.center(), egui::vec2(4.0, 36.0));
+            ui.painter().rect_filled(
+                pill,
+                2,
+                if active {
+                    ui.accent()
+                } else {
+                    ui.outline_strong()
+                },
+            );
+            if response.dragged() {
+                let delta = response.drag_delta().x;
+                next_ratio = Some(((left_width + delta) / usable).clamp(0.32, 0.68));
+            }
+            let right_width = (usable - left_width).max(180.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(right_width, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_width(right_width);
+                    ui.set_max_width(right_width);
+                    ui.set_min_height(height);
+                    self.split_pane_ui(ui);
+                },
+            );
+        });
+        if let Some(ratio) = next_ratio {
+            self.split_ratio = ratio;
+        }
+    }
+
+    fn split_pane_ui(&mut self, ui: &mut egui::Ui) {
+        let mut chosen = None;
+        let mut close = false;
+        ui.horizontal(|ui| {
+            let title = self
+                .split_note_id
+                .as_ref()
+                .and_then(|id| self.notes.iter().find(|note| &note.id == id))
+                .map(|note| {
+                    if note.title.trim().is_empty() {
+                        "Untitled".to_owned()
+                    } else {
+                        note.title.clone()
+                    }
+                })
+                .unwrap_or_else(|| "Choose a page".to_owned());
+            ui.menu_button(format!("{}  ▾", clip_text(&title, 22)), |ui| {
+                for note in &self.notes {
+                    if self.selected.as_deref() == Some(note.id.as_str()) {
+                        continue;
+                    }
+                    let active = self.split_note_id.as_deref() == Some(note.id.as_str());
+                    let icon = note.emoji.clone().unwrap_or_else(|| "▤".to_owned());
+                    if ui
+                        .selectable_label(active, format!("{icon}  {}", clip_text(&note.title, 38)))
+                        .clicked()
+                    {
+                        chosen = Some(note.id.clone());
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Choose the page in this pane");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Close split view")
+                    .clicked()
+                {
+                    close = true;
+                }
+                if self.split_saving {
+                    ui.label(egui::RichText::new("Saving…").size(10.5).color(ui.muted()));
+                } else if self.split_dirty {
+                    ui.label(
+                        egui::RichText::new("● Unsaved")
+                            .size(10.5)
+                            .color(ui.warning()),
+                    );
+                } else if self.split_editor.is_some() {
+                    ui.label(
+                        egui::RichText::new("● Saved")
+                            .size(10.5)
+                            .color(ui.success()),
+                    );
+                }
+            });
+        });
+        ui.add_space(4.0);
+        ui.separator();
+        if let Some(error) = &self.split_error {
+            ui.label(
+                egui::RichText::new(error)
+                    .size(11.0)
+                    .color(ui.visuals().error_fg_color),
+            );
+        }
+        if self.split_loading.is_some() {
+            ui.add_space(12.0);
+            ui.label(
+                egui::RichText::new("Loading the page through the core…")
+                    .size(11.5)
+                    .color(ui.muted()),
+            );
+        } else if self.split_editor.is_none() {
+            ui.add_space(12.0);
+            ui.label(
+                egui::RichText::new(
+                    "Choose a page from the menu above to edit it alongside this one.",
+                )
+                .size(11.5)
+                .color(ui.muted()),
+            );
+        } else {
+            let ime_active = ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Ime(_)))
+            });
+            let view_input = ViewInput {
+                enter: !ime_active
+                    && ui.input(|input| {
+                        input.key_pressed(egui::Key::Enter) && input.modifiers.is_none()
+                    }),
+                backspace: !ime_active
+                    && ui.input(|input| {
+                        input.key_pressed(egui::Key::Backspace) && input.modifiers.is_none()
+                    }),
+                indent: !ime_active
+                    && ui
+                        .input(|input| input.key_pressed(egui::Key::Tab) && !input.modifiers.shift),
+                outdent: !ime_active
+                    && ui.input(|input| input.key_pressed(egui::Key::Tab) && input.modifiers.shift),
+                font_scale: self.editor_scale(),
+            };
+            let mut actions = Vec::new();
+            let mut focus = ViewFocus::default();
+            let mut focus_request = self.split_pending_focus.take();
+            ui.push_id("split-pane-body", |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("split-scroll")
+                    .show(ui, |ui| {
+                        if let Some(editor) = self.split_editor.as_ref() {
+                            let mut path = Vec::new();
+                            for (index, node) in editor.doc().content.iter().enumerate() {
+                                path.push(index);
+                                render_block(
+                                    ui,
+                                    node,
+                                    0,
+                                    &mut path,
+                                    &mut actions,
+                                    &view_input,
+                                    &mut focus,
+                                    &mut focus_request,
+                                );
+                                path.pop();
+                            }
+                        }
+                    });
+            });
+            self.apply_split_actions(actions);
+            let ViewFocus {
+                path, range, rect, ..
+            } = focus;
+            self.split_focused_block = path;
+            self.split_focused_range = range;
+            self.split_focused_rect = rect;
+        }
+        if let Some(id) = chosen {
+            self.load_split_note(id);
+        } else if close {
+            self.close_split();
+        }
+    }
+
+    fn apply_split_actions(&mut self, actions: Vec<EditorAction>) {
+        let Some(editor) = self.split_editor.as_mut() else {
+            return;
+        };
+        let mut changed = false;
+        let mut edit_bookmark = None;
+        let mut edit_embed = None;
+        for action in actions {
+            changed |= match action {
+                EditorAction::Replace { path, text } => {
+                    let changed = replace_text(editor, &path, &text);
+                    if changed
+                        && editor.doc().node(&path).is_some_and(|node| {
+                            matches!(
+                                node.node_type.as_str(),
+                                "bulletList" | "orderedList" | "taskList"
+                            )
+                        })
+                    {
+                        self.split_pending_focus = Some(editor.selection().path.clone());
+                    }
+                    changed
+                }
+                EditorAction::Split { path, offset } => {
+                    editor.set_selection(Selection::caret(path, offset));
+                    let changed = editor.split_block();
+                    if changed {
+                        self.split_pending_focus = Some(editor.selection().path.clone());
+                    }
+                    changed
+                }
+                EditorAction::MergeBackward { path } => {
+                    editor.set_selection(Selection::caret(path, 0));
+                    let changed = editor.delete_backward();
+                    if changed {
+                        self.split_pending_focus = Some(editor.selection().path.clone());
+                    }
+                    changed
+                }
+                EditorAction::ToggleTask { path } => {
+                    editor.set_selection(Selection::caret(path, 0));
+                    editor.toggle_task()
+                }
+                EditorAction::CycleCallout(path) => editor.cycle_callout(&path),
+                EditorAction::ToggleToggle(path) => editor.toggle_toggle_block(&path),
+                EditorAction::OpenPageEmbed(doc_id) => {
+                    self.open_page_request = Some(doc_id);
+                    false
+                }
+                EditorAction::EditBookmark(path) => {
+                    if let Some(node) = editor.doc().node(&path) {
+                        edit_bookmark = Some((
+                            path,
+                            attr_str(node, "url").unwrap_or("").to_owned(),
+                            attr_str(node, "title").unwrap_or("").to_owned(),
+                        ));
+                    }
+                    false
+                }
+                EditorAction::EditPageEmbed(path) => {
+                    edit_embed = Some(path);
+                    false
+                }
+                EditorAction::Tab { path, backwards } => {
+                    editor.set_selection(Selection::caret(path, 0));
+                    if editor.move_table_cell(backwards) {
+                        self.split_pending_focus = Some(editor.selection().path.clone());
+                        false
+                    } else {
+                        let changed = if backwards {
+                            editor.outdent_list_item()
+                        } else {
+                            editor.indent_list_item()
+                        };
+                        if changed {
+                            self.split_pending_focus = Some(editor.selection().path.clone());
+                        }
+                        changed
+                    }
+                }
+            };
+        }
+        if changed {
+            self.split_dirty = true;
+            self.split_last_edit = Some(Instant::now());
+        }
+        if let Some((path, url, title)) = edit_bookmark {
+            self.open_bookmark_edit_split(path, url, title);
+        }
+        if let Some(path) = edit_embed {
+            self.open_page_embed_edit_split(path);
+        }
+    }
+
+    fn single_editor_ui(&mut self, ui: &mut egui::Ui, note: &NoteSummary) {
         let max_width = match self.page_width.as_str() {
             "compact" => 720.0,
             "full" => f32::INFINITY,
@@ -3874,7 +4349,7 @@ impl EnclaveApp {
             {
                 self.meta_open = !self.meta_open;
             }
-            let title_width = (ui.available_width() - 76.0).max(180.0);
+            let title_width = (ui.available_width() - 160.0).max(60.0);
             let title_response = ui
                 .add_sized(
                     [title_width, 36.0],
@@ -3917,6 +4392,7 @@ impl EnclaveApp {
                 .map(|editor| editor.doc().plain_text().split_whitespace().count())
                 .unwrap_or(0);
             let mut block_action = None;
+            let mut toggle_split = false;
             ui.menu_button("⋯", |ui| {
                 if ui.button("Tags…").clicked() {
                     self.tag_input = note.tags.join(", ");
@@ -3937,6 +4413,17 @@ impl EnclaveApp {
                     self.markdown_copied = false;
                     self.markdown_open = true;
                     self.markdown_focus = true;
+                    ui.close();
+                }
+                if ui
+                    .button(if self.split_open {
+                        "Close split view"
+                    } else {
+                        "Open split view"
+                    })
+                    .clicked()
+                {
+                    toggle_split = true;
                     ui.close();
                 }
                 ui.separator();
@@ -4009,6 +4496,9 @@ impl EnclaveApp {
             });
             if let Some(action) = block_action {
                 self.apply_block_action(action);
+            }
+            if toggle_split {
+                self.toggle_split_view();
             }
         });
         let saving_now = self.saving || (self.whiteboard_mode && self.whiteboard_saving);
@@ -4357,6 +4847,14 @@ impl EnclaveApp {
         });
     }
 
+    fn open_page_embed_edit_split(&mut self, path: NodePath) {
+        self.page_embed_modal = Some(PageEmbedModal {
+            target: PageEmbedTarget::Split { path },
+            query: String::new(),
+            focus: true,
+        });
+    }
+
     fn page_embed_modal_ui(&mut self, ctx: &egui::Context) {
         let Some(mut modal) = self.page_embed_modal.take() else {
             return;
@@ -4443,7 +4941,7 @@ impl EnclaveApp {
         } else {
             title
         };
-        match modal.target {
+        match modal.target.clone() {
             PageEmbedTarget::New { after } => {
                 let focus = self.editor.as_mut().and_then(|editor| {
                     editor
@@ -4462,6 +4960,16 @@ impl EnclaveApp {
                     .is_some_and(|editor| editor.update_page_embed(&path, &doc_id, &stored_title));
                 if replaced {
                     self.mark_dirty();
+                }
+            }
+            PageEmbedTarget::Split { path } => {
+                let replaced = self
+                    .split_editor
+                    .as_mut()
+                    .is_some_and(|editor| editor.update_page_embed(&path, &doc_id, &stored_title));
+                if replaced {
+                    self.split_dirty = true;
+                    self.split_last_edit = Some(Instant::now());
                 }
             }
         }
@@ -4487,6 +4995,16 @@ impl EnclaveApp {
         });
     }
 
+    fn open_bookmark_edit_split(&mut self, path: NodePath, url: String, title: String) {
+        self.bookmark_modal = Some(BookmarkModal {
+            target: BookmarkTarget::Split { path },
+            url,
+            title,
+            error: None,
+            focus: true,
+        });
+    }
+
     fn bookmark_modal_ui(&mut self, ctx: &egui::Context) {
         let Some(mut modal) = self.bookmark_modal.take() else {
             return;
@@ -4494,7 +5012,10 @@ impl EnclaveApp {
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             return;
         }
-        let editing = matches!(modal.target, BookmarkTarget::Edit { .. });
+        let editing = matches!(
+            modal.target,
+            BookmarkTarget::Edit { .. } | BookmarkTarget::Split { .. }
+        );
         let mut save = false;
         let mut cancel = false;
         egui::Window::new(if editing {
@@ -4584,6 +5105,19 @@ impl EnclaveApp {
                     .is_some_and(|editor| editor.update_bookmark(&path, &url, &title));
                 if replaced {
                     self.mark_dirty();
+                } else {
+                    modal.error = Some("That bookmark could not be saved.".to_owned());
+                    self.bookmark_modal = Some(modal);
+                }
+            }
+            BookmarkTarget::Split { path } => {
+                let replaced = self
+                    .split_editor
+                    .as_mut()
+                    .is_some_and(|editor| editor.update_bookmark(&path, &url, &title));
+                if replaced {
+                    self.split_dirty = true;
+                    self.split_last_edit = Some(Instant::now());
                 } else {
                     modal.error = Some("That bookmark could not be saved.".to_owned());
                     self.bookmark_modal = Some(modal);
@@ -5175,6 +5709,16 @@ impl Drop for EnclaveApp {
                 });
             }
         }
+        if self.split_dirty {
+            if let (Some(id), Some(editor)) =
+                (self.split_note_id.clone(), self.split_editor.as_ref())
+            {
+                self.worker.send(Command::SaveDoc {
+                    document_id: id,
+                    json: editor.to_json_string(),
+                });
+            }
+        }
         if self.whiteboard_dirty {
             if let Some(id) = self.selected.clone() {
                 if let Ok(json) = serde_json::to_string(&WhiteboardDoc {
@@ -5280,6 +5824,7 @@ impl eframe::App for EnclaveApp {
         }
         if ui.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.command) {
             self.save_selected();
+            self.save_split();
         }
         if !self.whiteboard_mode && self.editor.is_some() {
             let undo = ui.input(|input| {
@@ -5326,6 +5871,17 @@ impl eframe::App for EnclaveApp {
                 .is_some_and(|edited| edited.elapsed() >= Duration::from_millis(700))
         {
             self.save_whiteboard();
+        }
+        if self.split_dirty
+            && !self.split_saving
+            && self
+                .split_last_edit
+                .is_some_and(|edited| edited.elapsed() >= Duration::from_millis(700))
+        {
+            self.save_split();
+        }
+        if self.split_dirty || self.split_saving {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         if self.whiteboard_dirty || self.whiteboard_saving {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -5539,6 +6095,7 @@ enum PaletteItem {
     Settings,
     Shortcuts,
     Theme,
+    Split,
     Lock,
     Note(String),
 }
@@ -6685,6 +7242,7 @@ struct BlockDrag {
 enum BookmarkTarget {
     New { after: usize },
     Edit { path: NodePath },
+    Split { path: NodePath },
 }
 
 struct BookmarkModal {
@@ -6699,6 +7257,7 @@ struct BookmarkModal {
 enum PageEmbedTarget {
     New { after: usize },
     Edit { path: NodePath },
+    Split { path: NodePath },
 }
 
 struct PageEmbedModal {

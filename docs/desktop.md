@@ -133,6 +133,23 @@ resize handles, arrows, frames, page embeds, mind maps and presentation/PNG
 export are not implemented yet
 ([#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238)).
 
+## Split view
+
+Choose **Open split view** from the page ⋯ menu or run **Split view** in the
+command palette to edit two pages side by side. The right pane automatically
+loads another page; use its page menu to choose a different one. Drag the
+centre divider to change the pane widths, and close the right pane with its
+**×** or the same menu/palette action.
+
+Both panes save independently: edits in the right pane show their own
+Saved/Unsaved state, autosave after a short pause, flush on **Ctrl/Cmd+S**,
+pane switch, closing split view, lock and quit, and never overwrite the left
+page. The right pane supports normal text editing, Enter/Backspace, Tab list
+and table actions, task toggles, callout type changes, toggle blocks and
+bookmark/page-embed edit dialogs; the page header, formatting bubble, slash
+menu, block drag handles and per-page Markdown source stay in the left pane.
+The divider position and split state are session-only.
+
 ## Markdown source and export
 
 The page ⋯ menu's **Markdown source…** action opens the page body as editable
@@ -283,8 +300,8 @@ required before desktop can leave the preview state.
 
 The desktop is still missing the native editing-bar gate (real IME coverage,
 screen-reader and keyboard-only acceptance, and a 2,000-block latency pass), the
-remaining retired-app features (split view, advanced whiteboard elements, AI
-panel, sync/peers UI, import/export, custom backgrounds/fonts and platform
+remaining retired-app features (advanced whiteboard elements, AI panel,
+sync/peers UI, import/export, custom backgrounds/fonts and platform
 integration), table merged cells, configurable column widths and
 image/attachment storage. List-item mouse hit-testing needs a manual pass
 (#249).

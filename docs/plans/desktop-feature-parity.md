@@ -41,7 +41,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Page templates and user templates (ADR 0010) | 🟡 | Built-in Blank/Checklist/Meeting Notes/Project Plan/Daily Journal/Book Notes in the create composer; user templates [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
 | Create stack: text, checklist, folder, templates | ✅ | New page, Today's Journal, folder creation and the five built-in templates from the composer |
 | Command palette and keyboard shortcuts | 🟡 | Ctrl/Cmd+K palette with FTS pages, snippets, tag matches and actions (new page, new folder, search, graph, trash, settings, light/dark theme, keyboard shortcuts, lock); grouped shortcuts dialog from palette/Settings; Ctrl/Cmd+N/F/B/L/S/Z/Shift+Z/Esc; import/export/sync commands remain [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
-| Split view with autosaving panes | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Split view with autosaving panes | ✅ | Split view from the page ⋯ menu or palette with an independent right-pane editor, per-pane autosave/Ctrl+S/close/lock flush, page picker, draggable divider and close button (right pane keeps body editing and card dialogs; slash/bubble/handles/title editing stay in the left pane) |
 | Desktop wallpaper widget / tray quick capture | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Native menus, file dialogs, drag-and-drop, notifications, global shortcuts | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Printing / PDF export | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
@@ -90,7 +90,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Presentation mode, PNG export | ⬜ | [`#238`](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 | Whiteboard layout persisted per page | ✅ | One `whiteboard` block per document (`{docId}-whiteboard`, sort 1), block-JSON v1 compatible with the retired app; view mode resets to Paper on open |
 | Backlink graph, zoom/pan/focus | ✅ | Sidebar **Graph** and palette **Graph view**: active pages as nodes, `[[title]]` references as undirected edges, deterministic force layout, hover link highlight, click-to-open, drag pan, pointer-anchored zoom, Fit and Refresh; first 150 pages by title, archived excluded |
-| Split view, draggable divider, autosave both panes | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Split view, draggable divider, autosave both panes | ✅ | Two-pane editor with page picker, draggable divider (32–68% bounds), independent save state and crash-safe flush; see section 1 row for details |
 
 ## 4. AI and knowledge
 
