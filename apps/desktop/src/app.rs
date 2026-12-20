@@ -199,6 +199,7 @@ pub struct EnclaveApp {
     density: String,
     page_width: String,
     editor_font: String,
+    typeface: String,
     true_black: bool,
     background_style: String,
     corner_style: String,
@@ -343,6 +344,7 @@ impl EnclaveApp {
             density: "normal".to_owned(),
             page_width: "wide".to_owned(),
             editor_font: "normal".to_owned(),
+            typeface: "inter".to_owned(),
             true_black: false,
             background_style: "matte".to_owned(),
             corner_style: "standard".to_owned(),
@@ -1580,6 +1582,7 @@ impl EnclaveApp {
                 density,
                 page_width,
                 editor_font,
+                typeface,
                 true_black,
                 background,
                 corners,
@@ -1593,6 +1596,7 @@ impl EnclaveApp {
                 self.density = density;
                 self.page_width = page_width;
                 self.editor_font = editor_font;
+                self.typeface = typeface;
                 self.true_black = true_black;
                 self.background_style = background;
                 self.corner_style = corners;
@@ -2701,6 +2705,19 @@ impl EnclaveApp {
                             self.appearance_dirty = true;
                             self.worker.send(Command::SetAppearance {
                                 key: "desktop_theme".to_owned(),
+                                value: id.to_owned(),
+                            });
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Typeface");
+                    for (id, label) in crate::brand::TYPEFACES {
+                        if ui.selectable_label(self.typeface == id, label).clicked() {
+                            self.typeface = id.to_owned();
+                            self.appearance_dirty = true;
+                            self.worker.send(Command::SetAppearance {
+                                key: "desktop_typeface".to_owned(),
                                 value: id.to_owned(),
                             });
                         }
@@ -6924,6 +6941,7 @@ impl eframe::App for EnclaveApp {
                 &self.background_style,
                 &self.corner_style,
                 self.reduce_motion,
+                &self.typeface,
             );
             self.appearance_dirty = false;
         }

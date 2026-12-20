@@ -90,6 +90,11 @@ Open **Settings** in the sidebar. Appearance is stored in the encrypted vault an
 restored after unlock:
 
 - **Theme:** Auto (follows the OS), Dark, or Light.
+- **Typeface:** Inter (bundled default), System, Serif or Mono. Inter and
+  JetBrains Mono ship with the app; System and Serif load a common platform
+  face (DejaVu, Liberation, Noto, Arial, Georgia or Times depending on the OS)
+  and fall back to bundled Inter when none is installed. The choice applies to
+  the whole shell, editor and headings.
 - **Accent:** Violet, Blue, Green, Teal, Orange or Red, plus a custom colour well
   that stores `#RRGGBB`. Primary buttons choose white or dark ink by WCAG
   contrast, including for custom colours.
@@ -108,8 +113,7 @@ restored after unlock:
 - **About:** product line and version.
 
 The locked gate stays dark because the theme lives inside the vault; a light
-theme is applied as soon as the vault unlocks. Typeface selection (beyond the
-bundled Inter and JetBrains Mono) is not implemented yet.
+theme is applied as soon as the vault unlocks.
 
 ## Whiteboard
 

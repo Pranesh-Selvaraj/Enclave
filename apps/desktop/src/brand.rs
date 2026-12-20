@@ -118,67 +118,210 @@ pub fn medium() -> FontFamily {
     FontFamily::Name("enclave-sans-medium".into())
 }
 
-/// Install Inter, JetBrains Mono and the Enclave palette into an egui context.
-pub fn install(ctx: &egui::Context) {
+pub const TYPEFACES: [(&str, &str); 4] = [
+    ("inter", "Inter"),
+    ("system", "System"),
+    ("serif", "Serif"),
+    ("mono", "Mono"),
+];
+
+const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+const INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
+const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+const INTER_BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.ttf");
+const JETBRAINS_MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
+
+fn load_face(paths: &[&str]) -> Option<Vec<u8>> {
+    paths.iter().find_map(|path| {
+        std::fs::read(path)
+            .ok()
+            .filter(|bytes| bytes.len() > 1024 && looks_like_font(bytes))
+    })
+}
+
+/// Skip accidentally non-font files (for example a placeholder or HTML error
+/// page at a known system font path).
+fn looks_like_font(bytes: &[u8]) -> bool {
+    matches!(
+        bytes.get(0..4),
+        Some([0x00, 0x01, 0x00, 0x00])
+            | Some(b"OTTO")
+            | Some(b"true")
+            | Some(b"ttcf")
+            | Some([0x00, 0x00, 0x01, 0x00])
+    )
+}
+
+fn system_sans_paths() -> (&'static [&'static str], &'static [&'static str]) {
+    (
+        &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "C:\\Windows\\Fonts\\segoeui.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+        ],
+        &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            "C:\\Windows\\Fonts\\segoeuib.ttf",
+            "C:\\Windows\\Fonts\\arialbd.ttf",
+        ],
+    )
+}
+
+fn system_serif_paths() -> (&'static [&'static str], &'static [&'static str]) {
+    (
+        &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSerif.ttf",
+            "/System/Library/Fonts/Supplemental/Georgia.ttf",
+            "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+            "C:\\Windows\\Fonts\\georgia.ttf",
+            "C:\\Windows\\Fonts\\times.ttf",
+        ],
+        &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSerif-Bold.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSerifBold.ttf",
+            "/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf",
+            "C:\\Windows\\Fonts\\georgiab.ttf",
+            "C:\\Windows\\Fonts\\timesbd.ttf",
+        ],
+    )
+}
+
+/// Install the typeface selected in Settings on top of the default fallback
+/// chain (icons/emoji). Inter and JetBrains Mono are bundled; System and Serif
+/// discover a common platform face and fall back to Inter when unavailable.
+pub fn install_typeface(ctx: &egui::Context, typeface: &str) {
     let mut fonts = FontDefinitions::default();
+    let proportional_fallback = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mono_fallback = fonts
+        .families
+        .get(&FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
+
     for (name, bytes) in [
-        (
-            "enclave-sans-regular",
-            include_bytes!("../assets/fonts/Inter-Regular.ttf").as_slice(),
-        ),
-        (
-            "enclave-sans-medium",
-            include_bytes!("../assets/fonts/Inter-Medium.ttf").as_slice(),
-        ),
-        (
-            "enclave-sans-semibold",
-            include_bytes!("../assets/fonts/Inter-SemiBold.ttf").as_slice(),
-        ),
-        (
-            "enclave-sans-bold",
-            include_bytes!("../assets/fonts/Inter-Bold.ttf").as_slice(),
-        ),
-        (
-            "enclave-mono",
-            include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf").as_slice(),
-        ),
+        ("enclave-sans-regular", INTER_REGULAR),
+        ("enclave-sans-medium", INTER_MEDIUM),
+        ("enclave-sans-semibold", INTER_SEMIBOLD),
+        ("enclave-sans-bold", INTER_BOLD),
+        ("enclave-mono", JETBRAINS_MONO),
     ] {
         fonts
             .font_data
             .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
     }
-    fonts
-        .families
-        .entry(FontFamily::Proportional)
-        .or_default()
-        .insert(0, "enclave-sans-regular".to_owned());
-    fonts
-        .families
-        .entry(FontFamily::Monospace)
-        .or_default()
-        .insert(0, "enclave-mono".to_owned());
+
+    let mut regular_name = "enclave-sans-regular".to_owned();
+    let mut medium_name = "enclave-sans-medium".to_owned();
+    let mut semibold_name = "enclave-sans-semibold".to_owned();
+    let mut bold_name = "enclave-sans-bold".to_owned();
+
+    match typeface {
+        "system" | "serif" => {
+            let (regular_paths, bold_paths) = if typeface == "system" {
+                system_sans_paths()
+            } else {
+                system_serif_paths()
+            };
+            if let Some(bytes) = load_face(regular_paths) {
+                let name = format!("enclave-{typeface}-regular");
+                fonts
+                    .font_data
+                    .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+                regular_name = name.clone();
+                medium_name = name.clone();
+                semibold_name = name.clone();
+                bold_name = name;
+            }
+            if let Some(bytes) = load_face(bold_paths) {
+                let name = format!("enclave-{typeface}-bold");
+                fonts
+                    .font_data
+                    .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+                semibold_name = name.clone();
+                bold_name = name;
+            }
+        }
+        "mono" => {
+            regular_name = "enclave-mono".to_owned();
+            medium_name = "enclave-mono".to_owned();
+            semibold_name = "enclave-mono".to_owned();
+            bold_name = "enclave-mono".to_owned();
+        }
+        _ => {}
+    }
+
+    let chain = |primary: &str, secondary: Option<&str>, fallback: &[String]| {
+        let mut family = Vec::new();
+        for candidate in std::iter::once(primary)
+            .chain(secondary)
+            .chain(fallback.iter().map(String::as_str))
+        {
+            if !family.iter().any(|existing: &String| existing == candidate) {
+                family.push(candidate.to_owned());
+            }
+        }
+        family
+    };
+
+    fonts.families.insert(
+        FontFamily::Proportional,
+        chain(&regular_name, None, &proportional_fallback),
+    );
+    let mut mono = chain("enclave-mono", None, &mono_fallback);
+    // Keep the embedded icon/emoji fallback in front of nothing else; the
+    // bundled mono face is already primary for code and keyboard hints.
+    mono.retain(|name| name != "Hack" || typeface != "mono");
+    fonts.families.insert(FontFamily::Monospace, mono);
     fonts.families.insert(
         semibold(),
-        vec![
-            "enclave-sans-semibold".to_owned(),
-            "enclave-sans-regular".to_owned(),
-        ],
+        chain(&semibold_name, Some(&regular_name), &proportional_fallback),
     );
     fonts.families.insert(
         bold(),
-        vec![
-            "enclave-sans-bold".to_owned(),
-            "enclave-sans-regular".to_owned(),
-        ],
+        chain(&bold_name, Some(&regular_name), &proportional_fallback),
     );
     fonts.families.insert(
         medium(),
-        vec![
-            "enclave-sans-medium".to_owned(),
-            "enclave-sans-regular".to_owned(),
-        ],
+        chain(&medium_name, Some(&regular_name), &proportional_fallback),
     );
     ctx.set_fonts(fonts);
+}
+
+/// Switch the active typeface, skipping the atlas rebuild when unchanged.
+pub fn set_typeface(ctx: &egui::Context, typeface: &str) {
+    let typeface = match typeface {
+        "system" | "serif" | "mono" => typeface,
+        _ => "inter",
+    };
+    let id = egui::Id::unique("enclave-active-typeface");
+    if ctx.data(|data| data.get_temp::<String>(id)).as_deref() == Some(typeface) {
+        return;
+    }
+    install_typeface(ctx, typeface);
+    ctx.data_mut(|data| data.insert_temp(id, typeface.to_owned()));
+}
+
+/// Install Inter, JetBrains Mono and the Enclave palette into an egui context.
+pub fn install(ctx: &egui::Context) {
+    set_typeface(ctx, "inter");
 
     let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
     style
@@ -196,7 +339,7 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_style_of(egui::Theme::Dark, style.clone());
     ctx.set_style_of(egui::Theme::Light, style);
     apply_appearance(
-        ctx, "dark", "violet", "normal", false, "matte", "standard", false,
+        ctx, "dark", "violet", "normal", false, "matte", "standard", false, "inter",
     );
 }
 
@@ -258,7 +401,9 @@ pub fn apply_appearance(
     background: &str,
     corners: &str,
     reduce_motion: bool,
+    typeface: &str,
 ) {
+    set_typeface(ctx, typeface);
     let accent = accent_color(accent_id);
     let (widget_radius, window_radius, menu_radius) = match corners {
         "rounded" => (12, 18, 16),

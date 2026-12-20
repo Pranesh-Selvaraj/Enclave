@@ -160,6 +160,7 @@ pub enum Event {
         density: String,
         page_width: String,
         editor_font: String,
+        typeface: String,
         true_black: bool,
         background: String,
         corners: String,
@@ -875,6 +876,9 @@ fn settings_event(core: &EnclaveCore) -> Event {
     let editor_font = setting("desktop_editor_font")
         .filter(|value| matches!(value.as_str(), "small" | "normal" | "large" | "xlarge"))
         .unwrap_or_else(|| "normal".to_owned());
+    let typeface = setting("desktop_typeface")
+        .filter(|value| matches!(value.as_str(), "inter" | "system" | "serif" | "mono"))
+        .unwrap_or_else(|| "inter".to_owned());
     let true_black = setting("desktop_oled").is_some_and(|value| value == "true");
     let background = setting("desktop_background")
         .filter(|value| matches!(value.as_str(), "matte" | "soft" | "glassy"))
@@ -892,6 +896,7 @@ fn settings_event(core: &EnclaveCore) -> Event {
         density,
         page_width,
         editor_font,
+        typeface,
         true_black,
         background,
         corners,
@@ -915,6 +920,7 @@ fn valid_appearance(key: &str, value: &str) -> bool {
         "desktop_density" => matches!(value, "narrow" | "normal" | "wide"),
         "desktop_page_width" => matches!(value, "compact" | "wide" | "full"),
         "desktop_editor_font" => matches!(value, "small" | "normal" | "large" | "xlarge"),
+        "desktop_typeface" => matches!(value, "inter" | "system" | "serif" | "mono"),
         "desktop_oled" => matches!(value, "true" | "false"),
         "desktop_background" => matches!(value, "matte" | "soft" | "glassy"),
         "desktop_corners" => matches!(value, "standard" | "rounded" | "rounder"),
@@ -1317,6 +1323,7 @@ mod tests {
             density,
             page_width,
             editor_font,
+            typeface,
             true_black,
             background,
             corners,
@@ -1333,6 +1340,7 @@ mod tests {
         assert_eq!(density, "normal", "default density is normal");
         assert_eq!(page_width, "wide", "default page width is wide");
         assert_eq!(editor_font, "normal", "default editor font is normal");
+        assert_eq!(typeface, "inter", "default typeface is Inter");
         assert!(!true_black, "OLED true black defaults off");
         assert_eq!(background, "matte", "background defaults to matte");
         assert_eq!(corners, "standard", "corners default to standard");
@@ -1369,6 +1377,7 @@ mod tests {
             ("desktop_density", "wide"),
             ("desktop_page_width", "compact"),
             ("desktop_editor_font", "large"),
+            ("desktop_typeface", "serif"),
             ("desktop_accent", "#7A5AF8"),
             ("desktop_oled", "true"),
             ("desktop_background", "glassy"),
@@ -1397,6 +1406,7 @@ mod tests {
             density,
             page_width,
             editor_font,
+            typeface,
             true_black,
             background,
             corners,
@@ -1413,6 +1423,7 @@ mod tests {
         assert_eq!(density, "wide");
         assert_eq!(page_width, "compact");
         assert_eq!(editor_font, "large");
+        assert_eq!(typeface, "serif");
         assert!(true_black);
         assert_eq!(background, "glassy");
         assert_eq!(corners, "rounded");
@@ -1567,6 +1578,7 @@ mod tests {
         assert!(valid_appearance("desktop_density", "wide"));
         assert!(valid_appearance("desktop_page_width", "compact"));
         assert!(valid_appearance("desktop_editor_font", "xlarge"));
+        assert!(valid_appearance("desktop_typeface", "system"));
         assert!(valid_appearance("desktop_oled", "true"));
         assert!(valid_appearance("desktop_background", "soft"));
         assert!(valid_appearance("desktop_corners", "rounder"));
@@ -1578,6 +1590,7 @@ mod tests {
         assert!(valid_appearance("desktop_accent", "#7A5AF8"));
         assert!(!valid_appearance("desktop_accent", "#7A5AF"));
         assert!(!valid_appearance("desktop_editor_font", "huge"));
+        assert!(!valid_appearance("desktop_typeface", "comic"));
         assert!(!valid_appearance("desktop_theme", "neon"));
         assert!(!valid_appearance("desktop_accent", "chartreuse"));
         assert!(!valid_appearance("unknown", "light"));

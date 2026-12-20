@@ -127,7 +127,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Background styles (Matte/Soft glow/Glassy) | ✅ | Matte solid; Soft glow accent ambient gradient behind central content; Glassy stronger gradient with translucent panel/window surfaces (native approximation, no backdrop blur) |
 | OLED true black | ✅ | `desktop_oled` switch makes dark surfaces pure black in dark mode; persisted in the encrypted vault |
 | Corner presets and reduced motion | ✅ | Standard/Rounded/Rounder scales egui windows/menus/widgets and custom-painted card radii via a theme-derived delta; Reduce motion sets `Style::animation_time` to zero |
-| Typeface selection and density | 🟡 | Narrow/Normal/Wide density; bundled Inter/JetBrains Mono only, system/serif/mono typeface choices remain [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Typeface selection and density | ✅ | Inter (bundled default), System, Serif and Mono (`desktop_typeface`); System/Serif load common platform faces with bundled Inter fallback, and Mono uses JetBrains Mono across UI and editor. Narrow/Normal/Wide density controls sidebar width and spacing |
 | Editor font size/page width | ✅ | Compact/Wide/Full page width plus Small/Default/Large/Extra large editor text scaling |
 | Backup/restore settings, update channel, About | 🟡 | Settings panel shows About/version; backup/restore and update channel [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Native menus, file dialogs, drag-and-drop, notifications, global shortcuts | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
