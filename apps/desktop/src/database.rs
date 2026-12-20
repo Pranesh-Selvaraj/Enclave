@@ -117,13 +117,135 @@ pub fn cell_checked(value: Option<&Value>) -> bool {
     value.and_then(Value::as_bool).unwrap_or(false)
 }
 
+pub const DB_TYPES: [&str; 12] = [
+    "text",
+    "number",
+    "checkbox",
+    "date",
+    "select",
+    "multiSelect",
+    "url",
+    "email",
+    "progress",
+    "createdAt",
+    "updatedAt",
+    "relation",
+];
+
 pub fn is_checkbox(column: &DbColumn) -> bool {
     column.kind == "checkbox"
+}
+
+pub fn type_label(kind: &str) -> &'static str {
+    match kind {
+        "number" => "Number",
+        "checkbox" => "Checkbox",
+        "date" => "Date",
+        "select" => "Select",
+        "multiSelect" => "Multi-select",
+        "url" => "URL",
+        "email" => "Email",
+        "progress" => "Progress",
+        "createdAt" => "Created",
+        "updatedAt" => "Updated",
+        "relation" => "Relation",
+        _ => "Text",
+    }
+}
+
+pub fn type_glyph(kind: &str) -> &'static str {
+    match kind {
+        "number" => "#",
+        "checkbox" => "☑",
+        "date" => "◷",
+        "select" => "▾",
+        "multiSelect" => "≡",
+        "url" => "↗",
+        "email" => "@",
+        "progress" => "◐",
+        "createdAt" | "updatedAt" => "◷",
+        "relation" => "↔",
+        _ => "Aa",
+    }
+}
+
+/// Change a column's type and coerce existing cell values to keep rendering
+/// predictable: checkbox columns hold booleans, other columns hold strings.
+pub fn set_column_type(data: &mut DbData, column_index: usize, kind: &str) -> bool {
+    if !DB_TYPES.contains(&kind) {
+        return false;
+    }
+    let Some(column) = data.columns.get_mut(column_index) else {
+        return false;
+    };
+    if column.kind == kind {
+        return false;
+    }
+    column.kind = kind.to_owned();
+    let column_id = column.id.clone();
+    for row in &mut data.rows {
+        if let Some(value) = row.cells.get(&column_id).cloned() {
+            let converted = if kind == "checkbox" {
+                Value::Bool(cell_checked(Some(&value)))
+            } else if value.is_boolean() {
+                Value::String(cell_text(Some(&value)))
+            } else {
+                value
+            };
+            row.cells.insert(column_id.clone(), converted);
+        }
+    }
+    true
+}
+
+pub fn remove_column(data: &mut DbData, column_index: usize) -> bool {
+    if data.columns.len() <= 1 || column_index >= data.columns.len() {
+        return false;
+    }
+    let column_id = data.columns.remove(column_index).id;
+    for row in &mut data.rows {
+        row.cells.remove(&column_id);
+    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn column_type_conversion_and_removal_are_safe() {
+        let mut data = default_data();
+        let column_id = data.columns[0].id.clone();
+        data.rows[0]
+            .cells
+            .insert(column_id.clone(), Value::String("done".to_owned()));
+        assert!(set_column_type(&mut data, 0, "checkbox"));
+        assert_eq!(data.columns[0].kind, "checkbox");
+        assert_eq!(
+            data.rows[0].cells.get(&column_id),
+            Some(&Value::Bool(false))
+        );
+
+        assert!(set_column_type(&mut data, 0, "text"));
+        assert_eq!(
+            data.rows[0].cells.get(&column_id),
+            Some(&Value::String("false".to_owned()))
+        );
+        assert!(!set_column_type(&mut data, 0, "unknown"));
+        assert!(!remove_column(&mut data, 0), "the last column stays");
+        let mut second = default_data();
+        second.columns.push(DbColumn {
+            id: "c2".to_owned(),
+            name: "Second".to_owned(),
+            kind: "text".to_owned(),
+            options: None,
+            extra: Map::new(),
+        });
+        assert!(remove_column(&mut second, 0));
+        assert_eq!(second.columns.len(), 1);
+        assert_eq!(second.columns[0].id, "c2");
+    }
 
     #[test]
     fn default_database_round_trips_and_preserves_unknown_fields() {
