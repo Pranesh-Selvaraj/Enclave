@@ -194,7 +194,7 @@ impl ProseMirrorNode {
     pub fn is_text_block(&self) -> bool {
         matches!(
             self.node_type.as_str(),
-            "paragraph" | "heading" | "codeBlock"
+            "paragraph" | "heading" | "codeBlock" | "toggleSummary"
         )
     }
 

@@ -151,7 +151,7 @@ impl Editor {
         let Some(block) = self.doc.node_mut(&self.selection.path) else {
             return false;
         };
-        if !block.is_text_block() {
+        if !block.is_text_block() || block.node_type == "toggleSummary" {
             return false;
         }
         if level == 0 {
@@ -184,7 +184,7 @@ impl Editor {
         let Some(block) = self.doc.node_mut(&self.selection.path) else {
             return false;
         };
-        if !block.is_text_block() {
+        if !block.is_text_block() || block.node_type == "toggleSummary" {
             return false;
         }
         block.node_type = node_type.to_owned();
@@ -627,7 +627,7 @@ impl Editor {
         let Some(block) = self.doc.node(&path).cloned() else {
             return false;
         };
-        if !block.is_text_block() {
+        if !block.is_text_block() || block.node_type == "toggleSummary" {
             return false;
         }
         let item = ProseMirrorNode {
@@ -756,6 +756,82 @@ impl Editor {
                 self.finish_edit(before);
                 return true;
             }
+        }
+        false
+    }
+
+    /// Replace the current top-level text block with an empty collapsible
+    /// toggle: an empty `toggleSummary` and one body paragraph, caret in the
+    /// summary. Matches the retired editor's `toggleBlock` schema.
+    pub fn set_toggle_block(&mut self) -> bool {
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        let Some(node) = self.doc.content.get(index) else {
+            return false;
+        };
+        if !node.is_text_block() || node.node_type == "toggleSummary" {
+            return false;
+        }
+        let before = self.snapshot();
+        let summary = ProseMirrorNode {
+            node_type: "toggleSummary".to_owned(),
+            attrs: None,
+            content: None,
+            marks: None,
+            text: None,
+        };
+        self.doc.content[index] = ProseMirrorNode {
+            node_type: "toggleBlock".to_owned(),
+            attrs: Some(json!({ "collapsed": false })),
+            content: Some(vec![summary, ProseMirrorNode::paragraph(Vec::new())]),
+            marks: None,
+            text: None,
+        };
+        self.selection = Selection::caret(vec![index, 0], 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Collapse or expand the toggle block containing `path`. Collapsing while
+    /// the caret is in the body moves it to the end of the summary so typing
+    /// cannot land in hidden content.
+    pub fn toggle_toggle_block(&mut self, path: &[usize]) -> bool {
+        for end in (1..=path.len()).rev() {
+            let prefix = path[..end].to_vec();
+            let Some(node) = self.doc.node(&prefix) else {
+                continue;
+            };
+            if node.node_type != "toggleBlock" {
+                continue;
+            }
+            let collapsed = node
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("collapsed"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let before = self.snapshot();
+            if let Some(node) = self.doc.node_mut(&prefix) {
+                set_collapsed(node, !collapsed);
+            } else {
+                return false;
+            }
+            if !collapsed
+                && self.selection.path.starts_with(&prefix)
+                && self.selection.path.get(prefix.len()).copied().unwrap_or(0) > 0
+            {
+                let mut summary = prefix;
+                summary.push(0);
+                let len = self
+                    .doc
+                    .node(&summary)
+                    .map(|node| node.inline_text().chars().count())
+                    .unwrap_or(0);
+                self.selection = Selection::caret(summary, len);
+            }
+            self.finish_edit(before);
+            return true;
         }
         false
     }
@@ -1019,10 +1095,58 @@ impl Editor {
             self.selection.head = end - 1;
             return true;
         }
+        if self.unwrap_toggle_at_summary() {
+            return true;
+        }
         if self.remove_empty_list_item() {
             return true;
         }
         self.merge_previous()
+    }
+
+    /// Backspace at the start of a toggle summary unwraps the toggle, keeping
+    /// its body blocks (the summary row is dropped), matching the retired
+    /// editor's keyboard contract.
+    fn unwrap_toggle_at_summary(&mut self) -> bool {
+        let path = self.selection.path.clone();
+        let Some((&summary_index, toggle_path)) = path.split_last() else {
+            return false;
+        };
+        if summary_index != 0 {
+            return false;
+        }
+        let Some(toggle) = self.doc.node(toggle_path).cloned() else {
+            return false;
+        };
+        if toggle.node_type != "toggleBlock" {
+            return false;
+        }
+        let body: Vec<ProseMirrorNode> = toggle.children().iter().skip(1).cloned().collect();
+        let body = if body.is_empty() {
+            vec![ProseMirrorNode::paragraph(Vec::new())]
+        } else {
+            body
+        };
+        let toggle_path = toggle_path.to_vec();
+        if self.doc.remove_node(&toggle_path).is_none() {
+            return false;
+        }
+        for (offset, child) in body.into_iter().enumerate() {
+            let mut target = toggle_path.clone();
+            let Some(last) = target.last_mut() else {
+                return false;
+            };
+            *last += offset;
+            if !self.doc.insert_node(&target, child) {
+                return false;
+            }
+        }
+        let mut selection_path = toggle_path.clone();
+        if let Some(node) = self.doc.node(&toggle_path) {
+            selection_path.extend(first_text_path_in_node(node));
+        }
+        self.selection = Selection::caret(selection_path, 0);
+        true
     }
 
     /// Backspace in an empty list item removes the item. The first item of a
@@ -1148,12 +1272,53 @@ impl Editor {
         let (before, after) = split_pieces(pieces, offset);
         let mut first = block.clone();
         rebuild_inline(&mut first, before);
+        let is_toggle_summary = block.node_type == "toggleSummary";
         let mut second = block;
-        if second.node_type == "heading" {
+        if second.node_type == "heading" || is_toggle_summary {
             second.node_type = "paragraph".to_owned();
             second.attrs = None;
         }
         rebuild_inline(&mut second, after);
+
+        if is_toggle_summary {
+            if path.len() < 2 {
+                return false;
+            }
+            let toggle_path = path[..path.len() - 1].to_vec();
+            let is_toggle = self
+                .doc
+                .node(&toggle_path)
+                .is_some_and(|node| node.node_type == "toggleBlock");
+            if !is_toggle {
+                return false;
+            }
+            let reuse_body = second.inline_text().is_empty()
+                && self
+                    .doc
+                    .node(&toggle_path)
+                    .and_then(|toggle| toggle.children().get(1))
+                    .is_some_and(|body| {
+                        body.node_type == "paragraph" && body.inline_text().is_empty()
+                    });
+            let Some(slot) = self.doc.node_mut(&path) else {
+                return false;
+            };
+            *slot = first;
+            let Some(toggle) = self.doc.node_mut(&toggle_path) else {
+                return false;
+            };
+            set_collapsed(toggle, false);
+            if !reuse_body {
+                let Some(children) = toggle.children_mut() else {
+                    return false;
+                };
+                children.insert(1, second);
+            }
+            let mut next_path = toggle_path;
+            next_path.push(1);
+            self.selection = Selection::caret(next_path, 0);
+            return true;
+        }
 
         if let Some((item_path, list_path, item_index)) = single_child_list_item(&self.doc, &path) {
             let Some(item) = self.doc.node(&item_path).cloned() else {
@@ -1211,7 +1376,11 @@ impl Editor {
         let Some(current) = self.doc.node(&path).cloned() else {
             return false;
         };
-        if !previous.is_text_block() || !current.is_text_block() {
+        if !previous.is_text_block()
+            || !current.is_text_block()
+            || previous.node_type == "toggleSummary"
+            || current.node_type == "toggleSummary"
+        {
             return false;
         }
         let previous_len = flatten_inline(&previous)
@@ -1242,7 +1411,11 @@ impl Editor {
         let Some(current) = self.doc.node(&path).cloned() else {
             return false;
         };
-        if !next.is_text_block() || !current.is_text_block() {
+        if !next.is_text_block()
+            || !current.is_text_block()
+            || next.node_type == "toggleSummary"
+            || current.node_type == "toggleSummary"
+        {
             return false;
         }
         let mut merged = flatten_inline(&current);
@@ -1253,6 +1426,15 @@ impl Editor {
         rebuild_inline(target, merged);
         self.doc.remove_node(&next_path);
         true
+    }
+}
+
+fn set_collapsed(node: &mut ProseMirrorNode, collapsed: bool) {
+    let attrs = node.attrs.get_or_insert_with(|| json!({}));
+    if let Value::Object(map) = attrs {
+        map.insert("collapsed".to_owned(), Value::Bool(collapsed));
+    } else {
+        node.attrs = Some(json!({ "collapsed": collapsed }));
     }
 }
 
@@ -2085,6 +2267,49 @@ mod tests {
         assert!(!editor.move_block_to(2));
         assert!(editor.undo());
         assert_eq!(editor.doc().content[0].inline_text(), "two");
+    }
+
+    #[test]
+    fn toggle_blocks_edit_split_collapse_and_unwrap() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("intro", None),
+            ])],
+        });
+        assert!(editor.set_toggle_block());
+        assert_eq!(editor.doc().content[0].node_type, "toggleBlock");
+        assert_eq!(editor.selection().path, vec![0, 0]);
+        assert!(editor.insert_text("Why"));
+        assert_eq!(editor.doc().content[0].children()[0].inline_text(), "Why");
+        assert!(editor.split_block());
+        assert_eq!(editor.selection().path, vec![0, 1]);
+        assert_eq!(editor.doc().content[0].children().len(), 2);
+        assert!(editor.insert_text("Because"));
+        assert_eq!(
+            editor.doc().content[0].children()[1].inline_text(),
+            "Because"
+        );
+        assert!(editor.toggle_toggle_block(&[0]));
+        assert_eq!(
+            editor.doc().content[0]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("collapsed"))
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(editor.selection().path, vec![0, 0]);
+        assert_eq!(editor.selection().anchor, 3);
+        // Backspace at the start of the summary unwraps, keeping the body.
+        editor.set_selection(Selection::caret(vec![0, 0], 0));
+        assert!(editor.delete_backward());
+        assert_eq!(editor.doc().content.len(), 1);
+        assert_eq!(editor.doc().content[0].node_type, "paragraph");
+        assert_eq!(editor.doc().content[0].inline_text(), "Because");
+        // The whole sequence is undoable.
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content[0].node_type, "toggleBlock");
     }
 
     #[test]

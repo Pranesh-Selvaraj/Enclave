@@ -61,6 +61,30 @@ fn write_block(node: &ProseMirrorNode, depth: usize, out: &mut String) {
             out.push_str("```\n\n");
         }
         "bulletList" | "orderedList" | "taskList" => write_list(node, depth, out),
+        "toggleBlock" => {
+            let summary = node
+                .children()
+                .first()
+                .map(inline_markdown)
+                .unwrap_or_default();
+            let collapsed = node
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("collapsed"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            out.push_str("<details");
+            if collapsed {
+                out.push_str(" data-collapsed=\"true\"");
+            }
+            out.push_str(">\n<summary>");
+            out.push_str(&summary);
+            out.push_str("</summary>\n\n");
+            for child in node.children().iter().skip(1) {
+                write_block(child, depth, out);
+            }
+            out.push_str("</details>\n\n");
+        }
         "bookmark" => {
             let url = attr_text(node, "url");
             let title = attr_text(node, "title");
@@ -352,6 +376,7 @@ fn starts_block(line: &str) -> bool {
         || heading_level(line).is_some()
         || is_rule(line)
         || trimmed.starts_with('>')
+        || trimmed.starts_with("<details")
         || bullet_text(line).is_some()
         || ordered_text(line).is_some()
         || trimmed.starts_with('|')
@@ -442,6 +467,61 @@ fn parse_blocks(lines: &[&str], depth: usize) -> (Vec<ProseMirrorNode>, usize) {
                 text: None,
             });
             index += 1;
+            continue;
+        }
+        if trimmed.starts_with("<details") {
+            let collapsed = trimmed.to_lowercase().contains("data-collapsed=\"true\"")
+                || trimmed.to_lowercase().contains("data-collapsed='true'");
+            index += 1;
+            let mut summary = String::new();
+            if index < lines.len() {
+                let candidate = lines[index].trim();
+                if let Some(rest) = candidate.strip_prefix("<summary>") {
+                    if let Some(text) = rest.strip_suffix("</summary>") {
+                        summary = text.to_owned();
+                        index += 1;
+                    }
+                }
+            }
+            let mut inner = Vec::new();
+            while index < lines.len() {
+                let line = lines[index];
+                if line.trim().starts_with("</details") {
+                    index += 1;
+                    break;
+                }
+                inner.push(line);
+                index += 1;
+            }
+            let mut children = if depth < 16 {
+                parse_blocks(&inner, depth + 1).0
+            } else {
+                vec![ProseMirrorNode {
+                    node_type: "paragraph".to_owned(),
+                    attrs: None,
+                    content: Some(parse_inline(&inner.join(" "))),
+                    marks: None,
+                    text: None,
+                }]
+            };
+            if children.is_empty() {
+                children.push(ProseMirrorNode::paragraph(Vec::new()));
+            }
+            let mut content_nodes = vec![ProseMirrorNode {
+                node_type: "toggleSummary".to_owned(),
+                attrs: None,
+                content: Some(parse_inline(&summary)),
+                marks: None,
+                text: None,
+            }];
+            content_nodes.extend(children);
+            content.push(ProseMirrorNode {
+                node_type: "toggleBlock".to_owned(),
+                attrs: Some(serde_json::json!({ "collapsed": collapsed })),
+                content: Some(content_nodes),
+                marks: None,
+                text: None,
+            });
             continue;
         }
         if trimmed.starts_with('>') {
@@ -801,6 +881,27 @@ mod tests {
         let rendered = to_markdown(&callout);
         assert!(rendered.starts_with("> [!WARNING]\n"));
         assert_eq!(from_markdown(&rendered).content[0].node_type, "callout");
+
+        let toggle = from_markdown(
+            "<details data-collapsed=\"true\">\n<summary>Details</summary>\n\nBody **bold**\n</details>",
+        );
+        assert_eq!(toggle.content[0].node_type, "toggleBlock");
+        assert_eq!(
+            toggle.content[0]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("collapsed"))
+                .and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(toggle.content[0].children()[0].node_type, "toggleSummary");
+        let rendered_toggle = to_markdown(&toggle);
+        assert!(rendered_toggle.contains("<details data-collapsed=\"true\">"));
+        assert!(rendered_toggle.contains("<summary>Details</summary>"));
+        assert_eq!(
+            from_markdown(&rendered_toggle).content[0].node_type,
+            "toggleBlock"
+        );
     }
 
     #[test]

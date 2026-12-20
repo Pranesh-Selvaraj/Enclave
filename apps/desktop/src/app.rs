@@ -1195,6 +1195,7 @@ impl EnclaveApp {
                     editor.toggle_task()
                 }
                 EditorAction::CycleCallout(path) => editor.cycle_callout(&path),
+                EditorAction::ToggleToggle(path) => editor.toggle_toggle_block(&path),
                 EditorAction::EditBookmark(path) => {
                     if let Some(node) = editor.doc().node(&path) {
                         edit_bookmark = Some((
@@ -2995,6 +2996,10 @@ impl EnclaveApp {
                 Some(editor.selection().path.clone())
             }
             SlashCommand::Bookmark => None,
+            SlashCommand::ToggleBlock => {
+                editor.set_toggle_block();
+                Some(editor.selection().path.clone())
+            }
             SlashCommand::Table => {
                 editor.insert_table(2, 2);
                 Some(editor.selection().path.clone())
@@ -5139,6 +5144,7 @@ enum EditorAction {
     ToggleTask { path: NodePath },
     CycleCallout(NodePath),
     EditBookmark(NodePath),
+    ToggleToggle(NodePath),
     Tab { path: NodePath, backwards: bool },
 }
 
@@ -6518,6 +6524,7 @@ fn block_drag_preview(node: &ProseMirrorNode) -> (String, String) {
         "horizontalRule" => "Divider".to_owned(),
         "image" => "Image".to_owned(),
         "bookmark" => "Bookmark".to_owned(),
+        "toggleBlock" => "Toggle".to_owned(),
         "paragraph" => "Paragraph".to_owned(),
         other => other.to_owned(),
     };
@@ -6564,10 +6571,11 @@ enum SlashCommand {
     Callout,
     Table,
     Bookmark,
+    ToggleBlock,
 }
 
 impl SlashCommand {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Paragraph,
         Self::Heading1,
         Self::Heading2,
@@ -6579,6 +6587,7 @@ impl SlashCommand {
         Self::Callout,
         Self::Table,
         Self::Bookmark,
+        Self::ToggleBlock,
     ];
 
     fn label(self) -> &'static str {
@@ -6594,6 +6603,7 @@ impl SlashCommand {
             Self::Callout => "Callout",
             Self::Table => "Table",
             Self::Bookmark => "Bookmark",
+            Self::ToggleBlock => "Toggle",
         }
     }
 }
@@ -6702,6 +6712,24 @@ fn empty_block_node(command: SlashCommand) -> Option<ProseMirrorNode> {
             node_type: "callout".to_owned(),
             attrs: Some(serde_json::json!({ "type": "info" })),
             content: Some(vec![ProseMirrorNode::paragraph(Vec::new())]),
+            marks: None,
+            text: None,
+        });
+    }
+    if command == SlashCommand::ToggleBlock {
+        return Some(ProseMirrorNode {
+            node_type: "toggleBlock".to_owned(),
+            attrs: Some(serde_json::json!({ "collapsed": false })),
+            content: Some(vec![
+                ProseMirrorNode {
+                    node_type: "toggleSummary".to_owned(),
+                    attrs: None,
+                    content: None,
+                    marks: None,
+                    text: None,
+                },
+                ProseMirrorNode::paragraph(Vec::new()),
+            ]),
             marks: None,
             text: None,
         });
@@ -6901,6 +6929,92 @@ fn render_block(
         }
         "bulletList" | "orderedList" | "taskList" => {
             render_list(ui, node, depth, path, actions, input, focus, focus_request);
+        }
+        "toggleSummary" => {
+            render_text_block(
+                ui,
+                node,
+                path,
+                actions,
+                input,
+                focus,
+                focus_request,
+                Some(16.0),
+            );
+            ui.add_space(2.0);
+        }
+        "toggleBlock" => {
+            let collapsed = attr_bool(node, "collapsed").unwrap_or(false);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_sized(
+                        [20.0, 20.0],
+                        egui::Button::new(
+                            egui::RichText::new(if collapsed { "▸" } else { "▾" }).size(14.0),
+                        )
+                        .frame(false),
+                    )
+                    .on_hover_text(if collapsed {
+                        "Expand toggle"
+                    } else {
+                        "Collapse toggle"
+                    })
+                    .clicked()
+                {
+                    actions.push(EditorAction::ToggleToggle(path.clone()));
+                }
+                ui.vertical(|ui| {
+                    if let Some(summary) = node.children().first() {
+                        path.push(0);
+                        render_block(
+                            ui,
+                            summary,
+                            depth + 1,
+                            path,
+                            actions,
+                            input,
+                            focus,
+                            focus_request,
+                        );
+                        path.pop();
+                    }
+                    if collapsed {
+                        let hidden = node.children().len().saturating_sub(1);
+                        if hidden > 0 {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{hidden} hidden block{}",
+                                    if hidden == 1 { "" } else { "s" }
+                                ))
+                                .size(10.5)
+                                .color(ui.faint()),
+                            );
+                        }
+                    } else {
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            ui.vertical(|ui| {
+                                for (offset, child) in node.children().iter().skip(1).enumerate() {
+                                    path.push(offset + 1);
+                                    render_block(
+                                        ui,
+                                        child,
+                                        depth + 1,
+                                        path,
+                                        actions,
+                                        input,
+                                        focus,
+                                        focus_request,
+                                    );
+                                    path.pop();
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+            ui.add_space(6.0);
         }
         "bookmark" => {
             let url = attr_str(node, "url").unwrap_or("");
@@ -7584,6 +7698,10 @@ mod tests {
             Some("info")
         );
         assert_eq!(callout.children()[0].node_type, "paragraph");
+        let toggle = empty_block_node(SlashCommand::ToggleBlock).expect("toggle node");
+        assert_eq!(toggle.node_type, "toggleBlock");
+        assert_eq!(toggle.children()[0].node_type, "toggleSummary");
+        assert_eq!(toggle.children()[1].node_type, "paragraph");
         assert!(empty_block_node(SlashCommand::Table).is_none());
     }
 
