@@ -209,9 +209,128 @@ pub fn remove_column(data: &mut DbData, column_index: usize) -> bool {
     true
 }
 
+pub fn sort_spec(data: &DbData) -> Option<(String, bool)> {
+    let sort = data.extra.get("sort")?.as_object()?;
+    let col_id = sort.get("colId")?.as_str()?.to_owned();
+    let descending = sort.get("dir").and_then(Value::as_str) == Some("desc");
+    Some((col_id, descending))
+}
+
+pub fn set_sort(data: &mut DbData, spec: Option<(&str, bool)>) {
+    if let Some((col_id, descending)) = spec {
+        data.extra.insert(
+            "sort".to_owned(),
+            serde_json::json!({
+                "colId": col_id,
+                "dir": if descending { "desc" } else { "asc" }
+            }),
+        );
+    } else {
+        data.extra.remove("sort");
+    }
+}
+
+pub fn group_by(data: &DbData) -> Option<String> {
+    data.extra
+        .get("groupBy")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+pub fn set_group_by(data: &mut DbData, col_id: Option<&str>) {
+    if let Some(col_id) = col_id {
+        data.extra
+            .insert("groupBy".to_owned(), Value::String(col_id.to_owned()));
+    } else {
+        data.extra.remove("groupBy");
+    }
+}
+
+pub fn ensure_kanban_group(data: &mut DbData) -> bool {
+    if let Some(current) = group_by(data) {
+        if data
+            .columns
+            .iter()
+            .any(|column| column.id == current && column.kind == "select")
+        {
+            return false;
+        }
+    }
+    let select = data
+        .columns
+        .iter()
+        .find(|column| column.kind == "select")
+        .map(|column| column.id.clone());
+    set_group_by(data, select.as_deref());
+    true
+}
+
+pub fn display_order(data: &DbData) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..data.rows.len()).collect();
+    let Some((col_id, descending)) = sort_spec(data) else {
+        return order;
+    };
+    let Some(column) = data.columns.iter().find(|column| column.id == col_id) else {
+        return order;
+    };
+    let key = |row: &DbRow| {
+        let value = row.cells.get(&column.id);
+        if is_checkbox(column) {
+            if cell_checked(value) {
+                "1".to_owned()
+            } else {
+                "0".to_owned()
+            }
+        } else {
+            cell_text(value).to_lowercase()
+        }
+    };
+    order.sort_by(|&left, &right| {
+        let (left_key, right_key) = (key(&data.rows[left]), key(&data.rows[right]));
+        let ordering = left_key.cmp(&right_key);
+        if descending {
+            ordering.reverse()
+        } else {
+            ordering
+        }
+    });
+    order
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sort_and_kanban_group_specs_live_in_extra_fields() {
+        let mut data = default_data();
+        let column_id = data.columns[0].id.clone();
+        data.rows[0]
+            .cells
+            .insert(column_id.clone(), Value::String("beta".to_owned()));
+        data.rows.push(DbRow {
+            id: "r2".to_owned(),
+            cells: [(column_id.clone(), Value::String("alpha".to_owned()))]
+                .into_iter()
+                .collect(),
+            ..DbRow::default()
+        });
+        set_sort(&mut data, Some((&column_id, false)));
+        assert_eq!(sort_spec(&data), Some((column_id.clone(), false)));
+        assert_eq!(display_order(&data), vec![1, 0]);
+        set_sort(&mut data, Some((&column_id, true)));
+        assert_eq!(display_order(&data), vec![0, 1]);
+        set_sort(&mut data, None);
+        assert_eq!(display_order(&data), vec![0, 1]);
+
+        data.columns[0].kind = "select".to_owned();
+        assert!(ensure_kanban_group(&mut data));
+        assert_eq!(group_by(&data).as_deref(), Some(column_id.as_str()));
+        assert!(!ensure_kanban_group(&mut data));
+        set_group_by(&mut data, None);
+        assert!(group_by(&data).is_none());
+    }
 
     #[test]
     fn column_type_conversion_and_removal_are_safe() {

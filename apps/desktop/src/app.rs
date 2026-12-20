@@ -8118,6 +8118,15 @@ fn render_block(
             let mut remove_row = None;
             let mut column_type_request: Option<(usize, &'static str)> = None;
             let mut column_delete_request: Option<usize> = None;
+            let mut sort_request: Option<(String, Option<bool>)> = None;
+            let view_mode = match database.view.as_deref() {
+                Some("list") => "list",
+                Some("kanban") => "kanban",
+                Some("gallery") => "gallery",
+                Some("timeline") => "timeline",
+                _ => "table",
+            };
+            let order = crate::database::display_order(&database);
             egui::Frame::new()
                 .fill(ui.surface())
                 .stroke(egui::Stroke::new(1.0, ui.outline()))
@@ -8125,7 +8134,6 @@ fn render_block(
                 .inner_margin(egui::Margin::symmetric(12, 10))
                 .show(ui, |ui| {
                     ui.push_id(path.clone(), |ui| {
-                        let view = database.view.clone().unwrap_or_else(|| "table".to_owned());
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new("DATABASE")
@@ -8142,18 +8150,6 @@ fn render_block(
                                 .size(10.5)
                                 .color(ui.muted()),
                             );
-                            for (id, label) in [("table", "Table"), ("list", "List")] {
-                                if ui
-                                    .selectable_label(
-                                        view == id,
-                                        egui::RichText::new(label).size(11.0),
-                                    )
-                                    .clicked()
-                                {
-                                    database.view = Some(id.to_owned());
-                                    changed = true;
-                                }
-                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -8166,137 +8162,117 @@ fn render_block(
                                 },
                             );
                         });
-                        ui.add_space(4.0);
-                        if view == "list" {
-                            let columns = database.columns.clone();
-                            for row_index in 0..database.rows.len() {
-                                ui.horizontal(|ui| {
-                                    egui::Frame::new()
-                                        .fill(ui.surface_variant().gamma_multiply(0.35))
-                                        .corner_radius(ui_corner(ui, 6))
-                                        .inner_margin(egui::Margin::symmetric(8, 6))
-                                        .show(ui, |ui| {
-                                            ui.horizontal_wrapped(|ui| {
-                                                for column in &columns {
-                                                    ui.vertical(|ui| {
-                                                        ui.label(
-                                                            egui::RichText::new(
-                                                                if column.name.trim().is_empty() {
-                                                                    "Column"
-                                                                } else {
-                                                                    column.name.as_str()
-                                                                },
-                                                            )
-                                                            .size(9.5)
-                                                            .color(ui.faint()),
-                                                        );
-                                                        if database_cell_ui(
-                                                            ui,
-                                                            &mut database,
-                                                            row_index,
-                                                            column,
-                                                            120.0,
-                                                        ) {
-                                                            changed = true;
-                                                        }
-                                                    });
-                                                }
-                                            });
-                                        });
-                                    if ui.small_button("×").on_hover_text("Delete row").clicked() {
-                                        remove_row = Some(row_index);
+                        ui.horizontal_wrapped(|ui| {
+                            for (id, label) in [
+                                ("table", "Table"),
+                                ("list", "List"),
+                                ("kanban", "Kanban"),
+                                ("gallery", "Gallery"),
+                                ("timeline", "Timeline"),
+                            ] {
+                                if ui
+                                    .selectable_label(
+                                        view_mode == id,
+                                        egui::RichText::new(label).size(11.0),
+                                    )
+                                    .clicked()
+                                {
+                                    database.view = Some(id.to_owned());
+                                    if id == "kanban" {
+                                        crate::database::ensure_kanban_group(&mut database);
                                     }
-                                });
+                                    changed = true;
+                                }
                             }
-                        } else {
-                            egui::Grid::new("database-grid")
-                                .striped(true)
-                                .min_col_width(90.0)
-                                .show(ui, |ui| {
-                                    for column_index in 0..database.columns.len() {
-                                        let column_id = database.columns[column_index].id.clone();
-                                        let mut name = database.columns[column_index].name.clone();
-                                        let name_id =
-                                            ui.make_persistent_id(("db-col-name", column_id));
-                                        let name_response = ui.add(
-                                            egui::TextEdit::singleline(&mut name)
-                                                .id(name_id)
-                                                .desired_width(88.0)
-                                                .font(egui::FontId::new(
-                                                    11.5,
-                                                    crate::brand::medium(),
-                                                ))
-                                                .frame(egui::Frame::NONE)
-                                                .hint_text("Column"),
-                                        );
-                                        if name_response.on_hover_text("Rename column").changed() {
-                                            database.columns[column_index].name = name;
-                                            changed = true;
-                                        }
-                                        let current_kind =
-                                            database.columns[column_index].kind.clone();
-                                        let can_delete = database.columns.len() > 1;
-                                        ui.menu_button(
-                                            egui::RichText::new(crate::database::type_glyph(
-                                                &current_kind,
-                                            ))
-                                            .monospace()
-                                            .size(11.0),
-                                            |ui| {
-                                                ui.label(
-                                                    egui::RichText::new("COLUMN TYPE")
-                                                        .size(9.5)
-                                                        .color(ui.faint()),
-                                                );
-                                                for kind in crate::database::DB_TYPES {
-                                                    if ui
-                                                        .selectable_label(
-                                                            current_kind == kind,
-                                                            crate::database::type_label(kind),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        column_type_request =
-                                                            Some((column_index, kind));
-                                                        ui.close();
-                                                    }
-                                                }
-                                                ui.separator();
-                                                if ui
-                                                    .add_enabled(
-                                                        can_delete,
-                                                        egui::Button::new("Delete column"),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    column_delete_request = Some(column_index);
-                                                    ui.close();
-                                                }
+                            if view_mode == "kanban" {
+                                ui.separator();
+                                let select_columns: Vec<(String, String)> = database
+                                    .columns
+                                    .iter()
+                                    .filter(|column| column.kind == "select")
+                                    .map(|column| {
+                                        (
+                                            column.id.clone(),
+                                            if column.name.trim().is_empty() {
+                                                "Column".to_owned()
+                                            } else {
+                                                column.name.clone()
                                             },
                                         )
-                                        .response
-                                        .on_hover_text(
-                                            format!(
-                                                "Column type: {}",
-                                                crate::database::type_label(&current_kind)
-                                            ),
-                                        );
-                                    }
-                                    ui.label("");
-                                    ui.end_row();
-                                    let columns = database.columns.clone();
-                                    for row_index in 0..database.rows.len() {
-                                        for column in &columns {
-                                            if database_cell_ui(
-                                                ui,
-                                                &mut database,
-                                                row_index,
-                                                column,
-                                                110.0,
-                                            ) {
-                                                changed = true;
+                                    })
+                                    .collect();
+                                if select_columns.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new("Group: set a column to Select")
+                                            .size(10.0)
+                                            .color(ui.faint()),
+                                    );
+                                } else {
+                                    let current =
+                                        crate::database::group_by(&database).unwrap_or_default();
+                                    let mut chosen = current.clone();
+                                    let selected_text = select_columns
+                                        .iter()
+                                        .find(|(id, _)| id == &chosen)
+                                        .map(|(_, name)| name.as_str())
+                                        .unwrap_or("Group by…");
+                                    egui::ComboBox::from_id_salt("db-kanban-group")
+                                        .width(120.0)
+                                        .selected_text(selected_text)
+                                        .show_ui(ui, |ui| {
+                                            for (id, name) in &select_columns {
+                                                ui.selectable_value(&mut chosen, id.clone(), name);
                                             }
-                                        }
+                                        });
+                                    if chosen != current {
+                                        crate::database::set_group_by(
+                                            &mut database,
+                                            (!chosen.is_empty()).then_some(chosen.as_str()),
+                                        );
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        let columns_snapshot = database.columns.clone();
+                        match view_mode {
+                            "list" => {
+                                for &row_index in &order {
+                                    ui.horizontal(|ui| {
+                                        egui::Frame::new()
+                                            .fill(ui.surface_variant().gamma_multiply(0.35))
+                                            .corner_radius(ui_corner(ui, 6))
+                                            .inner_margin(egui::Margin::symmetric(8, 6))
+                                            .show(ui, |ui| {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    for column in &columns_snapshot {
+                                                        ui.vertical(|ui| {
+                                                            ui.label(
+                                                                egui::RichText::new(
+                                                                    if column.name.trim().is_empty()
+                                                                    {
+                                                                        "Column"
+                                                                    } else {
+                                                                        column.name.as_str()
+                                                                    },
+                                                                )
+                                                                .size(9.5)
+                                                                .color(ui.faint()),
+                                                            );
+                                                            if database_cell_ui(
+                                                                ui,
+                                                                &mut database,
+                                                                row_index,
+                                                                column,
+                                                                120.0,
+                                                            ) {
+                                                                changed = true;
+                                                            }
+                                                        });
+                                                    }
+                                                });
+                                            });
                                         if ui
                                             .small_button("×")
                                             .on_hover_text("Delete row")
@@ -8304,21 +8280,408 @@ fn render_block(
                                         {
                                             remove_row = Some(row_index);
                                         }
-                                        ui.end_row();
+                                    });
+                                }
+                            }
+                            "gallery" => {
+                                ui.horizontal_wrapped(|ui| {
+                                    for &row_index in &order {
+                                        egui::Frame::new()
+                                            .fill(ui.surface_variant().gamma_multiply(0.35))
+                                            .corner_radius(ui_corner(ui, 6))
+                                            .inner_margin(egui::Margin::symmetric(8, 6))
+                                            .show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_min_width(190.0);
+                                                    ui.set_max_width(190.0);
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            egui::RichText::new("ROW")
+                                                                .size(9.0)
+                                                                .color(ui.faint()),
+                                                        );
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                if ui
+                                                                    .small_button("×")
+                                                                    .on_hover_text("Delete row")
+                                                                    .clicked()
+                                                                {
+                                                                    remove_row = Some(row_index);
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                    database_card_fields_ui(
+                                                        ui,
+                                                        &mut database,
+                                                        row_index,
+                                                        &columns_snapshot,
+                                                        None,
+                                                        &mut changed,
+                                                    );
+                                                });
+                                            });
                                     }
                                 });
+                            }
+                            "timeline" => {
+                                let date_column = database
+                                    .columns
+                                    .iter()
+                                    .find(|column| column.kind == "date")
+                                    .cloned();
+                                let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+                                for &row_index in &order {
+                                    let row = &database.rows[row_index];
+                                    let raw = date_column
+                                        .as_ref()
+                                        .and_then(|column| row.cells.get(&column.id))
+                                        .map(|value| crate::database::cell_text(Some(value)))
+                                        .filter(|value| !value.trim().is_empty())
+                                        .or_else(|| {
+                                            row.updated_at
+                                                .clone()
+                                                .or_else(|| row.created_at.clone())
+                                        })
+                                        .unwrap_or_default();
+                                    let trimmed = raw.trim();
+                                    let key = if trimmed.is_empty() {
+                                        "No date".to_owned()
+                                    } else if trimmed.len() >= 7
+                                        && trimmed.as_bytes().get(4) == Some(&b'-')
+                                    {
+                                        trimmed[..7].to_owned()
+                                    } else {
+                                        trimmed.chars().take(10).collect()
+                                    };
+                                    if let Some((_, rows)) =
+                                        groups.iter_mut().find(|(name, _)| name == &key)
+                                    {
+                                        rows.push(row_index);
+                                    } else {
+                                        groups.push((key, vec![row_index]));
+                                    }
+                                }
+                                groups.sort_by(|a, b| match (a.0 == "No date", b.0 == "No date") {
+                                    (true, true) => std::cmp::Ordering::Equal,
+                                    (true, false) => std::cmp::Ordering::Greater,
+                                    (false, true) => std::cmp::Ordering::Less,
+                                    (false, false) => b.0.cmp(&a.0),
+                                });
+                                for (key, rows) in groups {
+                                    ui.label(
+                                        egui::RichText::new(key)
+                                            .size(10.5)
+                                            .strong()
+                                            .color(ui.muted()),
+                                    );
+                                    for row_index in rows {
+                                        egui::Frame::new()
+                                            .fill(ui.surface_variant().gamma_multiply(0.3))
+                                            .corner_radius(ui_corner(ui, 6))
+                                            .inner_margin(egui::Margin::symmetric(8, 6))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if ui
+                                                                .small_button("×")
+                                                                .on_hover_text("Delete row")
+                                                                .clicked()
+                                                            {
+                                                                remove_row = Some(row_index);
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                                database_card_fields_ui(
+                                                    ui,
+                                                    &mut database,
+                                                    row_index,
+                                                    &columns_snapshot,
+                                                    None,
+                                                    &mut changed,
+                                                );
+                                            });
+                                    }
+                                    ui.add_space(4.0);
+                                }
+                            }
+                            "kanban" => {
+                                let group = crate::database::group_by(&database);
+                                let group_column = group.as_ref().and_then(|id| {
+                                    database
+                                        .columns
+                                        .iter()
+                                        .find(|column| &column.id == id && column.kind == "select")
+                                        .cloned()
+                                });
+                                let options = group_column
+                                    .as_ref()
+                                    .and_then(|column| column.options.clone())
+                                    .unwrap_or_default();
+                                let mut lanes: Vec<(String, Vec<usize>)> =
+                                    vec![("No status".to_owned(), Vec::new())];
+                                for option in options {
+                                    lanes.push((option, Vec::new()));
+                                }
+                                for &row_index in &order {
+                                    let label = group_column
+                                        .as_ref()
+                                        .and_then(|column| {
+                                            database.rows[row_index].cells.get(&column.id)
+                                        })
+                                        .map(|value| crate::database::cell_text(Some(value)))
+                                        .unwrap_or_default();
+                                    let label = label.trim().to_owned();
+                                    let lane = lanes
+                                        .iter()
+                                        .enumerate()
+                                        .skip(1)
+                                        .find(|(_, (name, _))| name == &label)
+                                        .map(|(index, _)| index)
+                                        .unwrap_or(0);
+                                    lanes[lane].1.push(row_index);
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    for (lane_name, lane_rows) in &lanes {
+                                        egui::Frame::new()
+                                            .fill(ui.surface_variant().gamma_multiply(0.18))
+                                            .stroke(egui::Stroke::new(1.0, ui.outline()))
+                                            .corner_radius(ui_corner(ui, 6))
+                                            .inner_margin(egui::Margin::symmetric(7, 6))
+                                            .show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_min_width(185.0);
+                                                    ui.set_max_width(185.0);
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            egui::RichText::new(lane_name)
+                                                                .size(11.0)
+                                                                .strong(),
+                                                        );
+                                                        ui.label(
+                                                            egui::RichText::new(format!(
+                                                                "{}",
+                                                                lane_rows.len()
+                                                            ))
+                                                            .size(10.0)
+                                                            .color(ui.muted()),
+                                                        );
+                                                    });
+                                                    if lane_rows.is_empty() {
+                                                        ui.label(
+                                                            egui::RichText::new("No rows")
+                                                                .size(10.0)
+                                                                .color(ui.faint()),
+                                                        );
+                                                    }
+                                                    for &row_index in lane_rows {
+                                                        egui::Frame::new()
+                                                            .fill(ui.surface())
+                                                            .stroke(egui::Stroke::new(
+                                                                1.0,
+                                                                ui.outline(),
+                                                            ))
+                                                            .corner_radius(ui_corner(ui, 5))
+                                                            .inner_margin(egui::Margin::symmetric(
+                                                                6, 5,
+                                                            ))
+                                                            .show(ui, |ui| {
+                                                                ui.vertical(|ui| {
+                                                                    ui.horizontal(|ui| {
+                                                                        ui.with_layout(
+                                                                        egui::Layout::right_to_left(
+                                                                            egui::Align::Center,
+                                                                        ),
+                                                                        |ui| {
+                                                                            if ui
+                                                                                .small_button("×")
+                                                                                .on_hover_text(
+                                                                                    "Delete row",
+                                                                                )
+                                                                                .clicked()
+                                                                            {
+                                                                                remove_row =
+                                                                                    Some(row_index);
+                                                                            }
+                                                                        },
+                                                                    );
+                                                                    });
+                                                                    database_card_fields_ui(
+                                                                        ui,
+                                                                        &mut database,
+                                                                        row_index,
+                                                                        &columns_snapshot,
+                                                                        group_column.as_ref().map(
+                                                                            |column| {
+                                                                                column.id.as_str()
+                                                                            },
+                                                                        ),
+                                                                        &mut changed,
+                                                                    );
+                                                                });
+                                                            });
+                                                        ui.add_space(3.0);
+                                                    }
+                                                });
+                                            });
+                                    }
+                                });
+                            }
+                            _ => {
+                                egui::Grid::new("database-grid")
+                                    .striped(true)
+                                    .min_col_width(90.0)
+                                    .show(ui, |ui| {
+                                        for column_index in 0..database.columns.len() {
+                                            let column_id =
+                                                database.columns[column_index].id.clone();
+                                            let mut name =
+                                                database.columns[column_index].name.clone();
+                                            let name_id = ui.make_persistent_id((
+                                                "db-col-name",
+                                                column_id.clone(),
+                                            ));
+                                            let name_response = ui.add(
+                                                egui::TextEdit::singleline(&mut name)
+                                                    .id(name_id)
+                                                    .desired_width(88.0)
+                                                    .font(egui::FontId::new(
+                                                        11.5,
+                                                        crate::brand::medium(),
+                                                    ))
+                                                    .frame(egui::Frame::NONE)
+                                                    .hint_text("Column"),
+                                            );
+                                            if name_response
+                                                .on_hover_text("Rename column")
+                                                .changed()
+                                            {
+                                                database.columns[column_index].name = name;
+                                                changed = true;
+                                            }
+                                            let current_kind =
+                                                database.columns[column_index].kind.clone();
+                                            let can_delete = database.columns.len() > 1;
+                                            let sorted_here = crate::database::sort_spec(&database)
+                                                .is_some_and(|(id, _)| id == column_id);
+                                            ui.menu_button(
+                                                egui::RichText::new(crate::database::type_glyph(
+                                                    &current_kind,
+                                                ))
+                                                .monospace()
+                                                .size(11.0),
+                                                |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("COLUMN TYPE")
+                                                            .size(9.5)
+                                                            .color(ui.faint()),
+                                                    );
+                                                    for kind in crate::database::DB_TYPES {
+                                                        if ui
+                                                            .selectable_label(
+                                                                current_kind == kind,
+                                                                crate::database::type_label(kind),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            column_type_request =
+                                                                Some((column_index, kind));
+                                                            ui.close();
+                                                        }
+                                                    }
+                                                    ui.separator();
+                                                    if ui.button("Sort ascending").clicked() {
+                                                        sort_request =
+                                                            Some((column_id.clone(), Some(false)));
+                                                        ui.close();
+                                                    }
+                                                    if ui.button("Sort descending").clicked() {
+                                                        sort_request =
+                                                            Some((column_id.clone(), Some(true)));
+                                                        ui.close();
+                                                    }
+                                                    if sorted_here
+                                                        && ui.button("Clear sort").clicked()
+                                                    {
+                                                        sort_request =
+                                                            Some((column_id.clone(), None));
+                                                        ui.close();
+                                                    }
+                                                    ui.separator();
+                                                    if ui
+                                                        .add_enabled(
+                                                            can_delete,
+                                                            egui::Button::new("Delete column"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        column_delete_request = Some(column_index);
+                                                        ui.close();
+                                                    }
+                                                },
+                                            )
+                                            .response
+                                            .on_hover_text(format!(
+                                                "Column type: {}",
+                                                crate::database::type_label(&current_kind)
+                                            ));
+                                        }
+                                        ui.label("");
+                                        ui.end_row();
+                                        let columns = database.columns.clone();
+                                        for &row_index in &order {
+                                            for column in &columns {
+                                                if database_cell_ui(
+                                                    ui,
+                                                    &mut database,
+                                                    row_index,
+                                                    column,
+                                                    110.0,
+                                                ) {
+                                                    changed = true;
+                                                }
+                                            }
+                                            if ui
+                                                .small_button("×")
+                                                .on_hover_text("Delete row")
+                                                .clicked()
+                                            {
+                                                remove_row = Some(row_index);
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
+                            }
                         }
                     });
                 });
-            if let Some((index, kind)) = column_type_request {
-                if crate::database::set_column_type(&mut database, index, kind) {
+            if let Some((column_index, kind)) = column_type_request {
+                if crate::database::set_column_type(&mut database, column_index, kind) {
                     changed = true;
                 }
             }
-            if let Some(index) = column_delete_request {
-                if crate::database::remove_column(&mut database, index) {
+            if let Some(column_index) = column_delete_request {
+                if crate::database::remove_column(&mut database, column_index) {
                     changed = true;
                 }
+            }
+            if let Some((column_id, direction)) = sort_request {
+                match direction {
+                    Some(descending) => {
+                        crate::database::set_sort(&mut database, Some((&column_id, descending)))
+                    }
+                    None => crate::database::set_sort(&mut database, None),
+                }
+                changed = true;
             }
             if add_column {
                 let number = database.columns.len() + 1;
@@ -8342,9 +8705,9 @@ fn render_block(
                 });
                 changed = true;
             }
-            if let Some(index) = remove_row {
-                if index < database.rows.len() {
-                    database.rows.remove(index);
+            if let Some(row_index) = remove_row {
+                if row_index < database.rows.len() {
+                    database.rows.remove(row_index);
                     changed = true;
                 }
             }
@@ -8634,6 +8997,33 @@ fn render_block(
         }
         other => {
             ui.label(egui::RichText::new(format!("[{other}]")).weak());
+        }
+    }
+}
+
+fn database_card_fields_ui(
+    ui: &mut egui::Ui,
+    database: &mut crate::database::DbData,
+    row_index: usize,
+    columns: &[crate::database::DbColumn],
+    skip: Option<&str>,
+    changed: &mut bool,
+) {
+    for column in columns {
+        if skip == Some(column.id.as_str()) {
+            continue;
+        }
+        ui.label(
+            egui::RichText::new(if column.name.trim().is_empty() {
+                "Column"
+            } else {
+                column.name.as_str()
+            })
+            .size(9.5)
+            .color(ui.faint()),
+        );
+        if database_cell_ui(ui, database, row_index, column, 140.0) {
+            *changed = true;
         }
     }
 }
