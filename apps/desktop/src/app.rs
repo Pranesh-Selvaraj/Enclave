@@ -8669,6 +8669,7 @@ fn render_block(
             let mut changed = false;
             let mut add_row = false;
             let mut add_column = false;
+            let mut add_date_column = false;
             let mut remove_row = None;
             let mut column_type_request: Option<(usize, &'static str)> = None;
             let mut column_delete_request: Option<usize> = None;
@@ -8997,20 +8998,30 @@ fn render_block(
                                     .iter()
                                     .find(|column| column.kind == "date")
                                     .cloned();
+                                if date_column.is_none() && !read_only {
+                                    if ui
+                                        .small_button("Add date column")
+                                        .on_hover_text("Add a Date column for the timeline")
+                                        .clicked()
+                                    {
+                                        add_date_column = true;
+                                    }
+                                    ui.add_space(3.0);
+                                }
                                 let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
                                 for &row_index in &order {
                                     let row = &database.rows[row_index];
-                                    let raw = date_column
-                                        .as_ref()
-                                        .and_then(|column| row.cells.get(&column.id))
-                                        .map(|value| crate::database::cell_text(Some(value)))
-                                        .filter(|value| !value.trim().is_empty())
-                                        .or_else(|| {
-                                            row.updated_at
-                                                .clone()
-                                                .or_else(|| row.created_at.clone())
-                                        })
-                                        .unwrap_or_default();
+                                    let raw = if let Some(column) = &date_column {
+                                        row.cells
+                                            .get(&column.id)
+                                            .map(|value| crate::database::cell_text(Some(value)))
+                                            .unwrap_or_default()
+                                    } else {
+                                        row.updated_at
+                                            .clone()
+                                            .or_else(|| row.created_at.clone())
+                                            .unwrap_or_default()
+                                    };
                                     let trimmed = raw.trim();
                                     let key = if trimmed.is_empty() {
                                         "No date".to_owned()
@@ -9093,10 +9104,10 @@ fn render_block(
                                     .as_ref()
                                     .and_then(|column| column.options.clone())
                                     .unwrap_or_default();
-                                let mut lanes: Vec<(String, Vec<usize>)> =
-                                    vec![("No status".to_owned(), Vec::new())];
+                                let mut lanes: Vec<(Option<String>, String, Vec<usize>)> =
+                                    vec![(None, "No status".to_owned(), Vec::new())];
                                 for option in options {
-                                    lanes.push((option, Vec::new()));
+                                    lanes.push((Some(option.clone()), option, Vec::new()));
                                 }
                                 for &row_index in &order {
                                     let label = group_column
@@ -9111,19 +9122,23 @@ fn render_block(
                                         .iter()
                                         .enumerate()
                                         .skip(1)
-                                        .find(|(_, (name, _))| name == &label)
+                                        .find(|(_, (value, _, _))| {
+                                            value.as_deref() == Some(label.as_str())
+                                        })
                                         .map(|(index, _)| index)
                                         .unwrap_or(0);
-                                    lanes[lane].1.push(row_index);
+                                    lanes[lane].2.push(row_index);
                                 }
                                 ui.horizontal_wrapped(|ui| {
-                                    for (lane_name, lane_rows) in &lanes {
-                                        egui::Frame::new()
+                                    for (lane_value, lane_name, lane_rows) in &lanes {
+                                        let lane_frame = egui::Frame::new()
                                             .fill(ui.surface_variant().gamma_multiply(0.18))
                                             .stroke(egui::Stroke::new(1.0, ui.outline()))
                                             .corner_radius(ui_corner(ui, 6))
-                                            .inner_margin(egui::Margin::symmetric(7, 6))
-                                            .show(ui, |ui| {
+                                            .inner_margin(egui::Margin::symmetric(7, 6));
+                                        let (_, dropped) = ui.dnd_drop_zone::<String, _>(
+                                            lane_frame,
+                                            |ui| {
                                                 ui.vertical(|ui| {
                                                     ui.set_min_width(185.0);
                                                     ui.set_max_width(185.0);
@@ -9150,58 +9165,107 @@ fn render_block(
                                                         );
                                                     }
                                                     for &row_index in lane_rows {
-                                                        egui::Frame::new()
-                                                            .fill(ui.surface())
-                                                            .stroke(egui::Stroke::new(
-                                                                1.0,
-                                                                ui.outline(),
-                                                            ))
-                                                            .corner_radius(ui_corner(ui, 5))
-                                                            .inner_margin(egui::Margin::symmetric(
-                                                                6, 5,
-                                                            ))
-                                                            .show(ui, |ui| {
-                                                                ui.vertical(|ui| {
-                                                                    ui.horizontal(|ui| {
-                                                                        ui.with_layout(
-                                                                        egui::Layout::right_to_left(
-                                                                            egui::Align::Center,
-                                                                        ),
-                                                                        |ui| {
-                                                                            if ui
-                                                                                .small_button("×")
-                                                                                .on_hover_text(
-                                                                                    "Delete row",
+                                                        let row_id = database.rows[row_index]
+                                                            .id
+                                                            .clone();
+                                                        let drag_id = ui.make_persistent_id((
+                                                            "db-kanban-card",
+                                                            row_id.clone(),
+                                                        ));
+                                                        let mut draw_card = |ui: &mut egui::Ui| {
+                                                            egui::Frame::new()
+                                                                .fill(ui.surface())
+                                                                .stroke(egui::Stroke::new(
+                                                                    1.0,
+                                                                    ui.outline(),
+                                                                ))
+                                                                .corner_radius(ui_corner(ui, 5))
+                                                                .inner_margin(
+                                                                    egui::Margin::symmetric(
+                                                                        6, 5,
+                                                                    ),
+                                                                )
+                                                                .show(ui, |ui| {
+                                                                    ui.vertical(|ui| {
+                                                                        ui.horizontal(|ui| {
+                                                                            if !read_only {
+                                                                                ui.label(
+                                                                                    egui::RichText::new("⠿")
+                                                                                        .size(11.0)
+                                                                                        .color(ui.faint()),
                                                                                 )
-                                                                                .clicked()
-                                                                            {
-                                                                                remove_row =
-                                                                                    Some(row_index);
+                                                                                .on_hover_text(
+                                                                                    "Drag to another lane",
+                                                                                );
                                                                             }
-                                                                        },
-                                                                    );
+                                                                            ui.with_layout(
+                                                                                egui::Layout::right_to_left(
+                                                                                    egui::Align::Center,
+                                                                                ),
+                                                                                |ui| {
+                                                                                    if !read_only
+                                                                                        && ui
+                                                                                            .small_button("×")
+                                                                                            .on_hover_text(
+                                                                                                "Delete row",
+                                                                                            )
+                                                                                            .clicked()
+                                                                                    {
+                                                                                        remove_row = Some(row_index);
+                                                                                    }
+                                                                                },
+                                                                            );
+                                                                        });
+                                                                        database_card_fields_ui(
+                                                                            ui,
+                                                                            &mut database,
+                                                                            row_index,
+                                                                            &columns_snapshot,
+                                                                            group_column.as_ref().map(
+                                                                                |column| {
+                                                                                    column.id.as_str()
+                                                                                },
+                                                                            ),
+                                                                            &mut changed,
+                                                                            path,
+                                                                            actions,
+                                                                            read_only,
+                                                                        );
                                                                     });
-                                                                    database_card_fields_ui(
-                                                                        ui,
-                                                                        &mut database,
-                                                                        row_index,
-                                                                        &columns_snapshot,
-                                                                        group_column.as_ref().map(
-                                                                            |column| {
-                                                                                column.id.as_str()
-                                                                            },
-                                                                        ),
-                                                                        &mut changed,
-                                                                        path,
-                                                                        actions,
-                                                                        read_only,
-                                                                    );
                                                                 });
-                                                            });
+                                                        };
+                                                        if read_only {
+                                                            draw_card(ui);
+                                                        } else {
+                                                            ui.dnd_drag_source(
+                                                                drag_id,
+                                                                row_id,
+                                                                draw_card,
+                                                            );
+                                                        }
                                                         ui.add_space(3.0);
                                                     }
                                                 });
-                                            });
+                                            },
+                                        );
+                                        if !read_only {
+                                            if let Some(dropped_id) = dropped {
+                                                if let (Some(group_column), Some(row_index)) = (
+                                                    &group_column,
+                                                    database.rows.iter().position(|row| {
+                                                        row.id.as_str() == dropped_id.as_str()
+                                                    }),
+                                                ) {
+                                                    database.rows[row_index].cells.insert(
+                                                        group_column.id.clone(),
+                                                        serde_json::Value::String(
+                                                            lane_value.clone().unwrap_or_default(),
+                                                        ),
+                                                    );
+                                                    changed = true;
+                                                }
+                                            }
+                                        }
                                     }
                                 });
                             }
@@ -9378,6 +9442,16 @@ fn render_block(
                     }
                     None => crate::database::set_sort(&mut database, None),
                 }
+                changed = true;
+            }
+            if add_date_column {
+                database.columns.push(crate::database::DbColumn {
+                    id: crate::database::fresh_id("date"),
+                    name: "Date".to_owned(),
+                    kind: "date".to_owned(),
+                    options: None,
+                    extra: serde_json::Map::new(),
+                });
                 changed = true;
             }
             if add_column {
