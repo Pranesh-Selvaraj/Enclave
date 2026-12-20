@@ -329,6 +329,22 @@ pub fn set_column_options(data: &mut DbData, column_index: usize, options: Vec<S
     true
 }
 
+pub fn with_relation_cell(
+    data_json: &str,
+    row_index: usize,
+    column_id: &str,
+    doc_id: &str,
+) -> Option<String> {
+    let mut data = parse(data_json)?;
+    if !data.columns.iter().any(|column| column.id == column_id) {
+        return None;
+    }
+    let row = data.rows.get_mut(row_index)?;
+    row.cells
+        .insert(column_id.to_owned(), Value::String(doc_id.to_owned()));
+    Some(to_json(&data))
+}
+
 pub fn with_column_options(
     data_json: &str,
     column_id: &str,
@@ -497,6 +513,24 @@ pub fn display_order(data: &DbData) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relation_cell_updates_preserve_other_fields() {
+        let source = serde_json::json!({
+            "id": "db-1",
+            "columns": [{ "id": "rel", "name": "Project", "type": "relation", "vendor": 1 }],
+            "rows": [{ "id": "r1", "cells": {}, "extraRow": 2 }],
+            "filters": { "rel": "a" }
+        });
+        let updated = with_relation_cell(&source.to_string(), 0, "rel", "doc-9").expect("cell");
+        let value: Value = serde_json::from_str(&updated).expect("valid json");
+        assert_eq!(value["rows"][0]["cells"]["rel"], "doc-9");
+        assert_eq!(value["rows"][0]["extraRow"], 2);
+        assert_eq!(value["filters"]["rel"], "a");
+        assert_eq!(value["columns"][0]["vendor"], 1);
+        assert!(with_relation_cell(&updated, 5, "rel", "doc-9").is_none());
+        assert!(with_relation_cell(&updated, 0, "missing", "doc-9").is_none());
+    }
 
     #[test]
     fn filters_and_select_options_round_trip() {

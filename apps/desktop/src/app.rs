@@ -168,6 +168,7 @@ pub struct EnclaveApp {
     markdown_copied: bool,
     bookmark_modal: Option<BookmarkModal>,
     database_options_modal: Option<DatabaseOptionsModal>,
+    database_relation_modal: Option<DatabaseRelationModal>,
     page_embed_modal: Option<PageEmbedModal>,
     open_page_request: Option<String>,
     shortcuts_open: bool,
@@ -310,6 +311,7 @@ impl EnclaveApp {
             markdown_copied: false,
             bookmark_modal: None,
             database_options_modal: None,
+            database_relation_modal: None,
             page_embed_modal: None,
             open_page_request: None,
             shortcuts_open: false,
@@ -626,6 +628,7 @@ impl EnclaveApp {
         self.markdown_copied = false;
         self.bookmark_modal = None;
         self.database_options_modal = None;
+        self.database_relation_modal = None;
         self.page_embed_modal = None;
         self.save_whiteboard();
         self.flush_title();
@@ -666,6 +669,7 @@ impl EnclaveApp {
         self.markdown_copied = false;
         self.bookmark_modal = None;
         self.database_options_modal = None;
+        self.database_relation_modal = None;
         self.page_embed_modal = None;
         self.active_folder = None;
         self.active_tag = None;
@@ -709,6 +713,7 @@ impl EnclaveApp {
         self.markdown_copied = false;
         self.bookmark_modal = None;
         self.database_options_modal = None;
+        self.database_relation_modal = None;
         self.page_embed_modal = None;
         self.page_icon.clear();
         self.page_cover.clear();
@@ -1329,6 +1334,7 @@ impl EnclaveApp {
         let mut edit_bookmark = None;
         let mut edit_embed = None;
         let mut edit_options = None;
+        let mut edit_relation = None;
         for action in actions {
             changed |= match action {
                 EditorAction::Replace { path, text } => {
@@ -1402,6 +1408,14 @@ impl EnclaveApp {
                     }
                     false
                 }
+                EditorAction::EditDatabaseRelation {
+                    path,
+                    row_index,
+                    column_id,
+                } => {
+                    edit_relation = Some((path, row_index, column_id, false));
+                    false
+                }
                 EditorAction::EditBookmark(path) => {
                     if let Some(node) = editor.doc().node(&path) {
                         edit_bookmark = Some((
@@ -1442,6 +1456,9 @@ impl EnclaveApp {
         }
         if let Some((path, column_id, name, options, split)) = edit_options {
             self.open_database_options(path, column_id, name, options, split);
+        }
+        if let Some((path, row_index, column_id, split)) = edit_relation {
+            self.open_database_relation(path, row_index, column_id, split);
         }
     }
 
@@ -1795,6 +1812,8 @@ impl EnclaveApp {
                 self.markdown_copied = false;
                 self.bookmark_modal = None;
                 self.database_options_modal = None;
+                self.database_relation_modal = None;
+                self.database_relation_modal = None;
                 self.page_embed_modal = None;
                 self.folders.clear();
                 self.active_folder = None;
@@ -3395,6 +3414,7 @@ impl EnclaveApp {
             || self.markdown_open
             || self.bookmark_modal.is_some()
             || self.database_options_modal.is_some()
+            || self.database_relation_modal.is_some()
             || self.page_embed_modal.is_some()
             || self.block_insert.is_some()
             || self.slash.is_some()
@@ -4448,6 +4468,7 @@ impl EnclaveApp {
         let mut edit_bookmark = None;
         let mut edit_embed = None;
         let mut edit_options = None;
+        let mut edit_relation = None;
         for action in actions {
             changed |= match action {
                 EditorAction::Replace { path, text } => {
@@ -4527,6 +4548,14 @@ impl EnclaveApp {
                     }
                     false
                 }
+                EditorAction::EditDatabaseRelation {
+                    path,
+                    row_index,
+                    column_id,
+                } => {
+                    edit_relation = Some((path, row_index, column_id, true));
+                    false
+                }
                 EditorAction::Tab { path, backwards } => {
                     editor.set_selection(Selection::caret(path, 0));
                     if editor.move_table_cell(backwards) {
@@ -4558,6 +4587,9 @@ impl EnclaveApp {
         }
         if let Some((path, column_id, name, options, split)) = edit_options {
             self.open_database_options(path, column_id, name, options, split);
+        }
+        if let Some((path, row_index, column_id, split)) = edit_relation {
+            self.open_database_relation(path, row_index, column_id, split);
         }
     }
 
@@ -4873,6 +4905,7 @@ impl EnclaveApp {
             || self.markdown_open
             || self.bookmark_modal.is_some()
             || self.database_options_modal.is_some()
+            || self.database_relation_modal.is_some()
             || self.page_embed_modal.is_some()
         {
             return;
@@ -5098,6 +5131,173 @@ impl EnclaveApp {
             let path = editor.selection().path.clone();
             self.pending_focus = Some(path);
             self.mark_dirty();
+        }
+    }
+
+    fn open_database_relation(
+        &mut self,
+        path: NodePath,
+        row_index: usize,
+        column_id: String,
+        split: bool,
+    ) {
+        self.database_relation_modal = Some(DatabaseRelationModal {
+            path,
+            row_index,
+            column_id,
+            query: String::new(),
+            split,
+            error: None,
+        });
+    }
+
+    fn database_relation_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut modal) = self.database_relation_modal.take() else {
+            return;
+        };
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            return;
+        }
+        let query = modal.query.trim().to_lowercase();
+        let pages: Vec<(String, String)> = self
+            .notes
+            .iter()
+            .filter(|note| query.is_empty() || note.title.to_lowercase().contains(&query))
+            .map(|note| {
+                (
+                    note.id.clone(),
+                    if note.title.trim().is_empty() {
+                        "Untitled".to_owned()
+                    } else {
+                        note.title.clone()
+                    },
+                )
+            })
+            .collect();
+        let mut chosen = None;
+        let mut cancel = false;
+        egui::Window::new("Link a page")
+            .id(egui::Id::unique("database-relation-modal"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                let search = ui.add(
+                    egui::TextEdit::singleline(&mut modal.query)
+                        .id(egui::Id::unique("database-relation-search"))
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Search pages…"),
+                );
+                if ui.memory(|memory| memory.focused().is_none()) {
+                    search.request_focus();
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    if let Some((id, title)) = pages.first() {
+                        chosen = Some((id.clone(), title.clone()));
+                    }
+                }
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        if pages.is_empty() {
+                            ui.label(
+                                egui::RichText::new("No matching pages.")
+                                    .size(11.5)
+                                    .color(ui.muted()),
+                            );
+                        }
+                        for (id, title) in &pages {
+                            if ui
+                                .selectable_label(false, clip_text(title, 44))
+                                .on_hover_text(title)
+                                .clicked()
+                            {
+                                chosen = Some((id.clone(), title.clone()));
+                            }
+                        }
+                    });
+                if let Some(error) = &modal.error {
+                    ui.label(
+                        egui::RichText::new(error)
+                            .size(11.0)
+                            .color(ui.visuals().error_fg_color),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel {
+            return;
+        }
+        let Some((doc_id, _)) = chosen else {
+            self.database_relation_modal = Some(modal);
+            return;
+        };
+        let replaced = if modal.split {
+            let Some(editor) = self.split_editor.as_mut() else {
+                return;
+            };
+            let data = editor
+                .doc()
+                .node(&modal.path)
+                .and_then(|node| attr_str(node, "data"))
+                .map(str::to_owned);
+            let Some(data) = data else {
+                return;
+            };
+            let Some(json) = crate::database::with_relation_cell(
+                &data,
+                modal.row_index,
+                &modal.column_id,
+                &doc_id,
+            ) else {
+                modal.error = Some("That relation could not be saved.".to_owned());
+                self.database_relation_modal = Some(modal);
+                return;
+            };
+            let replaced = editor.update_database(&modal.path, &json);
+            if replaced {
+                self.split_dirty = true;
+                self.split_last_edit = Some(Instant::now());
+            }
+            replaced
+        } else {
+            let Some(editor) = self.editor.as_mut() else {
+                return;
+            };
+            let data = editor
+                .doc()
+                .node(&modal.path)
+                .and_then(|node| attr_str(node, "data"))
+                .map(str::to_owned);
+            let Some(data) = data else {
+                return;
+            };
+            let Some(json) = crate::database::with_relation_cell(
+                &data,
+                modal.row_index,
+                &modal.column_id,
+                &doc_id,
+            ) else {
+                modal.error = Some("That relation could not be saved.".to_owned());
+                self.database_relation_modal = Some(modal);
+                return;
+            };
+            let replaced = editor.update_database(&modal.path, &json);
+            if replaced {
+                self.mark_dirty();
+            }
+            replaced
+        };
+        if replaced {
+            self.database_relation_modal = None;
+        } else {
+            modal.error = Some("That relation could not be saved.".to_owned());
+            self.database_relation_modal = Some(modal);
         }
     }
 
@@ -5698,6 +5898,8 @@ impl EnclaveApp {
                 self.markdown_copied = false;
                 self.bookmark_modal = None;
                 self.database_options_modal = None;
+                self.database_relation_modal = None;
+                self.database_relation_modal = None;
                 self.page_embed_modal = None;
                 self.page_embed_modal = None;
             } else {
@@ -5852,6 +6054,22 @@ impl EnclaveApp {
     }
 
     fn unlocked_ui(&mut self, ui: &mut egui::Ui) {
+        let note_titles: std::collections::HashMap<String, String> = self
+            .notes
+            .iter()
+            .map(|note| {
+                (
+                    note.id.clone(),
+                    if note.title.trim().is_empty() {
+                        "Untitled".to_owned()
+                    } else {
+                        note.title.clone()
+                    },
+                )
+            })
+            .collect();
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(egui::Id::unique("app-note-titles"), note_titles));
         if self.background_style != "matte" {
             crate::brand::paint_app_background(
                 ui.ctx(),
@@ -6123,6 +6341,7 @@ impl EnclaveApp {
         self.block_insert_ui(ui.ctx());
         self.bookmark_modal_ui(ui.ctx());
         self.database_options_ui(ui.ctx());
+        self.database_relation_ui(ui.ctx());
         self.page_embed_modal_ui(ui.ctx());
         self.markdown_source_ui(ui.ctx());
         self.mark_bubble_ui(ui.ctx());
@@ -6481,18 +6700,42 @@ enum TableAction {
 }
 
 enum EditorAction {
-    Replace { path: NodePath, text: String },
-    Split { path: NodePath, offset: usize },
-    MergeBackward { path: NodePath },
-    ToggleTask { path: NodePath },
+    Replace {
+        path: NodePath,
+        text: String,
+    },
+    Split {
+        path: NodePath,
+        offset: usize,
+    },
+    MergeBackward {
+        path: NodePath,
+    },
+    ToggleTask {
+        path: NodePath,
+    },
     CycleCallout(NodePath),
     EditBookmark(NodePath),
     ToggleToggle(NodePath),
     OpenPageEmbed(String),
     EditPageEmbed(NodePath),
-    UpdateDatabase { path: NodePath, data: String },
-    EditDatabaseOptions { path: NodePath, column_id: String },
-    Tab { path: NodePath, backwards: bool },
+    UpdateDatabase {
+        path: NodePath,
+        data: String,
+    },
+    EditDatabaseOptions {
+        path: NodePath,
+        column_id: String,
+    },
+    EditDatabaseRelation {
+        path: NodePath,
+        row_index: usize,
+        column_id: String,
+    },
+    Tab {
+        path: NodePath,
+        backwards: bool,
+    },
 }
 
 /// A sidebar action. Rendered rows only produce intents; the app applies them
@@ -7767,6 +8010,15 @@ struct DatabaseOptionsModal {
     error: Option<String>,
 }
 
+struct DatabaseRelationModal {
+    path: NodePath,
+    row_index: usize,
+    column_id: String,
+    query: String,
+    split: bool,
+    error: Option<String>,
+}
+
 struct BookmarkModal {
     target: BookmarkTarget,
     url: String,
@@ -8599,6 +8851,8 @@ fn render_block(
                                                                 row_index,
                                                                 column,
                                                                 120.0,
+                                                                path,
+                                                                actions,
                                                             ) {
                                                                 changed = true;
                                                             }
@@ -8655,6 +8909,8 @@ fn render_block(
                                                         &columns_snapshot,
                                                         None,
                                                         &mut changed,
+                                                        path,
+                                                        actions,
                                                     );
                                                 });
                                             });
@@ -8741,6 +8997,8 @@ fn render_block(
                                                     &columns_snapshot,
                                                     None,
                                                     &mut changed,
+                                                    path,
+                                                    actions,
                                                 );
                                             });
                                     }
@@ -8859,6 +9117,8 @@ fn render_block(
                                                                             },
                                                                         ),
                                                                         &mut changed,
+                                                                        path,
+                                                                        actions,
                                                                     );
                                                                 });
                                                             });
@@ -8994,6 +9254,8 @@ fn render_block(
                                                     row_index,
                                                     column,
                                                     110.0,
+                                                    path,
+                                                    actions,
                                                 ) {
                                                     changed = true;
                                                 }
@@ -9349,6 +9611,17 @@ fn render_block(
     }
 }
 
+fn note_title_lookup(ui: &egui::Ui, doc_id: &str) -> Option<String> {
+    ui.ctx()
+        .data(|data| {
+            data.get_temp::<std::collections::HashMap<String, String>>(egui::Id::unique(
+                "app-note-titles",
+            ))
+        })
+        .and_then(|titles| titles.get(doc_id).cloned())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn database_card_fields_ui(
     ui: &mut egui::Ui,
     database: &mut crate::database::DbData,
@@ -9356,6 +9629,8 @@ fn database_card_fields_ui(
     columns: &[crate::database::DbColumn],
     skip: Option<&str>,
     changed: &mut bool,
+    path: &[usize],
+    actions: &mut Vec<EditorAction>,
 ) {
     for column in columns {
         if skip == Some(column.id.as_str()) {
@@ -9370,23 +9645,113 @@ fn database_card_fields_ui(
             .size(9.5)
             .color(ui.faint()),
         );
-        if database_cell_ui(ui, database, row_index, column, 140.0) {
+        if database_cell_ui(ui, database, row_index, column, 140.0, path, actions) {
             *changed = true;
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn database_cell_ui(
     ui: &mut egui::Ui,
     database: &mut crate::database::DbData,
     row_index: usize,
     column: &crate::database::DbColumn,
     width: f32,
+    path: &[usize],
+    actions: &mut Vec<EditorAction>,
 ) -> bool {
     let Some(row) = database.rows.get(row_index) else {
         return false;
     };
     let row_id = row.id.clone();
+    if column.kind == "progress" {
+        let mut percent = crate::database::cell_text(row.cells.get(&column.id))
+            .trim()
+            .parse::<f32>()
+            .unwrap_or(0.0)
+            .clamp(0.0, 100.0);
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = (width - 48.0).max(44.0);
+            let response = ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).show_value(false));
+            ui.label(
+                egui::RichText::new(format!("{:.0}%", percent))
+                    .size(10.5)
+                    .color(ui.muted()),
+            );
+            if response.changed() {
+                changed = true;
+            }
+        });
+        if changed {
+            if let Some(row) = database.rows.get_mut(row_index) {
+                row.cells.insert(
+                    column.id.clone(),
+                    serde_json::Value::String(format!("{:.0}", percent.round())),
+                );
+            }
+        }
+        return changed;
+    }
+    if matches!(column.kind.as_str(), "createdAt" | "updatedAt") {
+        let stored = crate::database::cell_text(row.cells.get(&column.id));
+        let fallback = if column.kind == "updatedAt" {
+            row.updated_at.clone()
+        } else {
+            row.created_at.clone()
+        }
+        .unwrap_or_default();
+        let stamp = if stored.trim().is_empty() {
+            fallback
+        } else {
+            stored
+        };
+        ui.label(
+            egui::RichText::new(clip_text(&stamp, 10))
+                .size(11.0)
+                .color(ui.muted()),
+        );
+        return false;
+    }
+    if column.kind == "relation" {
+        let doc_id = crate::database::cell_text(row.cells.get(&column.id));
+        if doc_id.trim().is_empty() {
+            if ui.small_button("+").on_hover_text("Link a page").clicked() {
+                actions.push(EditorAction::EditDatabaseRelation {
+                    path: path.to_vec(),
+                    row_index,
+                    column_id: column.id.clone(),
+                });
+            }
+            return false;
+        }
+        let title = note_title_lookup(ui, &doc_id).unwrap_or_else(|| doc_id.clone());
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            if ui
+                .link(egui::RichText::new(clip_text(&title, 16)).size(11.5))
+                .on_hover_text("Open linked page")
+                .clicked()
+            {
+                actions.push(EditorAction::OpenPageEmbed(doc_id.clone()));
+            }
+            if ui
+                .small_button("×")
+                .on_hover_text("Clear relation")
+                .clicked()
+            {
+                changed = true;
+            }
+        });
+        if changed {
+            if let Some(row) = database.rows.get_mut(row_index) {
+                row.cells
+                    .insert(column.id.clone(), serde_json::Value::String(String::new()));
+            }
+        }
+        return changed;
+    }
     if matches!(column.kind.as_str(), "select" | "multiSelect") {
         let multi = column.kind == "multiSelect";
         let column_index = database
@@ -9492,10 +9857,18 @@ fn database_cell_ui(
             .map(|value| crate::database::cell_text(Some(value)))
             .unwrap_or_default();
         let cell_id = ui.make_persistent_id(("db-cell", row_id, column.id.clone()));
+        let hint = match column.kind.as_str() {
+            "date" => "YYYY-MM-DD",
+            "url" => "https://…",
+            "email" => "name@example.com",
+            "number" => "0",
+            _ => "",
+        };
         let response = ui.add(
             egui::TextEdit::singleline(&mut text)
                 .id(cell_id)
                 .desired_width(width)
+                .hint_text(hint)
                 .frame(egui::Frame::NONE),
         );
         if response.changed() {
