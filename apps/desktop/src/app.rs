@@ -1373,6 +1373,7 @@ impl EnclaveApp {
                     edit_embed = Some(path);
                     false
                 }
+                EditorAction::UpdateDatabase { path, data } => editor.update_database(&path, &data),
                 EditorAction::EditBookmark(path) => {
                     if let Some(node) = editor.doc().node(&path) {
                         edit_bookmark = Some((
@@ -3489,6 +3490,11 @@ impl EnclaveApp {
             }
             SlashCommand::Bookmark => None,
             SlashCommand::PageEmbed => None,
+            SlashCommand::Database => {
+                let data = crate::database::default_json();
+                editor.set_database(&data);
+                Some(editor.selection().path.clone())
+            }
             SlashCommand::ToggleBlock => {
                 editor.set_toggle_block();
                 Some(editor.selection().path.clone())
@@ -4465,6 +4471,7 @@ impl EnclaveApp {
                     edit_embed = Some(path);
                     false
                 }
+                EditorAction::UpdateDatabase { path, data } => editor.update_database(&path, &data),
                 EditorAction::Tab { path, backwards } => {
                     editor.set_selection(Selection::caret(path, 0));
                     if editor.move_table_cell(backwards) {
@@ -5001,6 +5008,18 @@ impl EnclaveApp {
     }
 
     fn insert_block_after(&mut self, index: usize, command: SlashCommand) {
+        if command == SlashCommand::Database {
+            let data = crate::database::default_json();
+            let Some(editor) = self.editor.as_mut() else {
+                return;
+            };
+            if editor.insert_database_after(index, &data) {
+                let path = editor.selection().path.clone();
+                self.pending_focus = Some(path);
+                self.mark_dirty();
+            }
+            return;
+        }
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
@@ -6225,6 +6244,7 @@ enum EditorAction {
     ToggleToggle(NodePath),
     OpenPageEmbed(String),
     EditPageEmbed(NodePath),
+    UpdateDatabase { path: NodePath, data: String },
     Tab { path: NodePath, backwards: bool },
 }
 
@@ -7624,6 +7644,7 @@ fn block_drag_preview(node: &ProseMirrorNode) -> (String, String) {
         "bookmark" => "Bookmark".to_owned(),
         "toggleBlock" => "Toggle".to_owned(),
         "pageEmbed" => "Page embed".to_owned(),
+        "database" => "Database".to_owned(),
         "paragraph" => "Paragraph".to_owned(),
         other => other.to_owned(),
     };
@@ -7640,6 +7661,14 @@ fn block_drag_preview(node: &ProseMirrorNode) -> (String, String) {
         }
     } else if node.node_type == "pageEmbed" {
         text.push_str(attr_str(node, "title").unwrap_or(""));
+    } else if node.node_type == "database" {
+        if let Some(database) = attr_str(node, "data").and_then(crate::database::parse) {
+            text.push_str(&format!(
+                "{} rows · {} columns",
+                database.rows.len(),
+                database.columns.len()
+            ));
+        }
     } else {
         append_preview_text(node, &mut text);
     }
@@ -7674,10 +7703,11 @@ enum SlashCommand {
     Bookmark,
     ToggleBlock,
     PageEmbed,
+    Database,
 }
 
 impl SlashCommand {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Paragraph,
         Self::Heading1,
         Self::Heading2,
@@ -7691,6 +7721,7 @@ impl SlashCommand {
         Self::Bookmark,
         Self::ToggleBlock,
         Self::PageEmbed,
+        Self::Database,
     ];
 
     fn label(self) -> &'static str {
@@ -7708,6 +7739,7 @@ impl SlashCommand {
             Self::Bookmark => "Bookmark",
             Self::ToggleBlock => "Toggle",
             Self::PageEmbed => "Page embed",
+            Self::Database => "Database",
         }
     }
 }
@@ -8068,6 +8100,156 @@ fn render_block(
         }
         "bulletList" | "orderedList" | "taskList" => {
             render_list(ui, node, depth, path, actions, input, focus, focus_request);
+        }
+        "database" => {
+            let data_json = attr_str(node, "data").unwrap_or("");
+            let Some(mut database) = crate::database::parse(data_json) else {
+                ui.label(
+                    egui::RichText::new("Unsupported database block")
+                        .size(11.5)
+                        .color(ui.error()),
+                );
+                ui.add_space(6.0);
+                return;
+            };
+            let mut changed = false;
+            let mut add_row = false;
+            let mut add_column = false;
+            let mut remove_row = None;
+            egui::Frame::new()
+                .fill(ui.surface())
+                .stroke(egui::Stroke::new(1.0, ui.outline()))
+                .corner_radius(ui_corner(ui, 10))
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.push_id(path.clone(), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("DATABASE")
+                                    .size(10.0)
+                                    .strong()
+                                    .color(ui.faint()),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} rows · {} columns",
+                                    database.rows.len(),
+                                    database.columns.len()
+                                ))
+                                .size(10.5)
+                                .color(ui.muted()),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("+ Column").clicked() {
+                                        add_column = true;
+                                    }
+                                    if ui.small_button("+ Row").clicked() {
+                                        add_row = true;
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(4.0);
+                        let columns = database.columns.clone();
+                        egui::Grid::new("database-grid")
+                            .striped(true)
+                            .min_col_width(90.0)
+                            .show(ui, |ui| {
+                                for column in &columns {
+                                    ui.label(
+                                        egui::RichText::new(if column.name.trim().is_empty() {
+                                            "Column"
+                                        } else {
+                                            column.name.as_str()
+                                        })
+                                        .size(11.5)
+                                        .strong(),
+                                    );
+                                }
+                                ui.label("");
+                                ui.end_row();
+                                for row_index in 0..database.rows.len() {
+                                    for column in &columns {
+                                        if crate::database::is_checkbox(column) {
+                                            let mut checked = crate::database::cell_checked(
+                                                database.rows[row_index].cells.get(&column.id),
+                                            );
+                                            if ui.checkbox(&mut checked, "").changed() {
+                                                database.rows[row_index].cells.insert(
+                                                    column.id.clone(),
+                                                    serde_json::Value::Bool(checked),
+                                                );
+                                                changed = true;
+                                            }
+                                        } else {
+                                            let mut text = crate::database::cell_text(
+                                                database.rows[row_index].cells.get(&column.id),
+                                            );
+                                            let cell_id = ui.make_persistent_id((
+                                                "db-cell",
+                                                database.rows[row_index].id.clone(),
+                                                column.id.clone(),
+                                            ));
+                                            let response = ui.add(
+                                                egui::TextEdit::singleline(&mut text)
+                                                    .id(cell_id)
+                                                    .desired_width(110.0)
+                                                    .frame(egui::Frame::NONE),
+                                            );
+                                            if response.changed() {
+                                                database.rows[row_index].cells.insert(
+                                                    column.id.clone(),
+                                                    serde_json::Value::String(text),
+                                                );
+                                                changed = true;
+                                            }
+                                        }
+                                    }
+                                    if ui.small_button("×").on_hover_text("Delete row").clicked() {
+                                        remove_row = Some(row_index);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                });
+            if add_column {
+                let number = database.columns.len() + 1;
+                database.columns.push(crate::database::DbColumn {
+                    id: crate::database::fresh_id("col"),
+                    name: format!("Column {number}"),
+                    kind: "text".to_owned(),
+                    options: None,
+                    extra: serde_json::Map::new(),
+                });
+                changed = true;
+            }
+            if add_row {
+                let now = chrono::Utc::now().to_rfc3339();
+                database.rows.push(crate::database::DbRow {
+                    id: crate::database::fresh_id("row"),
+                    cells: std::collections::BTreeMap::new(),
+                    created_at: Some(now.clone()),
+                    updated_at: Some(now),
+                    extra: serde_json::Map::new(),
+                });
+                changed = true;
+            }
+            if let Some(index) = remove_row {
+                if index < database.rows.len() {
+                    database.rows.remove(index);
+                    changed = true;
+                }
+            }
+            if changed {
+                actions.push(EditorAction::UpdateDatabase {
+                    path: path.clone(),
+                    data: crate::database::to_json(&database),
+                });
+            }
+            ui.add_space(6.2);
         }
         "pageEmbed" => {
             let doc_id = attr_str(node, "docId").unwrap_or("");
@@ -8907,6 +9089,7 @@ mod tests {
         assert_eq!(toggle.children()[1].node_type, "paragraph");
         assert!(empty_block_node(SlashCommand::Table).is_none());
         assert!(empty_block_node(SlashCommand::PageEmbed).is_none());
+        assert!(empty_block_node(SlashCommand::Database).is_none());
     }
 
     #[test]

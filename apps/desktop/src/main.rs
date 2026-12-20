@@ -10,6 +10,7 @@
 mod app;
 mod brand;
 mod core_worker;
+mod database;
 mod editor;
 mod markdown;
 

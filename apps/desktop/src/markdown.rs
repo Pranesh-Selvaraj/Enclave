@@ -85,6 +85,59 @@ fn write_block(node: &ProseMirrorNode, depth: usize, out: &mut String) {
             }
             out.push_str("</details>\n\n");
         }
+        "database" => {
+            let Some(database) = attr_text(node, "data")
+                .is_empty()
+                .then_some(())
+                .and(None)
+                .or_else(|| {
+                    let raw = attr_text(node, "data");
+                    crate::database::parse(&raw)
+                })
+            else {
+                return;
+            };
+            if database.columns.is_empty() {
+                return;
+            }
+            let clean = |value: String| value.replace('|', "\\|").replace('\n', " ");
+            out.push('|');
+            for column in &database.columns {
+                out.push(' ');
+                out.push_str(&clean(if column.name.trim().is_empty() {
+                    "Column".to_owned()
+                } else {
+                    column.name.clone()
+                }));
+                out.push_str(" |");
+            }
+            out.push('\n');
+            out.push('|');
+            for _ in &database.columns {
+                out.push_str(" --- |");
+            }
+            out.push('\n');
+            for row in &database.rows {
+                out.push('|');
+                for column in &database.columns {
+                    let value = row.cells.get(&column.id);
+                    let text = if crate::database::is_checkbox(column) {
+                        if crate::database::cell_checked(value) {
+                            "x".to_owned()
+                        } else {
+                            String::new()
+                        }
+                    } else {
+                        crate::database::cell_text(value)
+                    };
+                    out.push(' ');
+                    out.push_str(&clean(text));
+                    out.push_str(" |");
+                }
+                out.push('\n');
+            }
+            out.push('\n');
+        }
         "pageEmbed" => {
             let title = attr_text(node, "title");
             out.push_str("[[");
@@ -881,6 +934,23 @@ mod tests {
             }],
         };
         assert_eq!(to_markdown(&embed), "[[Linked page]]");
+
+        let database = ProseMirrorNode {
+            node_type: "database".to_owned(),
+            attrs: Some(serde_json::json!({
+                "data": r#"{"columns":[{"id":"c1","name":"Name","type":"text"},{"id":"c2","name":"Done","type":"checkbox"}],"rows":[{"id":"r1","cells":{"c1":"Ship it","c2":true}}]}"#,
+                "sourceId": ""
+            })),
+            content: None,
+            marks: None,
+            text: None,
+        };
+        let exported = to_markdown(&ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![database],
+        });
+        assert!(exported.contains("| Name | Done |"));
+        assert!(exported.contains("| Ship it | x |"));
     }
 
     #[test]

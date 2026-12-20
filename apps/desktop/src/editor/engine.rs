@@ -836,6 +836,60 @@ impl Editor {
         false
     }
 
+    /// Replace the current top-level block with a database atom carrying the
+    /// retired editor's JSON `data` attribute.
+    pub fn set_database(&mut self, data: &str) -> bool {
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        if index >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        self.doc.content[index] = database_node(data);
+        self.selection = Selection::caret(vec![index], 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Insert a database after a top-level block followed by a fresh paragraph.
+    pub fn insert_database_after(&mut self, after: usize, data: &str) -> bool {
+        if after >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        self.doc.content.insert(after + 1, database_node(data));
+        self.doc
+            .content
+            .insert(after + 2, ProseMirrorNode::paragraph(Vec::new()));
+        self.selection = Selection::caret(vec![after + 2], 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Update the JSON payload of a database block while preserving sibling
+    /// attributes such as a linked database's `sourceId`.
+    pub fn update_database(&mut self, path: &[usize], data: &str) -> bool {
+        let Some(node) = self.doc.node(path) else {
+            return false;
+        };
+        if node.node_type != "database" {
+            return false;
+        }
+        let before = self.snapshot();
+        let Some(node) = self.doc.node_mut(path) else {
+            return false;
+        };
+        let attrs = node.attrs.get_or_insert_with(|| json!({}));
+        if let Value::Object(map) = attrs {
+            map.insert("data".to_owned(), Value::String(data.to_owned()));
+        } else {
+            node.attrs = Some(json!({ "data": data }));
+        }
+        self.finish_edit(before);
+        true
+    }
+
     /// Insert a page-embed card after a top-level block, followed by a fresh
     /// empty paragraph. `pageEmbed` is an atom with `docId` and `title`.
     pub fn insert_page_embed(&mut self, after: usize, doc_id: &str, title: &str) -> bool {
@@ -1468,6 +1522,16 @@ impl Editor {
         rebuild_inline(target, merged);
         self.doc.remove_node(&next_path);
         true
+    }
+}
+
+fn database_node(data: &str) -> ProseMirrorNode {
+    ProseMirrorNode {
+        node_type: "database".to_owned(),
+        attrs: Some(json!({ "data": data, "sourceId": "" })),
+        content: None,
+        marks: None,
+        text: None,
     }
 }
 
@@ -2352,6 +2416,35 @@ mod tests {
         // The whole sequence is undoable.
         assert!(editor.undo());
         assert_eq!(editor.doc().content[0].node_type, "toggleBlock");
+    }
+
+    #[test]
+    fn databases_replace_insert_update_and_undo() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("intro", None),
+            ])],
+        });
+        assert!(editor.set_database("{\"columns\":[],\"rows\":[]}"));
+        assert_eq!(editor.doc().content.len(), 1);
+        assert_eq!(editor.doc().content[0].node_type, "database");
+        assert!(editor.update_database(&[0], "{\"columns\":[],\"rows\":[1]}"));
+        assert_eq!(
+            editor.doc().content[0]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("data"))
+                .and_then(Value::as_str),
+            Some("{\"columns\":[],\"rows\":[1]}")
+        );
+        assert!(!editor.update_database(&[1], "{}"));
+        assert!(editor.undo());
+        assert!(editor.insert_database_after(0, "{\"columns\":[],\"rows\":[]}"));
+        assert_eq!(editor.doc().content.len(), 3);
+        assert_eq!(editor.doc().content[1].node_type, "database");
+        assert_eq!(editor.doc().content[2].node_type, "paragraph");
+        assert_eq!(editor.selection().path, vec![2]);
     }
 
     #[test]
