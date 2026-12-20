@@ -123,8 +123,15 @@ same as the retired app's.
   element in the middle of the view. Sticky notes and text open the editor
   immediately; double-click any element to edit its text.
 - **Move and select:** click an element to select it (accent stroke), drag it to
-  move. Drag the empty canvas to pan. Scroll over the canvas to zoom around the
+  move. Dragging a frame also moves every element whose centre lies inside it.
+  Drag the empty canvas to pan. Scroll over the canvas to zoom around the
   pointer; **Fit** frames all elements.
+- **Additional elements:** **+ Arrow** draws an arrow between its two corners;
+  **+ Frame** creates a titled frame for grouping/presentation order;
+  **+ Page** creates an embed card and opens a page picker (double-click the
+  card to open that page, or right-click to choose another); **+ Mindmap** adds a
+  node and **Tab** on a selected node adds a connected child, laid out to the
+  right/below its siblings, with edges drawn to the parent.
 - **Delete:** select an element and press **Delete**/**Backspace**, use the
   **Delete** toolbar button, or right-click it and choose **Delete element**.
 - **Edit:** double-click an element, press the **Edit** toolbar button, or
@@ -137,8 +144,8 @@ same as the retired app's.
   retained.
 
 Elements use fixed default sizes and are placed from the toolbar; drag-to-create,
-resize handles, arrows, frames, page embeds, mind maps and presentation/PNG
-export are not implemented yet
+resize handles, mind-map child dragging/alignment, frame presentation mode and
+PNG export are not implemented yet
 ([#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238)).
 
 ## Split view

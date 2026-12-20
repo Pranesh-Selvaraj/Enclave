@@ -85,8 +85,9 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | --- | --- | --- |
 | Infinite whiteboard: pan/zoom/select | ✅ | Paper/Whiteboard toggle on each page; drag the canvas to pan, scroll to zoom, **Fit** frames the content, click to select, drag to move, Delete/Backspace removes |
 | Sticky notes, rectangles, ellipses, text | ✅ | Toolbar adds the four basic elements; sticky text auto-sizes, double-click any element to edit it, and the selection gets an accent stroke |
-| Drag-to-create/resize, arrows, frames, page embeds | 🟡 | Elements use fixed default sizes and toolbar placement; the retired app's drag-to-size creation and remaining element types are [`#238`](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
-| Mind maps (Tab child), drag/align | ⬜ | [`#238`](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Arrows, frames, page embeds | ✅ | Toolbar placement with fixed defaults; arrowheads, titled frame with child containment on drag, embed page picker + double-click open; compatible `arrow`/`frame`/`embed` elements |
+| Drag-to-create/resize handles | 🟡 | Fixed default sizes and toolbar placement; drag-to-size creation and resize handles [`#238`](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Mind maps (Tab child), drag/align | 🟡 | `mm-node` elements, Tab adds right/below child, parent edges and text-based auto-width; moving a parent does not carry children and alignment controls are pending [`#238`](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 | Presentation mode, PNG export | ⬜ | [`#238`](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 | Whiteboard layout persisted per page | ✅ | One `whiteboard` block per document (`{docId}-whiteboard`, sort 1), block-JSON v1 compatible with the retired app; view mode resets to Paper on open |
 | Backlink graph, zoom/pan/focus | ✅ | Sidebar **Graph** and palette **Graph view**: active pages as nodes, `[[title]]` references as undirected edges, deterministic force layout, hover link highlight, click-to-open, drag pan, pointer-anchored zoom, Fit and Refresh; first 150 pages by title, archived excluded |

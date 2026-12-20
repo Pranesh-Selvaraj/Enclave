@@ -150,6 +150,7 @@ pub struct EnclaveApp {
     whiteboard_selected: Option<String>,
     whiteboard_drag: Option<WhiteboardDrag>,
     whiteboard_edit: Option<WhiteboardEdit>,
+    whiteboard_embed_picker: Option<(String, String)>,
     whiteboard_fit_requested: bool,
     whiteboard_edit_focus: bool,
     pending_whiteboard_save: Option<(String, String)>,
@@ -293,6 +294,7 @@ impl EnclaveApp {
             whiteboard_selected: None,
             whiteboard_drag: None,
             whiteboard_edit: None,
+            whiteboard_embed_picker: None,
             whiteboard_fit_requested: false,
             whiteboard_edit_focus: false,
             pending_whiteboard_save: None,
@@ -681,6 +683,7 @@ impl EnclaveApp {
         self.whiteboard_dirty = false;
         self.whiteboard_selected = None;
         self.whiteboard_edit_focus = false;
+        self.whiteboard_embed_picker = None;
         self.slash = None;
         self.focused_rect = None;
         self.block_rects.clear();
@@ -723,6 +726,7 @@ impl EnclaveApp {
         self.whiteboard_dirty = false;
         self.whiteboard_selected = None;
         self.whiteboard_edit_focus = false;
+        self.whiteboard_embed_picker = None;
         self.slash = None;
         self.focused_rect = None;
         self.block_rects.clear();
@@ -1726,6 +1730,7 @@ impl EnclaveApp {
                 self.whiteboard_drag = None;
                 self.whiteboard_edit = None;
                 self.whiteboard_edit_focus = false;
+                self.whiteboard_embed_picker = None;
                 self.whiteboard_fit_requested = !self.whiteboard.is_empty();
                 self.editor = match doc_json {
                     Some(json) => match Editor::from_json_str(&json) {
@@ -1863,6 +1868,7 @@ impl EnclaveApp {
                 self.whiteboard_dirty = false;
                 self.whiteboard_selected = None;
                 self.whiteboard_edit_focus = false;
+                self.whiteboard_embed_picker = None;
                 self.slash = None;
                 self.clear_secrets();
                 self.clear_mnemonic();
@@ -3746,49 +3752,55 @@ impl EnclaveApp {
         let mut fit = false;
         let mut zoom_in = false;
         let mut zoom_out = false;
-        ui.horizontal(|ui| {
-            if ui.button("+ Sticky").clicked() {
-                add = Some("sticky");
-            }
-            if ui.button("+ Rect").clicked() {
-                add = Some("rect");
-            }
-            if ui.button("+ Ellipse").clicked() {
-                add = Some("ellipse");
-            }
-            if ui.button("+ Text").clicked() {
-                add = Some("text");
-            }
-            ui.separator();
-            if ui.button("Fit").clicked() {
-                fit = true;
-            }
-            if ui.small_button("−").clicked() {
-                zoom_out = true;
-            }
-            ui.label(format!("{:.0}%", self.whiteboard_zoom * 100.0));
-            if ui.small_button("+").clicked() {
-                zoom_in = true;
+        ui.horizontal_wrapped(|ui| {
+            for (label, kind) in [
+                ("+ Sticky", "sticky"),
+                ("+ Rect", "rect"),
+                ("+ Ellipse", "ellipse"),
+                ("+ Arrow", "arrow"),
+                ("+ Text", "text"),
+                ("+ Frame", "frame"),
+                ("+ Page", "embed"),
+                ("+ Mindmap", "mm-node"),
+            ] {
+                if ui.button(label).clicked() {
+                    add = Some(kind);
+                }
             }
             ui.separator();
-            if ui
-                .add_enabled(
-                    self.whiteboard_selected.is_some(),
-                    egui::Button::new("Edit"),
-                )
-                .clicked()
-            {
-                edit_selected = true;
-            }
-            if ui
-                .add_enabled(
-                    self.whiteboard_selected.is_some(),
-                    egui::Button::new("Delete"),
-                )
-                .clicked()
-            {
-                delete = true;
-            }
+            ui.horizontal(|ui| {
+                if ui.button("Fit").clicked() {
+                    fit = true;
+                }
+                if ui.small_button("−").clicked() {
+                    zoom_out = true;
+                }
+                ui.label(format!("{:.0}%", self.whiteboard_zoom * 100.0));
+                if ui.small_button("+").clicked() {
+                    zoom_in = true;
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        self.whiteboard_selected.is_some(),
+                        egui::Button::new("Edit"),
+                    )
+                    .clicked()
+                {
+                    edit_selected = true;
+                }
+                if ui
+                    .add_enabled(
+                        self.whiteboard_selected.is_some(),
+                        egui::Button::new("Delete"),
+                    )
+                    .clicked()
+                {
+                    delete = true;
+                }
+            });
         });
 
         if zoom_in {
@@ -3845,8 +3857,13 @@ impl EnclaveApp {
                 .iter()
                 .rev()
                 .find(|element| {
-                    whiteboard_rect(element, rect.min, self.whiteboard_pan, self.whiteboard_zoom)
-                        .contains(point)
+                    whiteboard_hit(
+                        element,
+                        point,
+                        rect.min,
+                        self.whiteboard_pan,
+                        self.whiteboard_zoom,
+                    )
                 })
                 .map(|element| element.id.clone())
         });
@@ -3858,7 +3875,29 @@ impl EnclaveApp {
             if let Some(point) = pointer {
                 if let Some(id) = hit.clone() {
                     self.whiteboard_selected = Some(id.clone());
-                    self.whiteboard_drag = Some(WhiteboardDrag::Element { id, last: point });
+                    let captured = self
+                        .whiteboard
+                        .iter()
+                        .find(|element| element.id == id && element.kind == "frame")
+                        .map(|frame| {
+                            self.whiteboard
+                                .iter()
+                                .filter(|other| {
+                                    other.id != frame.id
+                                        && other.kind != "frame"
+                                        && whiteboard_center_inside(other, frame)
+                                })
+                                .map(|other| {
+                                    (other.id.clone(), other.x - frame.x, other.y - frame.y)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    self.whiteboard_drag = Some(WhiteboardDrag::Element {
+                        id,
+                        last: point,
+                        captured,
+                    });
                 } else {
                     self.whiteboard_selected = None;
                     self.whiteboard_drag = Some(WhiteboardDrag::Pan { last: point });
@@ -3873,13 +3912,29 @@ impl EnclaveApp {
                             self.whiteboard_pan += point - *last;
                             *last = point;
                         }
-                        WhiteboardDrag::Element { id, last } => {
+                        WhiteboardDrag::Element { id, last, captured } => {
                             let delta = (point - *last) / self.whiteboard_zoom;
+                            let mut frame_position = None;
                             if let Some(element) =
                                 self.whiteboard.iter_mut().find(|element| &element.id == id)
                             {
                                 element.x += delta.x;
                                 element.y += delta.y;
+                                if element.kind == "frame" {
+                                    frame_position = Some((element.x, element.y));
+                                }
+                            }
+                            if let Some((frame_x, frame_y)) = frame_position {
+                                for (child_id, offset_x, offset_y) in captured.clone() {
+                                    if let Some(child) = self
+                                        .whiteboard
+                                        .iter_mut()
+                                        .find(|element| element.id == child_id)
+                                    {
+                                        child.x = frame_x + offset_x;
+                                        child.y = frame_y + offset_y;
+                                    }
+                                }
                             }
                             *last = point;
                             self.whiteboard_dirty = true;
@@ -3902,12 +3957,29 @@ impl EnclaveApp {
             if let Some(point) = pointer.filter(|point| rect.contains(*point)) {
                 if let Some(id) = hit.clone() {
                     if let Some(element) = self.whiteboard.iter().find(|element| element.id == id) {
+                        let kind = element.kind.clone();
+                        let text = element.text.clone();
+                        let doc_id = element
+                            .extra
+                            .get("docId")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
                         self.whiteboard_selected = Some(id.clone());
-                        self.whiteboard_edit = Some(WhiteboardEdit {
-                            id,
-                            text: element.text.clone(),
-                        });
-                        self.whiteboard_edit_focus = true;
+                        match kind.as_str() {
+                            "embed" => {
+                                if doc_id.is_empty() {
+                                    self.whiteboard_embed_picker = Some((id, String::new()));
+                                } else {
+                                    self.open_page_request = Some(doc_id);
+                                }
+                            }
+                            "arrow" => {}
+                            _ => {
+                                self.whiteboard_edit = Some(WhiteboardEdit { id, text });
+                                self.whiteboard_edit_focus = true;
+                            }
+                        }
                     }
                 } else {
                     let world = (point - rect.min - self.whiteboard_pan) / self.whiteboard_zoom;
@@ -3951,7 +4023,18 @@ impl EnclaveApp {
         response.context_menu(|ui| {
             if let Some(id) = hit.clone().or_else(|| self.whiteboard_selected.clone()) {
                 self.whiteboard_selected = Some(id.clone());
-                if ui.button("Edit text").clicked() {
+                let kind = self
+                    .whiteboard
+                    .iter()
+                    .find(|element| element.id == id)
+                    .map(|element| element.kind.clone())
+                    .unwrap_or_default();
+                if kind == "embed" {
+                    if ui.button("Choose page…").clicked() {
+                        self.whiteboard_embed_picker = Some((id.clone(), String::new()));
+                        ui.close();
+                    }
+                } else if kind != "arrow" && ui.button("Edit text").clicked() {
                     if let Some(element) = self.whiteboard.iter().find(|element| element.id == id) {
                         self.whiteboard_edit = Some(WhiteboardEdit {
                             id: id.clone(),
@@ -3974,6 +4057,58 @@ impl EnclaveApp {
         let canvas_focused = ui
             .ctx()
             .memory(|memory| memory.focused() == Some(response.id));
+        if canvas_focused
+            && self.whiteboard_edit.is_none()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+        {
+            if let Some(parent_id) = self.whiteboard_selected.clone() {
+                let parent = self
+                    .whiteboard
+                    .iter()
+                    .find(|element| element.id == parent_id && element.kind == "mm-node")
+                    .cloned();
+                if let Some(parent) = parent {
+                    let siblings: Vec<&WhiteboardElement> = self
+                        .whiteboard
+                        .iter()
+                        .filter(|element| {
+                            element.kind == "mm-node"
+                                && element
+                                    .extra
+                                    .get("parentId")
+                                    .and_then(serde_json::Value::as_str)
+                                    == Some(parent.id.as_str())
+                        })
+                        .collect();
+                    let (x, y) = mindmap_child_position(&parent, &siblings);
+                    let mut extra = serde_json::Map::new();
+                    extra.insert(
+                        "parentId".to_owned(),
+                        serde_json::Value::String(parent.id.clone()),
+                    );
+                    let element = WhiteboardElement {
+                        id: whiteboard_id(),
+                        kind: "mm-node".to_owned(),
+                        x,
+                        y,
+                        w: 140.0,
+                        h: 44.0,
+                        text: "Idea".to_owned(),
+                        extra,
+                    };
+                    let id = element.id.clone();
+                    self.whiteboard.push(element);
+                    self.whiteboard_selected = Some(id.clone());
+                    self.whiteboard_edit = Some(WhiteboardEdit {
+                        id,
+                        text: "Idea".to_owned(),
+                    });
+                    self.whiteboard_edit_focus = true;
+                    self.whiteboard_dirty = true;
+                    self.whiteboard_last_edit = Some(Instant::now());
+                }
+            }
+        }
         if canvas_focused
             && self.whiteboard_edit.is_none()
             && ui.input(|input| {
@@ -4004,11 +4139,17 @@ impl EnclaveApp {
             }
         }
         if let Some(kind) = add {
-            let center = (rect.center() - rect.min - self.whiteboard_pan) / self.whiteboard_zoom;
-            let (w, h) = match kind {
-                "sticky" => (180.0, 120.0),
-                "text" => (200.0, 30.0),
-                _ => (160.0, 100.0),
+            let cascade = (self.whiteboard.len() % 8) as f32 * 24.0;
+            let center = (rect.center() - rect.min - self.whiteboard_pan) / self.whiteboard_zoom
+                + egui::vec2(cascade, cascade);
+            let (w, h, text) = match kind {
+                "sticky" => (180.0, 120.0, "New note".to_owned()),
+                "text" => (200.0, 30.0, String::new()),
+                "arrow" => (140.0, 0.0, String::new()),
+                "frame" => (400.0, 240.0, "Frame".to_owned()),
+                "embed" => (220.0, 56.0, String::new()),
+                "mm-node" => (140.0, 44.0, "Idea".to_owned()),
+                _ => (160.0, 100.0, String::new()),
             };
             let element = WhiteboardElement {
                 id: whiteboard_id(),
@@ -4017,18 +4158,15 @@ impl EnclaveApp {
                 y: center.y - h / 2.0,
                 w,
                 h,
-                text: if kind == "sticky" {
-                    "New note".to_owned()
-                } else {
-                    String::new()
-                },
+                text: text.clone(),
                 extra: serde_json::Map::new(),
             };
             let id = element.id.clone();
-            let text = element.text.clone();
             self.whiteboard.push(element);
             self.whiteboard_selected = Some(id.clone());
-            if matches!(kind, "sticky" | "text") {
+            if kind == "embed" {
+                self.whiteboard_embed_picker = Some((id, String::new()));
+            } else if matches!(kind, "sticky" | "text" | "mm-node") {
                 self.whiteboard_edit = Some(WhiteboardEdit { id, text });
                 self.whiteboard_edit_focus = true;
             }
@@ -4038,6 +4176,31 @@ impl EnclaveApp {
 
         let zoom = self.whiteboard_zoom;
         let pan = self.whiteboard_pan;
+        for element in &self.whiteboard {
+            if element.kind != "mm-node" {
+                continue;
+            }
+            let Some(parent_id) = element
+                .extra
+                .get("parentId")
+                .and_then(serde_json::Value::as_str)
+            else {
+                continue;
+            };
+            let Some(parent) = self
+                .whiteboard
+                .iter()
+                .find(|candidate| candidate.id == parent_id && candidate.kind == "mm-node")
+            else {
+                continue;
+            };
+            let parent_rect = whiteboard_rect(parent, rect.min, pan, zoom);
+            let child_rect = whiteboard_rect(element, rect.min, pan, zoom);
+            painter.line_segment(
+                [parent_rect.right_center(), child_rect.left_center()],
+                egui::Stroke::new(1.5, ui.muted().gamma_multiply(0.7)),
+            );
+        }
         for element in &self.whiteboard {
             let element_rect = whiteboard_rect(element, rect.min, pan, zoom);
             let selected = self.whiteboard_selected.as_deref() == Some(element.id.as_str());
@@ -4091,6 +4254,93 @@ impl EnclaveApp {
                         ui.paper(),
                     );
                 }
+                "arrow" => {
+                    let end = element_rect.min + element_rect.size();
+                    let start = element_rect.min;
+                    let stroke = egui::Stroke::new(2.5, ui.accent());
+                    painter.line_segment([start, end], stroke);
+                    let delta = end - start;
+                    if delta.length_sq() > 1.0 {
+                        let angle = delta.y.atan2(delta.x);
+                        let head = 10.0 * zoom;
+                        for offset in [-0.5_f32, 0.5_f32] {
+                            let head_pos = egui::pos2(
+                                end.x - head * (angle + offset).cos(),
+                                end.y - head * (angle + offset).sin(),
+                            );
+                            painter.line_segment([end, head_pos], stroke);
+                        }
+                    }
+                }
+                "frame" => {
+                    painter.rect_filled(element_rect, 8, ui.accent().gamma_multiply(0.08));
+                    painter.rect_stroke(
+                        element_rect,
+                        8,
+                        egui::Stroke::new(1.5, ui.accent().gamma_multiply(0.4)),
+                        egui::StrokeKind::Inside,
+                    );
+                    let title = if element.text.trim().is_empty() {
+                        "Frame"
+                    } else {
+                        element.text.trim()
+                    };
+                    let pill_width =
+                        (title.chars().count() as f32 * 6.5 * zoom + 16.0 * zoom).max(40.0 * zoom);
+                    let pill = egui::Rect::from_min_size(
+                        element_rect.min + egui::vec2(8.0 * zoom, 8.0 * zoom),
+                        egui::vec2(pill_width, (18.0 * zoom).max(14.0)),
+                    );
+                    painter.rect_filled(pill, 4, ui.accent());
+                    painter.text(
+                        pill.center(),
+                        egui::Align2::CENTER_CENTER,
+                        clip_text(title, 32),
+                        egui::FontId::new((11.0 * zoom).clamp(8.0, 15.0), crate::brand::semibold()),
+                        crate::brand::ON_ACCENT,
+                    );
+                }
+                "embed" => {
+                    painter.rect_filled(element_rect, 8, ui.surface());
+                    painter.rect_stroke(
+                        element_rect,
+                        8,
+                        egui::Stroke::new(1.0, ui.outline()),
+                        egui::StrokeKind::Inside,
+                    );
+                    let title = if element.text.trim().is_empty() {
+                        "Choose page…"
+                    } else {
+                        element.text.trim()
+                    };
+                    painter.text(
+                        element_rect.left_center() + egui::vec2(10.0 * zoom, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        format!("📄  {}", clip_text(title, 26)),
+                        egui::FontId::new(
+                            (13.0 * zoom).clamp(9.0, 18.0),
+                            egui::FontFamily::Proportional,
+                        ),
+                        ui.paper(),
+                    );
+                }
+                "mm-node" => {
+                    painter.rect_filled(element_rect, 8, ui.surface());
+                    painter.rect_stroke(
+                        element_rect,
+                        8,
+                        egui::Stroke::new(1.5, ui.accent()),
+                        egui::StrokeKind::Inside,
+                    );
+                    paint_whiteboard_text(
+                        ui,
+                        &painter,
+                        &element.text,
+                        element_rect.shrink(8.0 * zoom),
+                        13.0 * zoom,
+                        ui.paper(),
+                    );
+                }
                 _ => {
                     paint_whiteboard_text(
                         ui,
@@ -4103,8 +4353,13 @@ impl EnclaveApp {
                 }
             }
             if selected {
+                let selection_rect = if element.kind == "arrow" {
+                    element_rect.expand2(egui::vec2(4.0, 8.0))
+                } else {
+                    element_rect.expand(2.0)
+                };
                 painter.rect_stroke(
-                    element_rect.expand(2.0),
+                    selection_rect,
                     8,
                     egui::Stroke::new(2.0, ui.accent()),
                     egui::StrokeKind::Outside,
@@ -4157,11 +4412,99 @@ impl EnclaveApp {
                     .find(|element| element.id == edit.id)
                 {
                     element.text = edit.text;
+                    if element.kind == "mm-node" && !element.text.trim().is_empty() {
+                        element.w =
+                            ((element.text.chars().count() as f32 / 1.2) * 8.0 + 28.0).max(140.0);
+                    }
                 }
                 self.whiteboard_dirty = true;
                 self.whiteboard_last_edit = Some(Instant::now());
             } else if !cancel {
                 self.whiteboard_edit = Some(edit);
+            }
+        }
+
+        if let Some((element_id, mut query)) = self.whiteboard_embed_picker.take() {
+            let needle = query.trim().to_lowercase();
+            let pages: Vec<(String, String)> = self
+                .notes
+                .iter()
+                .filter(|note| needle.is_empty() || note.title.to_lowercase().contains(&needle))
+                .map(|note| {
+                    (
+                        note.id.clone(),
+                        if note.title.trim().is_empty() {
+                            "Untitled".to_owned()
+                        } else {
+                            note.title.clone()
+                        },
+                    )
+                })
+                .collect();
+            let mut chosen = None;
+            let mut cancel = false;
+            egui::Window::new("Embed a page")
+                .id(egui::Id::unique("whiteboard-embed-picker"))
+                .collapsible(false)
+                .resizable(false)
+                .default_width(320.0)
+                .show(ui.ctx(), |ui| {
+                    let search = ui.add(
+                        egui::TextEdit::singleline(&mut query)
+                            .id(egui::Id::unique("whiteboard-embed-search"))
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Search pages…"),
+                    );
+                    if ui.memory(|memory| memory.focused().is_none()) {
+                        search.request_focus();
+                    }
+                    if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                        if let Some((id, title)) = pages.first() {
+                            chosen = Some((id.clone(), title.clone()));
+                        }
+                    }
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            if pages.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("No matching pages.")
+                                        .size(11.5)
+                                        .color(ui.muted()),
+                                );
+                            }
+                            for (id, title) in &pages {
+                                if ui
+                                    .selectable_label(false, clip_text(title, 40))
+                                    .on_hover_text(title)
+                                    .clicked()
+                                {
+                                    chosen = Some((id.clone(), title.clone()));
+                                }
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if let Some((doc_id, title)) = chosen {
+                if let Some(element) = self
+                    .whiteboard
+                    .iter_mut()
+                    .find(|element| element.id == element_id)
+                {
+                    element.text = title;
+                    element
+                        .extra
+                        .insert("docId".to_owned(), serde_json::Value::String(doc_id));
+                    self.whiteboard_dirty = true;
+                    self.whiteboard_last_edit = Some(Instant::now());
+                }
+            } else if !cancel {
+                self.whiteboard_embed_picker = Some((element_id, query));
             }
         }
     }
@@ -8095,8 +8438,14 @@ struct WhiteboardEdit {
 }
 
 enum WhiteboardDrag {
-    Pan { last: egui::Pos2 },
-    Element { id: String, last: egui::Pos2 },
+    Pan {
+        last: egui::Pos2,
+    },
+    Element {
+        id: String,
+        last: egui::Pos2,
+        captured: Vec<(String, f32, f32)>,
+    },
 }
 
 fn whiteboard_id() -> String {
@@ -8117,6 +8466,61 @@ fn whiteboard_rect(
         origin + pan + egui::vec2(element.x * zoom, element.y * zoom),
         egui::vec2(element.w * zoom, element.h * zoom),
     )
+}
+
+fn whiteboard_center_inside(element: &WhiteboardElement, frame: &WhiteboardElement) -> bool {
+    let cx = element.x + element.w / 2.0;
+    let cy = element.y + element.h / 2.0;
+    cx >= frame.x && cx <= frame.x + frame.w && cy >= frame.y && cy <= frame.y + frame.h
+}
+
+fn whiteboard_distance_to_segment(point: egui::Pos2, start: egui::Pos2, end: egui::Pos2) -> f32 {
+    let delta = end - start;
+    let length_sq = delta.length_sq();
+    if length_sq <= f32::EPSILON {
+        return point.distance(start);
+    }
+    let t = ((point - start).dot(delta) / length_sq).clamp(0.0, 1.0);
+    point.distance(start + delta * t)
+}
+
+fn whiteboard_hit(
+    element: &WhiteboardElement,
+    point: egui::Pos2,
+    origin: egui::Pos2,
+    pan: egui::Vec2,
+    zoom: f32,
+) -> bool {
+    let rect = whiteboard_rect(element, origin, pan, zoom);
+    match element.kind.as_str() {
+        "arrow" => whiteboard_distance_to_segment(point, rect.min, rect.min + rect.size()) <= 9.0,
+        "ellipse" => {
+            let radius = rect.size() / 2.0;
+            if radius.x <= 1.0 || radius.y <= 1.0 {
+                return rect.contains(point);
+            }
+            let delta = (point - rect.center()) / radius;
+            delta.x * delta.x + delta.y * delta.y <= 1.0
+        }
+        _ => rect.contains(point),
+    }
+}
+
+fn mindmap_child_position(
+    parent: &WhiteboardElement,
+    siblings: &[&WhiteboardElement],
+) -> (f32, f32) {
+    let x = parent.x + parent.w + 24.0;
+    let y = if siblings.is_empty() {
+        parent.y
+    } else {
+        siblings
+            .iter()
+            .map(|sibling| sibling.y + sibling.h)
+            .fold(f32::NEG_INFINITY, f32::max)
+            + 24.0
+    };
+    (x, y)
 }
 
 fn whiteboard_bounds(elements: &[WhiteboardElement]) -> Option<egui::Rect> {
@@ -10540,6 +10944,67 @@ mod tests {
 
         let (_, empty) = block_drag_preview(&ProseMirrorNode::paragraph(vec![]));
         assert_eq!(empty, "Empty block");
+    }
+
+    #[test]
+    fn whiteboard_layout_helpers_measure_frames_and_mindmaps() {
+        let frame = WhiteboardElement {
+            id: "frame".to_owned(),
+            kind: "frame".to_owned(),
+            x: 0.0,
+            y: 0.0,
+            w: 400.0,
+            h: 240.0,
+            text: String::new(),
+            extra: serde_json::Map::new(),
+        };
+        let inside = WhiteboardElement {
+            id: "inside".to_owned(),
+            kind: "sticky".to_owned(),
+            x: 50.0,
+            y: 50.0,
+            w: 100.0,
+            h: 80.0,
+            text: String::new(),
+            extra: serde_json::Map::new(),
+        };
+        let outside = WhiteboardElement {
+            x: 380.0,
+            y: 200.0,
+            ..inside.clone()
+        };
+        assert!(whiteboard_center_inside(&inside, &frame));
+        assert!(!whiteboard_center_inside(&outside, &frame));
+        assert!(
+            whiteboard_distance_to_segment(
+                egui::pos2(5.0, 5.0),
+                egui::pos2(0.0, 0.0),
+                egui::pos2(10.0, 0.0)
+            ) < 8.0
+        );
+
+        let parent = WhiteboardElement {
+            id: "root".to_owned(),
+            kind: "mm-node".to_owned(),
+            x: 100.0,
+            y: 80.0,
+            w: 140.0,
+            h: 44.0,
+            text: "Root".to_owned(),
+            extra: serde_json::Map::new(),
+        };
+        assert_eq!(mindmap_child_position(&parent, &[]), (264.0, 80.0));
+        let sibling = WhiteboardElement {
+            id: "child".to_owned(),
+            kind: "mm-node".to_owned(),
+            x: 264.0,
+            y: 80.0,
+            w: 140.0,
+            h: 44.0,
+            text: String::new(),
+            extra: serde_json::Map::new(),
+        };
+        assert_eq!(mindmap_child_position(&parent, &[&sibling]), (264.0, 148.0));
     }
 
     #[test]
