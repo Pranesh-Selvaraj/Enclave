@@ -182,6 +182,9 @@ pub fn set_column_type(data: &mut DbData, column_index: usize, kind: &str) -> bo
         return false;
     }
     column.kind = kind.to_owned();
+    if matches!(kind, "select" | "multiSelect") {
+        column.options.get_or_insert_with(Vec::new);
+    }
     let column_id = column.id.clone();
     for row in &mut data.rows {
         if let Some(value) = row.cells.get(&column_id).cloned() {
@@ -207,6 +210,179 @@ pub fn remove_column(data: &mut DbData, column_index: usize) -> bool {
         row.cells.remove(&column_id);
     }
     true
+}
+
+pub fn filters(data: &DbData) -> BTreeMap<String, String> {
+    data.extra
+        .get("filters")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(key, value)| {
+                    value.as_str().map(|text| (key.clone(), text.to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn set_filter(data: &mut DbData, col_id: &str, query: &str) {
+    let filters = data
+        .extra
+        .entry("filters".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !filters.is_object() {
+        *filters = Value::Object(Map::new());
+    }
+    if let Value::Object(map) = filters {
+        if query.trim().is_empty() {
+            map.remove(col_id);
+        } else {
+            map.insert(col_id.to_owned(), Value::String(query.to_owned()));
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn add_select_option(data: &mut DbData, column_index: usize, name: &str) -> bool {
+    let name = name.trim();
+    let Some(column) = data.columns.get_mut(column_index) else {
+        return false;
+    };
+    if !matches!(column.kind.as_str(), "select" | "multiSelect") || name.is_empty() {
+        return false;
+    }
+    let options = column.options.get_or_insert_with(Vec::new);
+    if options.iter().any(|existing| existing == name) {
+        return false;
+    }
+    options.push(name.to_owned());
+    true
+}
+
+pub fn remove_select_option(data: &mut DbData, column_index: usize, option: &str) -> bool {
+    let Some(column) = data.columns.get_mut(column_index) else {
+        return false;
+    };
+    let Some(options) = column.options.as_mut() else {
+        return false;
+    };
+    let before = options.len();
+    options.retain(|existing| existing != option);
+    if options.len() == before {
+        return false;
+    }
+    let column_id = column.id.clone();
+    for row in &mut data.rows {
+        match row.cells.get(&column_id) {
+            Some(Value::String(value)) if value == option => {
+                row.cells
+                    .insert(column_id.clone(), Value::String(String::new()));
+            }
+            Some(Value::Array(items)) => {
+                let filtered: Vec<Value> = items
+                    .iter()
+                    .filter(|item| item.as_str() != Some(option))
+                    .cloned()
+                    .collect();
+                row.cells.insert(column_id.clone(), Value::Array(filtered));
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+pub fn set_column_options(data: &mut DbData, column_index: usize, options: Vec<String>) -> bool {
+    let Some(column) = data.columns.get_mut(column_index) else {
+        return false;
+    };
+    let mut cleaned: Vec<String> = Vec::new();
+    for option in options {
+        let option = option.trim().to_owned();
+        if !option.is_empty() && !cleaned.contains(&option) {
+            cleaned.push(option);
+        }
+    }
+    column.options = Some(cleaned.clone());
+    let column_id = column.id.clone();
+    for row in &mut data.rows {
+        match row.cells.get(&column_id) {
+            Some(Value::String(value)) if !cleaned.contains(value) => {
+                row.cells
+                    .insert(column_id.clone(), Value::String(String::new()));
+            }
+            Some(Value::Array(items)) => {
+                let kept: Vec<Value> = items
+                    .iter()
+                    .filter(|item| {
+                        item.as_str()
+                            .is_some_and(|text| cleaned.iter().any(|o| o == text))
+                    })
+                    .cloned()
+                    .collect();
+                row.cells.insert(column_id.clone(), Value::Array(kept));
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+pub fn with_column_options(
+    data_json: &str,
+    column_id: &str,
+    options: Vec<String>,
+) -> Option<String> {
+    let mut data = parse(data_json)?;
+    let index = data
+        .columns
+        .iter()
+        .position(|column| column.id == column_id)?;
+    set_column_options(&mut data, index, options);
+    Some(to_json(&data))
+}
+
+pub fn select_cell_value(
+    data: &mut DbData,
+    row_index: usize,
+    column_index: usize,
+    option: &str,
+    multi: bool,
+) {
+    let Some(column) = data.columns.get(column_index) else {
+        return;
+    };
+    let column_id = column.id.clone();
+    let Some(row) = data.rows.get_mut(row_index) else {
+        return;
+    };
+    if !multi {
+        row.cells
+            .insert(column_id, Value::String(option.to_owned()));
+        return;
+    }
+    let mut values: Vec<String> = row
+        .cells
+        .get(&column_id)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(position) = values.iter().position(|value| value == option) {
+        values.remove(position);
+    } else {
+        values.push(option.to_owned());
+    }
+    row.cells.insert(
+        column_id,
+        Value::Array(values.into_iter().map(Value::String).collect()),
+    );
 }
 
 pub fn sort_spec(data: &DbData) -> Option<(String, bool)> {
@@ -267,7 +443,27 @@ pub fn ensure_kanban_group(data: &mut DbData) -> bool {
 }
 
 pub fn display_order(data: &DbData) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..data.rows.len()).collect();
+    let active_filters: Vec<(String, String)> = filters(data)
+        .into_iter()
+        .filter(|(_, query)| !query.trim().is_empty())
+        .map(|(col_id, query)| (col_id, query.to_lowercase()))
+        .collect();
+    let mut order: Vec<usize> = (0..data.rows.len())
+        .filter(|&row_index| {
+            active_filters.iter().all(|(col_id, query)| {
+                let Some(column) = data.columns.iter().find(|column| &column.id == col_id) else {
+                    return true;
+                };
+                let value = data.rows[row_index].cells.get(col_id);
+                let searchable = if is_checkbox(column) {
+                    cell_checked(value).to_string()
+                } else {
+                    cell_text(value)
+                };
+                searchable.to_lowercase().contains(query)
+            })
+        })
+        .collect();
     let Some((col_id, descending)) = sort_spec(data) else {
         return order;
     };
@@ -301,6 +497,69 @@ pub fn display_order(data: &DbData) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filters_and_select_options_round_trip() {
+        let mut data = default_data();
+        let column_id = data.columns[0].id.clone();
+        data.columns[0].kind = "select".to_owned();
+        data.columns[0].options = Some(vec!["Todo".to_owned(), "Done".to_owned()]);
+        data.rows[0]
+            .cells
+            .insert(column_id.clone(), Value::String("Done".to_owned()));
+        data.rows.push(DbRow {
+            id: "r2".to_owned(),
+            cells: [(column_id.clone(), Value::String("Todo".to_owned()))]
+                .into_iter()
+                .collect(),
+            ..DbRow::default()
+        });
+
+        set_filter(&mut data, &column_id, "do");
+        assert_eq!(
+            filters(&data).get(&column_id).map(String::as_str),
+            Some("do")
+        );
+        assert_eq!(display_order(&data), vec![0, 1]);
+        set_filter(&mut data, &column_id, "done");
+        assert_eq!(display_order(&data), vec![0]);
+        set_filter(&mut data, &column_id, "");
+
+        assert!(add_select_option(&mut data, 0, "Doing"));
+        assert!(!add_select_option(&mut data, 0, "Doing"));
+        assert!(!add_select_option(&mut data, 0, "  "));
+        select_cell_value(&mut data, 1, 0, "Doing", false);
+        assert_eq!(
+            data.rows[1].cells.get(&column_id),
+            Some(&Value::String("Doing".to_owned()))
+        );
+        data.columns[0].kind = "multiSelect".to_owned();
+        select_cell_value(&mut data, 1, 0, "Todo", true);
+        select_cell_value(&mut data, 1, 0, "Doing", true);
+        assert_eq!(
+            data.rows[1].cells.get(&column_id),
+            Some(&Value::Array(vec![
+                Value::String("Todo".to_owned()),
+                Value::String("Doing".to_owned())
+            ]))
+        );
+        assert!(remove_select_option(&mut data, 0, "Todo"));
+        assert!(!remove_select_option(&mut data, 0, "Missing"));
+        assert_eq!(
+            data.rows[1].cells.get(&column_id),
+            Some(&Value::Array(vec![Value::String("Doing".to_owned())]))
+        );
+        assert!(set_column_options(
+            &mut data,
+            0,
+            vec!["Doing".to_owned(), "Doing".to_owned(), "  ".to_owned()]
+        ));
+        assert_eq!(data.columns[0].options, Some(vec!["Doing".to_owned()]));
+        assert_eq!(
+            data.rows[0].cells.get(&column_id),
+            Some(&Value::String(String::new()))
+        );
+    }
 
     #[test]
     fn sort_and_kanban_group_specs_live_in_extra_fields() {

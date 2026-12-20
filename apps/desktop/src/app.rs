@@ -167,6 +167,7 @@ pub struct EnclaveApp {
     markdown_focus: bool,
     markdown_copied: bool,
     bookmark_modal: Option<BookmarkModal>,
+    database_options_modal: Option<DatabaseOptionsModal>,
     page_embed_modal: Option<PageEmbedModal>,
     open_page_request: Option<String>,
     shortcuts_open: bool,
@@ -308,6 +309,7 @@ impl EnclaveApp {
             markdown_focus: false,
             markdown_copied: false,
             bookmark_modal: None,
+            database_options_modal: None,
             page_embed_modal: None,
             open_page_request: None,
             shortcuts_open: false,
@@ -623,6 +625,7 @@ impl EnclaveApp {
         self.markdown_error = None;
         self.markdown_copied = false;
         self.bookmark_modal = None;
+        self.database_options_modal = None;
         self.page_embed_modal = None;
         self.save_whiteboard();
         self.flush_title();
@@ -662,6 +665,7 @@ impl EnclaveApp {
         self.markdown_error = None;
         self.markdown_copied = false;
         self.bookmark_modal = None;
+        self.database_options_modal = None;
         self.page_embed_modal = None;
         self.active_folder = None;
         self.active_tag = None;
@@ -704,6 +708,7 @@ impl EnclaveApp {
         self.markdown_error = None;
         self.markdown_copied = false;
         self.bookmark_modal = None;
+        self.database_options_modal = None;
         self.page_embed_modal = None;
         self.page_icon.clear();
         self.page_cover.clear();
@@ -1323,6 +1328,7 @@ impl EnclaveApp {
         let mut changed = false;
         let mut edit_bookmark = None;
         let mut edit_embed = None;
+        let mut edit_options = None;
         for action in actions {
             changed |= match action {
                 EditorAction::Replace { path, text } => {
@@ -1374,6 +1380,28 @@ impl EnclaveApp {
                     false
                 }
                 EditorAction::UpdateDatabase { path, data } => editor.update_database(&path, &data),
+                EditorAction::EditDatabaseOptions { path, column_id } => {
+                    let database = editor
+                        .doc()
+                        .node(&path)
+                        .and_then(|node| attr_str(node, "data"))
+                        .and_then(crate::database::parse);
+                    if let Some(column) = database.as_ref().and_then(|database| {
+                        database
+                            .columns
+                            .iter()
+                            .find(|column| column.id == column_id)
+                    }) {
+                        edit_options = Some((
+                            path,
+                            column_id,
+                            column.name.clone(),
+                            column.options.clone().unwrap_or_default(),
+                            false,
+                        ));
+                    }
+                    false
+                }
                 EditorAction::EditBookmark(path) => {
                     if let Some(node) = editor.doc().node(&path) {
                         edit_bookmark = Some((
@@ -1411,6 +1439,9 @@ impl EnclaveApp {
         }
         if let Some(path) = edit_embed {
             self.open_page_embed_edit(path);
+        }
+        if let Some((path, column_id, name, options, split)) = edit_options {
+            self.open_database_options(path, column_id, name, options, split);
         }
     }
 
@@ -1763,7 +1794,7 @@ impl EnclaveApp {
                 self.markdown_error = None;
                 self.markdown_copied = false;
                 self.bookmark_modal = None;
-                self.page_embed_modal = None;
+                self.database_options_modal = None;
                 self.page_embed_modal = None;
                 self.folders.clear();
                 self.active_folder = None;
@@ -3363,6 +3394,7 @@ impl EnclaveApp {
             || self.graph_open
             || self.markdown_open
             || self.bookmark_modal.is_some()
+            || self.database_options_modal.is_some()
             || self.page_embed_modal.is_some()
             || self.block_insert.is_some()
             || self.slash.is_some()
@@ -4415,6 +4447,7 @@ impl EnclaveApp {
         let mut changed = false;
         let mut edit_bookmark = None;
         let mut edit_embed = None;
+        let mut edit_options = None;
         for action in actions {
             changed |= match action {
                 EditorAction::Replace { path, text } => {
@@ -4472,6 +4505,28 @@ impl EnclaveApp {
                     false
                 }
                 EditorAction::UpdateDatabase { path, data } => editor.update_database(&path, &data),
+                EditorAction::EditDatabaseOptions { path, column_id } => {
+                    let database = editor
+                        .doc()
+                        .node(&path)
+                        .and_then(|node| attr_str(node, "data"))
+                        .and_then(crate::database::parse);
+                    if let Some(column) = database.as_ref().and_then(|database| {
+                        database
+                            .columns
+                            .iter()
+                            .find(|column| column.id == column_id)
+                    }) {
+                        edit_options = Some((
+                            path,
+                            column_id,
+                            column.name.clone(),
+                            column.options.clone().unwrap_or_default(),
+                            true,
+                        ));
+                    }
+                    false
+                }
                 EditorAction::Tab { path, backwards } => {
                     editor.set_selection(Selection::caret(path, 0));
                     if editor.move_table_cell(backwards) {
@@ -4500,6 +4555,9 @@ impl EnclaveApp {
         }
         if let Some(path) = edit_embed {
             self.open_page_embed_edit_split(path);
+        }
+        if let Some((path, column_id, name, options, split)) = edit_options {
+            self.open_database_options(path, column_id, name, options, split);
         }
     }
 
@@ -4814,6 +4872,7 @@ impl EnclaveApp {
             || self.block_insert.is_some()
             || self.markdown_open
             || self.bookmark_modal.is_some()
+            || self.database_options_modal.is_some()
             || self.page_embed_modal.is_some()
         {
             return;
@@ -5039,6 +5098,191 @@ impl EnclaveApp {
             let path = editor.selection().path.clone();
             self.pending_focus = Some(path);
             self.mark_dirty();
+        }
+    }
+
+    fn open_database_options(
+        &mut self,
+        path: NodePath,
+        column_id: String,
+        column_name: String,
+        options: Vec<String>,
+        split: bool,
+    ) {
+        self.database_options_modal = Some(DatabaseOptionsModal {
+            path,
+            column_id,
+            column_name,
+            options,
+            new_option: String::new(),
+            split,
+            error: None,
+        });
+    }
+
+    fn database_options_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut modal) = self.database_options_modal.take() else {
+            return;
+        };
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            return;
+        }
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new("Column options")
+            .id(egui::Id::unique("database-options-modal"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(340.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Options for {}",
+                        if modal.column_name.trim().is_empty() {
+                            "column"
+                        } else {
+                            modal.column_name.as_str()
+                        }
+                    ))
+                    .size(11.5)
+                    .color(ui.muted()),
+                );
+                ui.add_space(4.0);
+                let mut remove = None;
+                if modal.options.is_empty() {
+                    ui.label(
+                        egui::RichText::new("No options yet.")
+                            .size(11.0)
+                            .color(ui.faint()),
+                    );
+                }
+                for (index, option) in modal.options.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(option).size(12.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button("×")
+                                .on_hover_text("Remove option")
+                                .clicked()
+                            {
+                                remove = Some(index);
+                            }
+                        });
+                    });
+                }
+                if let Some(index) = remove {
+                    modal.options.remove(index);
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut modal.new_option)
+                            .desired_width(180.0)
+                            .hint_text("New option…"),
+                    );
+                    let enter = response.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    if ui.button("Add").clicked() || enter {
+                        let option = modal.new_option.trim().to_owned();
+                        if !option.is_empty() && !modal.options.contains(&option) {
+                            modal.options.push(option);
+                            modal.new_option.clear();
+                            modal.error = None;
+                        }
+                        response.request_focus();
+                    }
+                });
+                if let Some(error) = &modal.error {
+                    ui.label(
+                        egui::RichText::new(error)
+                            .size(11.0)
+                            .color(ui.visuals().error_fg_color),
+                    );
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "Click a cell to pick an option; Save records one undo step.",
+                    )
+                    .size(10.0)
+                    .color(ui.faint()),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        save = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel {
+            return;
+        }
+        if !save {
+            self.database_options_modal = Some(modal);
+            return;
+        }
+        let replaced = if modal.split {
+            let Some(editor) = self.split_editor.as_mut() else {
+                return;
+            };
+            let data = editor
+                .doc()
+                .node(&modal.path)
+                .and_then(|node| attr_str(node, "data"))
+                .map(str::to_owned);
+            let Some(data) = data else {
+                modal.error = Some("That database could not be found.".to_owned());
+                self.database_options_modal = Some(modal);
+                return;
+            };
+            let Some(json) = crate::database::with_column_options(
+                &data,
+                &modal.column_id,
+                modal.options.clone(),
+            ) else {
+                modal.error = Some("Those options could not be applied.".to_owned());
+                self.database_options_modal = Some(modal);
+                return;
+            };
+            let replaced = editor.update_database(&modal.path, &json);
+            if replaced {
+                self.split_dirty = true;
+                self.split_last_edit = Some(Instant::now());
+            }
+            replaced
+        } else {
+            let Some(editor) = self.editor.as_mut() else {
+                return;
+            };
+            let data = editor
+                .doc()
+                .node(&modal.path)
+                .and_then(|node| attr_str(node, "data"))
+                .map(str::to_owned);
+            let Some(data) = data else {
+                modal.error = Some("That database could not be found.".to_owned());
+                self.database_options_modal = Some(modal);
+                return;
+            };
+            let Some(json) = crate::database::with_column_options(
+                &data,
+                &modal.column_id,
+                modal.options.clone(),
+            ) else {
+                modal.error = Some("Those options could not be applied.".to_owned());
+                self.database_options_modal = Some(modal);
+                return;
+            };
+            let replaced = editor.update_database(&modal.path, &json);
+            if replaced {
+                self.mark_dirty();
+            }
+            replaced
+        };
+        if !replaced {
+            modal.error = Some("Those options could not be applied.".to_owned());
+            self.database_options_modal = Some(modal);
         }
     }
 
@@ -5453,6 +5697,7 @@ impl EnclaveApp {
                 self.markdown_error = None;
                 self.markdown_copied = false;
                 self.bookmark_modal = None;
+                self.database_options_modal = None;
                 self.page_embed_modal = None;
                 self.page_embed_modal = None;
             } else {
@@ -5877,6 +6122,7 @@ impl EnclaveApp {
 
         self.block_insert_ui(ui.ctx());
         self.bookmark_modal_ui(ui.ctx());
+        self.database_options_ui(ui.ctx());
         self.page_embed_modal_ui(ui.ctx());
         self.markdown_source_ui(ui.ctx());
         self.mark_bubble_ui(ui.ctx());
@@ -6245,6 +6491,7 @@ enum EditorAction {
     OpenPageEmbed(String),
     EditPageEmbed(NodePath),
     UpdateDatabase { path: NodePath, data: String },
+    EditDatabaseOptions { path: NodePath, column_id: String },
     Tab { path: NodePath, backwards: bool },
 }
 
@@ -7510,6 +7757,16 @@ enum BookmarkTarget {
     Split { path: NodePath },
 }
 
+struct DatabaseOptionsModal {
+    path: NodePath,
+    column_id: String,
+    column_name: String,
+    options: Vec<String>,
+    new_option: String,
+    split: bool,
+    error: Option<String>,
+}
+
 struct BookmarkModal {
     target: BookmarkTarget,
     url: String,
@@ -8127,6 +8384,13 @@ fn render_block(
                 _ => "table",
             };
             let order = crate::database::display_order(&database);
+            let active_filters = crate::database::filters(&database);
+            let filter_state_id = ui.make_persistent_id(("db-filter-open", path.clone()));
+            let mut filter_open =
+                ui.data_mut(|data| data.get_temp::<bool>(filter_state_id).unwrap_or(false));
+            let has_filters = active_filters
+                .values()
+                .any(|query| !query.trim().is_empty());
             egui::Frame::new()
                 .fill(ui.surface())
                 .stroke(egui::Stroke::new(1.0, ui.outline()))
@@ -8141,14 +8405,24 @@ fn render_block(
                                     .strong()
                                     .color(ui.faint()),
                             );
-                            ui.label(
-                                egui::RichText::new(format!(
+                            let rows_summary = if order.len() == database.rows.len() {
+                                format!(
                                     "{} rows · {} columns",
                                     database.rows.len(),
                                     database.columns.len()
-                                ))
-                                .size(10.5)
-                                .color(ui.muted()),
+                                )
+                            } else {
+                                format!(
+                                    "{} shown · {} rows · {} columns",
+                                    order.len(),
+                                    database.rows.len(),
+                                    database.columns.len()
+                                )
+                            };
+                            ui.label(
+                                egui::RichText::new(rows_summary)
+                                    .size(10.5)
+                                    .color(ui.muted()),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -8158,6 +8432,24 @@ fn render_block(
                                     }
                                     if ui.small_button("+ Row").clicked() {
                                         add_row = true;
+                                    }
+                                    let active_filter_count = active_filters
+                                        .values()
+                                        .filter(|query| !query.trim().is_empty())
+                                        .count();
+                                    let filter_label = if active_filter_count > 0 {
+                                        format!("Filter ({active_filter_count})")
+                                    } else {
+                                        "Filter".to_owned()
+                                    };
+                                    if ui
+                                        .selectable_label(filter_open || has_filters, filter_label)
+                                        .clicked()
+                                    {
+                                        filter_open = !filter_open;
+                                        ui.data_mut(|data| {
+                                            data.insert_temp(filter_state_id, filter_open)
+                                        });
                                     }
                                 },
                             );
@@ -8236,6 +8528,47 @@ fn render_block(
                         });
                         ui.add_space(4.0);
                         let columns_snapshot = database.columns.clone();
+                        if filter_open || has_filters {
+                            ui.horizontal_wrapped(|ui| {
+                                for column in &columns_snapshot {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(if column.name.trim().is_empty() {
+                                                "Column"
+                                            } else {
+                                                column.name.as_str()
+                                            })
+                                            .size(9.0)
+                                            .color(ui.faint()),
+                                        );
+                                        let mut query = active_filters
+                                            .get(&column.id)
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        let input_id = ui.make_persistent_id((
+                                            "db-filter-input",
+                                            column.id.clone(),
+                                        ));
+                                        let response = ui.add(
+                                            egui::TextEdit::singleline(&mut query)
+                                                .id(input_id)
+                                                .desired_width(96.0)
+                                                .hint_text("Filter…")
+                                                .frame(egui::Frame::NONE),
+                                        );
+                                        if response.changed() {
+                                            crate::database::set_filter(
+                                                &mut database,
+                                                &column.id,
+                                                &query,
+                                            );
+                                            changed = true;
+                                        }
+                                    });
+                                }
+                            });
+                            ui.add_space(2.0);
+                        }
                         match view_mode {
                             "list" => {
                                 for &row_index in &order {
@@ -8595,6 +8928,21 @@ fn render_block(
                                                         {
                                                             column_type_request =
                                                                 Some((column_index, kind));
+                                                            ui.close();
+                                                        }
+                                                    }
+                                                    if matches!(
+                                                        current_kind.as_str(),
+                                                        "select" | "multiSelect"
+                                                    ) {
+                                                        ui.separator();
+                                                        if ui.button("Edit options…").clicked() {
+                                                            actions.push(
+                                                                EditorAction::EditDatabaseOptions {
+                                                                    path: path.clone(),
+                                                                    column_id: column_id.clone(),
+                                                                },
+                                                            );
                                                             ui.close();
                                                         }
                                                     }
@@ -9039,6 +9387,92 @@ fn database_cell_ui(
         return false;
     };
     let row_id = row.id.clone();
+    if matches!(column.kind.as_str(), "select" | "multiSelect") {
+        let multi = column.kind == "multiSelect";
+        let column_index = database
+            .columns
+            .iter()
+            .position(|candidate| candidate.id == column.id);
+        let Some(column_index) = column_index else {
+            return false;
+        };
+        let value = database.rows[row_index].cells.get(&column.id).cloned();
+        let mut current_text = if multi {
+            value
+                .as_ref()
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default()
+        } else {
+            crate::database::cell_text(value.as_ref())
+        };
+        let label = if current_text.trim().is_empty() {
+            "+".to_owned()
+        } else {
+            clip_text(&current_text, 16)
+        };
+        let options = column.options.clone().unwrap_or_default();
+        let mut changed_cell = false;
+        ui.menu_button(egui::RichText::new(label).size(11.5), |ui| {
+            if options.is_empty() {
+                ui.label(
+                    egui::RichText::new("No options yet")
+                        .size(10.0)
+                        .color(ui.muted()),
+                );
+            }
+            for option in &options {
+                let selected = if multi {
+                    value
+                        .as_ref()
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|items| {
+                            items
+                                .iter()
+                                .any(|item| item.as_str() == Some(option.as_str()))
+                        })
+                } else {
+                    current_text == *option
+                };
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(selected, option).clicked() {
+                        crate::database::select_cell_value(
+                            database,
+                            row_index,
+                            column_index,
+                            option,
+                            multi,
+                        );
+                        changed_cell = true;
+                        ui.close();
+                    }
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Remove option")
+                        .clicked()
+                    {
+                        crate::database::remove_select_option(database, column_index, option);
+                        current_text.clear();
+                        changed_cell = true;
+                        ui.close();
+                    }
+                });
+            }
+            ui.separator();
+            ui.label(
+                egui::RichText::new("Edit options from the column menu")
+                    .size(10.0)
+                    .color(ui.faint()),
+            );
+        });
+        return changed_cell;
+    }
     if crate::database::is_checkbox(column) {
         let mut checked = crate::database::cell_checked(row.cells.get(&column.id));
         if ui.checkbox(&mut checked, "").changed() {
