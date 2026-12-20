@@ -61,6 +61,20 @@ fn write_block(node: &ProseMirrorNode, depth: usize, out: &mut String) {
             out.push_str("```\n\n");
         }
         "bulletList" | "orderedList" | "taskList" => write_list(node, depth, out),
+        "bookmark" => {
+            let url = attr_text(node, "url");
+            let title = attr_text(node, "title");
+            let title = if title.trim().is_empty() {
+                url.clone()
+            } else {
+                title
+            };
+            out.push('[');
+            out.push_str(&title);
+            out.push_str("](");
+            out.push_str(&url);
+            out.push_str(")\n\n");
+        }
         "callout" => {
             let kind = attr_text(node, "type");
             let kind = match kind.to_lowercase().as_str() {
@@ -747,6 +761,21 @@ mod tests {
         let marks = text.marks.as_deref().expect("nested marks");
         assert!(marks.iter().any(|mark| mark.mark_type == "bold"));
         assert!(marks.iter().any(|mark| mark.mark_type == "italic"));
+
+        let bookmark = ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode {
+                node_type: "bookmark".to_owned(),
+                attrs: Some(serde_json::json!({
+                    "url": "https://example.com",
+                    "title": "Example"
+                })),
+                content: None,
+                marks: None,
+                text: None,
+            }],
+        };
+        assert_eq!(to_markdown(&bookmark), "[Example](https://example.com)");
     }
 
     #[test]

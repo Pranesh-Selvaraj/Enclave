@@ -760,6 +760,47 @@ impl Editor {
         false
     }
 
+    /// Insert a bookmark link card after a top-level block, followed by a new
+    /// empty paragraph for continued typing. Bookmarks are atom nodes with
+    /// `url` and `title` attributes, matching the retired editor.
+    pub fn insert_bookmark(&mut self, after: usize, url: &str, title: &str) -> bool {
+        if after >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        let bookmark = ProseMirrorNode {
+            node_type: "bookmark".to_owned(),
+            attrs: Some(json!({ "url": url, "title": title })),
+            content: None,
+            marks: None,
+            text: None,
+        };
+        self.doc.content.insert(after + 1, bookmark);
+        self.doc
+            .content
+            .insert(after + 2, ProseMirrorNode::paragraph(Vec::new()));
+        self.selection = Selection::caret(vec![after + 2], 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Update the URL/title of an existing bookmark card as one undoable edit.
+    pub fn update_bookmark(&mut self, path: &[usize], url: &str, title: &str) -> bool {
+        let Some(node) = self.doc.node(path) else {
+            return false;
+        };
+        if node.node_type != "bookmark" {
+            return false;
+        }
+        let before = self.snapshot();
+        let Some(node) = self.doc.node_mut(path) else {
+            return false;
+        };
+        node.attrs = Some(json!({ "url": url, "title": title }));
+        self.finish_edit(before);
+        true
+    }
+
     /// Replace the whole document (e.g. from Markdown source) as one undoable
     /// edit. The replacement must validate and keep at least one top-level
     /// block; the caret lands in the first text block.
@@ -2044,6 +2085,50 @@ mod tests {
         assert!(!editor.move_block_to(2));
         assert!(editor.undo());
         assert_eq!(editor.doc().content[0].inline_text(), "two");
+    }
+
+    #[test]
+    fn bookmarks_insert_update_and_undo() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("intro", None),
+            ])],
+        });
+        assert!(editor.insert_bookmark(0, "https://example.com", "Example"));
+        assert_eq!(editor.doc().content.len(), 3);
+        assert_eq!(editor.doc().content[1].node_type, "bookmark");
+        assert_eq!(editor.doc().content[2].node_type, "paragraph");
+        assert_eq!(editor.selection().path, vec![2]);
+        assert_eq!(
+            editor.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("title"))
+                .and_then(Value::as_str),
+            Some("Example")
+        );
+        assert!(editor.update_bookmark(&[1], "https://example.org", "Updated"));
+        assert_eq!(
+            editor.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("url"))
+                .and_then(Value::as_str),
+            Some("https://example.org")
+        );
+        assert!(!editor.update_bookmark(&[0], "https://example.org", "No"));
+        assert!(editor.undo());
+        assert_eq!(
+            editor.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("url"))
+                .and_then(Value::as_str),
+            Some("https://example.com")
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content.len(), 1);
     }
 
     #[test]

@@ -146,9 +146,12 @@ blockquotes, callouts (`> [!TYPE]`), horizontal rules, pipe tables and images
 (`![alt](src)`). The
 page title is not included in the Markdown body. Native file dialogs, HTML
 export, per-page file import/export, nested-list indentation preservation and
-language-tagged code fences are not implemented yet ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237),
-[#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)); paste from the
-system clipboard into the source field with Ctrl/Cmd+V.
+language-tagged code fences are not implemented yet
+([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237),
+[#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)). Bookmarks
+export as ordinary Markdown links, so re-applying that Markdown produces a
+linked paragraph rather than a bookmark card. Paste from the system clipboard
+into the source field with Ctrl/Cmd+V.
 
 ## Graph
 
@@ -199,6 +202,7 @@ engine. The canonical document shape is
   button.
 - **Paragraphs, headings, quotes, code blocks, callouts and rules** render and edit.
 - **Callouts:** insert a Callout from the slash menu (`/callout`) or a block grip's **Insert block** menu. The header chip shows the type icon and name; clicking it cycles Info → Tip → Warning → Danger, changing the tinted frame and accent. Callout JSON uses the retired editor's `callout` node with a `type` attribute; existing callouts stay compatible.
+- **Bookmarks:** choose **Bookmark** in the slash/insert block menu, enter a URL (or bare host such as `example.com`, which becomes `https://example.com`) and an optional title. The card shows a letter avatar, title, host, **Open** (default browser) and **Edit** buttons. Only `http://` and `https://` links open; no network metadata is fetched. Bookmarks use the retired editor's `bookmark` node with `url` and `title` attributes and insert followed by a fresh paragraph.
 - **Marks:** select text, then use **B**, *I*, **S** or `</>` in the bottom
   toolbar, or the floating bubble that appears above the selection.
 - **Task lists:** click the checkbox to toggle a task through the core.

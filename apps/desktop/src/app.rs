@@ -166,6 +166,7 @@ pub struct EnclaveApp {
     markdown_error: Option<String>,
     markdown_focus: bool,
     markdown_copied: bool,
+    bookmark_modal: Option<BookmarkModal>,
     search_focus_pending: bool,
     search_last_edit: Option<Instant>,
     search_sent: String,
@@ -284,6 +285,7 @@ impl EnclaveApp {
             markdown_error: None,
             markdown_focus: false,
             markdown_copied: false,
+            bookmark_modal: None,
             search_focus_pending: false,
             search_last_edit: None,
             search_sent: String::new(),
@@ -496,6 +498,7 @@ impl EnclaveApp {
         self.markdown_open = false;
         self.markdown_error = None;
         self.markdown_copied = false;
+        self.bookmark_modal = None;
         self.save_whiteboard();
         self.flush_title();
         self.save_before_switch();
@@ -530,6 +533,7 @@ impl EnclaveApp {
         self.markdown_open = false;
         self.markdown_error = None;
         self.markdown_copied = false;
+        self.bookmark_modal = None;
         self.active_folder = None;
         self.active_tag = None;
         self.page_icon.clear();
@@ -567,6 +571,7 @@ impl EnclaveApp {
         self.markdown_open = false;
         self.markdown_error = None;
         self.markdown_copied = false;
+        self.bookmark_modal = None;
         self.page_icon.clear();
         self.page_cover.clear();
         self.meta_open = false;
@@ -1148,6 +1153,7 @@ impl EnclaveApp {
             return;
         };
         let mut changed = false;
+        let mut edit_bookmark = None;
         for action in actions {
             changed |= match action {
                 EditorAction::Replace { path, text } => {
@@ -1189,6 +1195,16 @@ impl EnclaveApp {
                     editor.toggle_task()
                 }
                 EditorAction::CycleCallout(path) => editor.cycle_callout(&path),
+                EditorAction::EditBookmark(path) => {
+                    if let Some(node) = editor.doc().node(&path) {
+                        edit_bookmark = Some((
+                            path,
+                            attr_str(node, "url").unwrap_or("").to_owned(),
+                            attr_str(node, "title").unwrap_or("").to_owned(),
+                        ));
+                    }
+                    false
+                }
                 EditorAction::Tab { path, backwards } => {
                     editor.set_selection(Selection::caret(path, 0));
                     if editor.move_table_cell(backwards) {
@@ -1210,6 +1226,9 @@ impl EnclaveApp {
         }
         if changed {
             self.mark_dirty();
+        }
+        if let Some((path, url, title)) = edit_bookmark {
+            self.open_bookmark_edit(path, url, title);
         }
     }
 
@@ -1515,6 +1534,7 @@ impl EnclaveApp {
                 self.markdown_open = false;
                 self.markdown_error = None;
                 self.markdown_copied = false;
+                self.bookmark_modal = None;
                 self.folders.clear();
                 self.active_folder = None;
                 self.tags.clear();
@@ -2852,6 +2872,7 @@ impl EnclaveApp {
         if self.whiteboard_mode
             || self.graph_open
             || self.markdown_open
+            || self.bookmark_modal.is_some()
             || self.block_insert.is_some()
             || self.slash.is_some()
             || self.meta_open
@@ -2933,6 +2954,9 @@ impl EnclaveApp {
         editor.set_selection(Selection::caret(state.path.clone(), len));
         editor.replace_range(state.path.clone(), 0, len, "");
         editor.set_selection(Selection::caret(state.path.clone(), 0));
+        let bookmark_after = (command == SlashCommand::Bookmark)
+            .then(|| state.path.first().copied())
+            .flatten();
         let focus = match command {
             SlashCommand::Paragraph => {
                 editor.set_block_type("paragraph");
@@ -2970,6 +2994,7 @@ impl EnclaveApp {
                 editor.set_callout("info");
                 Some(editor.selection().path.clone())
             }
+            SlashCommand::Bookmark => None,
             SlashCommand::Table => {
                 editor.insert_table(2, 2);
                 Some(editor.selection().path.clone())
@@ -2977,6 +3002,9 @@ impl EnclaveApp {
         };
         self.pending_focus = focus;
         self.mark_dirty();
+        if let Some(after) = bookmark_after {
+            self.open_bookmark_new(after);
+        }
     }
 
     fn slash_ui(&mut self, ctx: &egui::Context) {
@@ -3947,6 +3975,7 @@ impl EnclaveApp {
             || self.tag_editor_note.is_some()
             || self.block_insert.is_some()
             || self.markdown_open
+            || self.bookmark_modal.is_some()
         {
             return;
         }
@@ -4162,6 +4191,131 @@ impl EnclaveApp {
         }
     }
 
+    fn open_bookmark_new(&mut self, after: usize) {
+        self.bookmark_modal = Some(BookmarkModal {
+            target: BookmarkTarget::New { after },
+            url: "https://".to_owned(),
+            title: String::new(),
+            error: None,
+            focus: true,
+        });
+    }
+
+    fn open_bookmark_edit(&mut self, path: NodePath, url: String, title: String) {
+        self.bookmark_modal = Some(BookmarkModal {
+            target: BookmarkTarget::Edit { path },
+            url,
+            title,
+            error: None,
+            focus: true,
+        });
+    }
+
+    fn bookmark_modal_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut modal) = self.bookmark_modal.take() else {
+            return;
+        };
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            return;
+        }
+        let editing = matches!(modal.target, BookmarkTarget::Edit { .. });
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new(if editing {
+            "Edit bookmark"
+        } else {
+            "Add bookmark"
+        })
+        .id(egui::Id::unique("bookmark-modal"))
+        .collapsible(false)
+        .resizable(false)
+        .default_width(430.0)
+        .show(ctx, |ui| {
+            ui.label("URL");
+            let url_response = ui.add(
+                egui::TextEdit::singleline(&mut modal.url)
+                    .id(egui::Id::unique("bookmark-url"))
+                    .desired_width(f32::INFINITY)
+                    .hint_text("https://example.com"),
+            );
+            if std::mem::take(&mut modal.focus) {
+                url_response.request_focus();
+            }
+            ui.label("Title (optional)");
+            ui.add(
+                egui::TextEdit::singleline(&mut modal.title)
+                    .id(egui::Id::unique("bookmark-title"))
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Taken from the link when left empty"),
+            );
+            if let Some(error) = &modal.error {
+                ui.label(
+                    egui::RichText::new(error)
+                        .size(11.0)
+                        .color(ui.visuals().error_fg_color),
+                );
+            }
+            if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                save = true;
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .button(if editing { "Save" } else { "Add bookmark" })
+                    .clicked()
+                {
+                    save = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if cancel {
+            return;
+        }
+        if !save {
+            self.bookmark_modal = Some(modal);
+            return;
+        }
+        let url = match normalize_bookmark_url(&modal.url) {
+            Ok(url) => url,
+            Err(error) => {
+                modal.error = Some(error);
+                self.bookmark_modal = Some(modal);
+                return;
+            }
+        };
+        let title = modal.title.trim().to_owned();
+        match modal.target.clone() {
+            BookmarkTarget::New { after } => {
+                let focus = self.editor.as_mut().and_then(|editor| {
+                    editor
+                        .insert_bookmark(after, &url, &title)
+                        .then(|| editor.selection().path.clone())
+                });
+                if let Some(path) = focus {
+                    self.pending_focus = Some(path);
+                    self.mark_dirty();
+                } else {
+                    modal.error = Some("That bookmark could not be saved.".to_owned());
+                    self.bookmark_modal = Some(modal);
+                }
+            }
+            BookmarkTarget::Edit { path } => {
+                let replaced = self
+                    .editor
+                    .as_mut()
+                    .is_some_and(|editor| editor.update_bookmark(&path, &url, &title));
+                if replaced {
+                    self.mark_dirty();
+                } else {
+                    modal.error = Some("That bookmark could not be saved.".to_owned());
+                    self.bookmark_modal = Some(modal);
+                }
+            }
+        }
+    }
+
     fn markdown_source_ui(&mut self, ctx: &egui::Context) {
         if !self.markdown_open {
             return;
@@ -4255,6 +4409,7 @@ impl EnclaveApp {
                 self.markdown_open = false;
                 self.markdown_error = None;
                 self.markdown_copied = false;
+                self.bookmark_modal = None;
             } else {
                 self.markdown_error =
                     Some("The Markdown could not be converted into a valid page.".to_owned());
@@ -4321,7 +4476,11 @@ impl EnclaveApp {
             });
         let hovered = shown.as_ref().is_some_and(|inner| inner.response.hovered());
         if let Some(command) = chosen {
-            self.insert_block_after(menu.index, command);
+            if command == SlashCommand::Bookmark {
+                self.open_bookmark_new(menu.index);
+            } else {
+                self.insert_block_after(menu.index, command);
+            }
             keep = false;
         }
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -4663,6 +4822,7 @@ impl EnclaveApp {
         }
 
         self.block_insert_ui(ui.ctx());
+        self.bookmark_modal_ui(ui.ctx());
         self.markdown_source_ui(ui.ctx());
         self.mark_bubble_ui(ui.ctx());
 
@@ -4978,6 +5138,7 @@ enum EditorAction {
     MergeBackward { path: NodePath },
     ToggleTask { path: NodePath },
     CycleCallout(NodePath),
+    EditBookmark(NodePath),
     Tab { path: NodePath, backwards: bool },
 }
 
@@ -6232,6 +6393,20 @@ struct BlockDrag {
     target: usize,
 }
 
+#[derive(Clone)]
+enum BookmarkTarget {
+    New { after: usize },
+    Edit { path: NodePath },
+}
+
+struct BookmarkModal {
+    target: BookmarkTarget,
+    url: String,
+    title: String,
+    error: Option<String>,
+    focus: bool,
+}
+
 struct BlockInsertMenu {
     index: usize,
     pos: egui::Pos2,
@@ -6342,11 +6517,24 @@ fn block_drag_preview(node: &ProseMirrorNode) -> (String, String) {
         "table" => "Table".to_owned(),
         "horizontalRule" => "Divider".to_owned(),
         "image" => "Image".to_owned(),
+        "bookmark" => "Bookmark".to_owned(),
         "paragraph" => "Paragraph".to_owned(),
         other => other.to_owned(),
     };
     let mut text = String::new();
-    append_preview_text(node, &mut text);
+    if node.node_type == "bookmark" {
+        let title = attr_str(node, "title").unwrap_or("");
+        let url = attr_str(node, "url").unwrap_or("");
+        if title.is_empty() {
+            text.push_str(url);
+        } else {
+            text.push_str(title);
+            text.push_str(" · ");
+            text.push_str(url);
+        }
+    } else {
+        append_preview_text(node, &mut text);
+    }
     let text = text.replace('\n', " ");
     let trimmed = text.trim();
     let snippet = if trimmed.is_empty() {
@@ -6375,10 +6563,11 @@ enum SlashCommand {
     CodeBlock,
     Callout,
     Table,
+    Bookmark,
 }
 
 impl SlashCommand {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Paragraph,
         Self::Heading1,
         Self::Heading2,
@@ -6389,6 +6578,7 @@ impl SlashCommand {
         Self::CodeBlock,
         Self::Callout,
         Self::Table,
+        Self::Bookmark,
     ];
 
     fn label(self) -> &'static str {
@@ -6403,7 +6593,68 @@ impl SlashCommand {
             Self::CodeBlock => "Code block",
             Self::Callout => "Callout",
             Self::Table => "Table",
+            Self::Bookmark => "Bookmark",
         }
+    }
+}
+
+fn safe_bookmark_url(url: &str) -> Option<&str> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return None;
+    }
+    if trimmed
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+        || trimmed.contains('\\')
+    {
+        return None;
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))?;
+    (!rest.is_empty()).then_some(trimmed)
+}
+
+fn normalize_bookmark_url(input: &str) -> Result<String, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a URL.".to_owned());
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("https://{trimmed}")
+    };
+    safe_bookmark_url(&candidate)
+        .map(str::to_owned)
+        .ok_or_else(|| "Use an http:// or https:// link without spaces.".to_owned())
+}
+
+fn bookmark_host(url: &str) -> String {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(rest)
+        .trim_start_matches("www.");
+    if host.is_empty() {
+        clip_text(trimmed, 56)
+    } else {
+        clip_text(host, 56)
+    }
+}
+
+fn bookmark_display_title(url: &str) -> String {
+    let host = bookmark_host(url);
+    if host.trim().is_empty() {
+        "Bookmark".to_owned()
+    } else {
+        host
     }
 }
 
@@ -6650,6 +6901,68 @@ fn render_block(
         }
         "bulletList" | "orderedList" | "taskList" => {
             render_list(ui, node, depth, path, actions, input, focus, focus_request);
+        }
+        "bookmark" => {
+            let url = attr_str(node, "url").unwrap_or("");
+            let stored_title = attr_str(node, "title").unwrap_or("").trim().to_owned();
+            let title = if stored_title.is_empty() {
+                bookmark_display_title(url)
+            } else {
+                stored_title
+            };
+            let host = bookmark_host(url);
+            egui::Frame::new()
+                .fill(ui.surface())
+                .stroke(egui::Stroke::new(1.0, ui.outline()))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (avatar, _) =
+                            ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
+                        let color = ui.accent();
+                        ui.painter().circle_filled(
+                            avatar.center(),
+                            14.0,
+                            color.gamma_multiply(0.18),
+                        );
+                        let letter = title
+                            .chars()
+                            .find(|ch| ch.is_alphanumeric())
+                            .unwrap_or('?')
+                            .to_uppercase()
+                            .to_string();
+                        ui.painter().text(
+                            avatar.center(),
+                            egui::Align2::CENTER_CENTER,
+                            letter,
+                            egui::FontId::new(13.0, crate::brand::bold()),
+                            color,
+                        );
+                        ui.vertical(|ui| {
+                            ui.label(
+                                egui::RichText::new(clip_text(&title, 48))
+                                    .size(13.0)
+                                    .strong(),
+                            );
+                            ui.label(egui::RichText::new(host).size(10.5).color(ui.muted()));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Edit").clicked() {
+                                actions.push(EditorAction::EditBookmark(path.clone()));
+                            }
+                            if safe_bookmark_url(url).is_some()
+                                && ui
+                                    .button("Open")
+                                    .on_hover_text("Open in the default browser")
+                                    .clicked()
+                            {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                            }
+                        });
+                    });
+                });
+            ui.add_space(6.0);
         }
         "callout" => {
             let kind = attr_str(node, "type").unwrap_or("info");
@@ -7208,6 +7521,30 @@ mod tests {
 
         let (_, empty) = block_drag_preview(&ProseMirrorNode::paragraph(vec![]));
         assert_eq!(empty, "Empty block");
+    }
+
+    #[test]
+    fn bookmark_urls_are_normalized_and_restricted() {
+        assert_eq!(
+            normalize_bookmark_url("example.com/path"),
+            Ok("https://example.com/path".to_owned())
+        );
+        assert_eq!(
+            normalize_bookmark_url(" http://localhost:8080/x "),
+            Ok("http://localhost:8080/x".to_owned())
+        );
+        assert!(normalize_bookmark_url("").is_err());
+        assert!(normalize_bookmark_url("file:///etc/passwd").is_err());
+        assert!(normalize_bookmark_url("https://exa mple.com").is_err());
+        assert!(
+            normalize_bookmark_url(&format!("https://example.com/{}", "a".repeat(2100))).is_err()
+        );
+        assert!(safe_bookmark_url("javascript:alert(1)").is_none());
+        assert_eq!(bookmark_host("https://www.example.com/a/b"), "example.com");
+        assert_eq!(
+            bookmark_display_title("https://example.com/x"),
+            "example.com"
+        );
     }
 
     #[test]
