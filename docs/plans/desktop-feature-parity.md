@@ -59,7 +59,8 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Tables: render and edit cells | 🟡 | Render/edit, Tab/Shift+Tab navigation, insert 2 × 2 table, add/delete rows and columns; merged cells and column widths remain [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Images and PDF/file attachment blocks | 🟡 | Image placeholder only; attachment storage/sync [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Page icon, cover and emoji | 🟡 | 16 preset emoji icons and six gradient covers, stored as `icon`/`meta` blocks and reflected in the sidebar; custom images/emoji search [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Callouts, toggles, bookmarks, page embeds, video/embed blocks | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Callouts (info/tip/warning/danger) | ✅ | `callout` node compatible with the retired editor; slash/insertion creation, tinted frame, click header to cycle types, one undo step; Markdown round-trips as `> [!TYPE]` |
+| Toggles, bookmarks, page embeds, video/embed blocks | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Database blocks: typed tables, kanban/list/gallery/timeline, linked databases, filters/grouping/sort | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Slash commands, bubble menu, block drag handles and menu | ✅ | `/` block menu, selection bubble, a page-menu Block group (move/duplicate/delete/turn into) and a left-gutter grip that drags any top-level block to a new index with an insertion line and undo |
 | Inline block insertion menu | ✅ | Clicking a block's gutter grip opens a compact grid that inserts Paragraph, Heading 1–3, bullet/numbered/task list, code block or a 2 × 2 table immediately after that block |

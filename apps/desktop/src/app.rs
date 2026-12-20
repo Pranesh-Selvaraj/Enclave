@@ -1188,6 +1188,7 @@ impl EnclaveApp {
                     editor.set_selection(Selection::caret(path, 0));
                     editor.toggle_task()
                 }
+                EditorAction::CycleCallout(path) => editor.cycle_callout(&path),
                 EditorAction::Tab { path, backwards } => {
                     editor.set_selection(Selection::caret(path, 0));
                     if editor.move_table_cell(backwards) {
@@ -2964,6 +2965,10 @@ impl EnclaveApp {
             SlashCommand::CodeBlock => {
                 editor.set_block_type("codeBlock");
                 Some(state.path.clone())
+            }
+            SlashCommand::Callout => {
+                editor.set_callout("info");
+                Some(editor.selection().path.clone())
             }
             SlashCommand::Table => {
                 editor.insert_table(2, 2);
@@ -4972,6 +4977,7 @@ enum EditorAction {
     Split { path: NodePath, offset: usize },
     MergeBackward { path: NodePath },
     ToggleTask { path: NodePath },
+    CycleCallout(NodePath),
     Tab { path: NodePath, backwards: bool },
 }
 
@@ -6367,11 +6373,12 @@ enum SlashCommand {
     OrderedList,
     TaskList,
     CodeBlock,
+    Callout,
     Table,
 }
 
 impl SlashCommand {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Paragraph,
         Self::Heading1,
         Self::Heading2,
@@ -6380,6 +6387,7 @@ impl SlashCommand {
         Self::OrderedList,
         Self::TaskList,
         Self::CodeBlock,
+        Self::Callout,
         Self::Table,
     ];
 
@@ -6393,6 +6401,7 @@ impl SlashCommand {
             Self::OrderedList => "Numbered list",
             Self::TaskList => "Task list",
             Self::CodeBlock => "Code block",
+            Self::Callout => "Callout",
             Self::Table => "Table",
         }
     }
@@ -6433,6 +6442,15 @@ fn empty_block_node(command: SlashCommand) -> Option<ProseMirrorNode> {
             node_type: list_type.to_owned(),
             attrs: None,
             content: Some(vec![item]),
+            marks: None,
+            text: None,
+        });
+    }
+    if command == SlashCommand::Callout {
+        return Some(ProseMirrorNode {
+            node_type: "callout".to_owned(),
+            attrs: Some(serde_json::json!({ "type": "info" })),
+            content: Some(vec![ProseMirrorNode::paragraph(Vec::new())]),
             marks: None,
             text: None,
         });
@@ -6632,6 +6650,52 @@ fn render_block(
         }
         "bulletList" | "orderedList" | "taskList" => {
             render_list(ui, node, depth, path, actions, input, focus, focus_request);
+        }
+        "callout" => {
+            let kind = attr_str(node, "type").unwrap_or("info");
+            let (icon, label, color) = match kind {
+                "tip" => ("✦", "Tip", ui.success()),
+                "warning" => ("⚠", "Warning", ui.warning()),
+                "danger" => ("✕", "Danger", ui.error()),
+                _ => ("ℹ", "Info", ui.accent()),
+            };
+            egui::Frame::new()
+                .fill(color.gamma_multiply(0.10))
+                .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.45)))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(format!("{icon}  {label}"))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(color),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text("Click to change callout type")
+                        .clicked()
+                    {
+                        actions.push(EditorAction::CycleCallout(path.clone()));
+                    }
+                    for (index, child) in node.children().iter().enumerate() {
+                        path.push(index);
+                        render_block(
+                            ui,
+                            child,
+                            depth + 1,
+                            path,
+                            actions,
+                            input,
+                            focus,
+                            focus_request,
+                        );
+                        path.pop();
+                    }
+                });
+            ui.add_space(6.0);
         }
         "blockquote" => {
             ui.horizontal(|ui| {
@@ -7172,6 +7236,17 @@ mod tests {
         );
         assert_eq!(task.children()[0].children()[0].node_type, "paragraph");
         assert!(empty_block_node(SlashCommand::CodeBlock).is_some());
+        let callout = empty_block_node(SlashCommand::Callout).expect("callout node");
+        assert_eq!(callout.node_type, "callout");
+        assert_eq!(
+            callout
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("type"))
+                .and_then(serde_json::Value::as_str),
+            Some("info")
+        );
+        assert_eq!(callout.children()[0].node_type, "paragraph");
         assert!(empty_block_node(SlashCommand::Table).is_none());
     }
 

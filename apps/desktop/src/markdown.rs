@@ -61,6 +61,28 @@ fn write_block(node: &ProseMirrorNode, depth: usize, out: &mut String) {
             out.push_str("```\n\n");
         }
         "bulletList" | "orderedList" | "taskList" => write_list(node, depth, out),
+        "callout" => {
+            let kind = attr_text(node, "type");
+            let kind = match kind.to_lowercase().as_str() {
+                "tip" => "TIP",
+                "warning" => "WARNING",
+                "danger" => "DANGER",
+                _ => "INFO",
+            };
+            out.push_str("> [!");
+            out.push_str(kind);
+            out.push_str("]\n");
+            let mut inner = String::new();
+            for child in node.children() {
+                write_block(child, depth, &mut inner);
+            }
+            for line in inner.trim_end().lines() {
+                out.push_str("> ");
+                out.push_str(line);
+                out.push('\n');
+            }
+            out.push('\n');
+        }
         "blockquote" => {
             let mut inner = String::new();
             for child in node.children() {
@@ -418,23 +440,52 @@ fn parse_blocks(lines: &[&str], depth: usize) -> (Vec<ProseMirrorNode>, usize) {
                 inner.push(rest.strip_prefix(' ').unwrap_or(rest));
                 index += 1;
             }
-            let children = if depth < 16 {
-                parse_blocks(&inner, depth + 1).0
+            let marker = inner
+                .first()
+                .map(|line| line.trim())
+                .and_then(|line| line.strip_prefix("[!"))
+                .and_then(|line| line.strip_suffix(']'))
+                .map(|kind| match kind.to_lowercase().as_str() {
+                    "tip" => "tip",
+                    "warning" => "warning",
+                    "danger" => "danger",
+                    _ => "info",
+                });
+            let body_lines: &[&str] = if marker.is_some() && !inner.is_empty() {
+                &inner[1..]
+            } else {
+                &inner
+            };
+            let mut children = if depth < 16 {
+                parse_blocks(body_lines, depth + 1).0
             } else {
                 vec![ProseMirrorNode {
                     node_type: "paragraph".to_owned(),
                     attrs: None,
-                    content: Some(parse_inline(&inner.join(" "))),
+                    content: Some(parse_inline(&body_lines.join(" "))),
                     marks: None,
                     text: None,
                 }]
             };
-            content.push(ProseMirrorNode {
-                node_type: "blockquote".to_owned(),
-                attrs: None,
-                content: Some(children),
-                marks: None,
-                text: None,
+            if children.is_empty() {
+                children.push(ProseMirrorNode::paragraph(Vec::new()));
+            }
+            content.push(if let Some(kind) = marker {
+                ProseMirrorNode {
+                    node_type: "callout".to_owned(),
+                    attrs: Some(serde_json::json!({ "type": kind })),
+                    content: Some(children),
+                    marks: None,
+                    text: None,
+                }
+            } else {
+                ProseMirrorNode {
+                    node_type: "blockquote".to_owned(),
+                    attrs: None,
+                    content: Some(children),
+                    marks: None,
+                    text: None,
+                }
             });
             continue;
         }
@@ -707,6 +758,20 @@ mod tests {
         assert_eq!(to_markdown(&again), markdown);
         assert!(markdown.contains("| A | B |"));
         assert!(markdown.contains("[site](https://example.com)"));
+
+        let callout = from_markdown("> [!WARNING]\n> Careful **now**\n>\n> - step");
+        assert_eq!(callout.content[0].node_type, "callout");
+        assert_eq!(
+            callout.content[0]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("type"))
+                .and_then(serde_json::Value::as_str),
+            Some("warning")
+        );
+        let rendered = to_markdown(&callout);
+        assert!(rendered.starts_with("> [!WARNING]\n"));
+        assert_eq!(from_markdown(&rendered).content[0].node_type, "callout");
     }
 
     #[test]

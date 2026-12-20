@@ -142,7 +142,8 @@ the previous document. Escape or **Cancel** dismisses the dialog.
 
 The conversion covers headings 1–6, paragraphs, bold, italic, bold+italic,
 strikethrough, inline code, links, bullet/ordered/task lists, code fences,
-blockquotes, horizontal rules, pipe tables and images (`![alt](src)`). The
+blockquotes, callouts (`> [!TYPE]`), horizontal rules, pipe tables and images
+(`![alt](src)`). The
 page title is not included in the Markdown body. Native file dialogs, HTML
 export, per-page file import/export, nested-list indentation preservation and
 language-tagged code fences are not implemented yet ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237),
@@ -196,7 +197,8 @@ engine. The canonical document shape is
   **Backlinks** lists pages containing `[[this page title]]`, with a snippet;
   click one to open it. The rail is on by default and closes with the same
   button.
-- **Paragraphs, headings, quotes, code blocks and rules** render and edit.
+- **Paragraphs, headings, quotes, code blocks, callouts and rules** render and edit.
+- **Callouts:** insert a Callout from the slash menu (`/callout`) or a block grip's **Insert block** menu. The header chip shows the type icon and name; clicking it cycles Info → Tip → Warning → Danger, changing the tinted frame and accent. Callout JSON uses the retired editor's `callout` node with a `type` attribute; existing callouts stay compatible.
 - **Marks:** select text, then use **B**, *I*, **S** or `</>` in the bottom
   toolbar, or the floating bubble that appears above the selection.
 - **Task lists:** click the checkbox to toggle a task through the core.

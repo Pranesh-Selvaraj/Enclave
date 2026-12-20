@@ -688,6 +688,78 @@ impl Editor {
         false
     }
 
+    /// Wrap the current top-level text block in a callout, or change the type
+    /// when the caret is already inside one. Matches the retired editor's
+    /// `callout` node with a `type` attribute.
+    pub fn set_callout(&mut self, kind: &str) -> bool {
+        let kind = callout_kind(kind);
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        let Some(node) = self.doc.content.get(index) else {
+            return false;
+        };
+        let before = self.snapshot();
+        if node.node_type == "callout" {
+            let Some(node) = self.doc.content.get_mut(index) else {
+                return false;
+            };
+            set_callout_type(node, kind);
+            self.finish_edit(before);
+            return true;
+        }
+        if !node.is_text_block() {
+            return false;
+        }
+        let block = node.clone();
+        self.doc.content[index] = ProseMirrorNode {
+            node_type: "callout".to_owned(),
+            attrs: Some(json!({ "type": kind })),
+            content: Some(vec![block]),
+            marks: None,
+            text: None,
+        };
+        self.selection.path.insert(1, 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Cycle a callout through info → tip → warning → danger. Used by the
+    /// callout header button.
+    pub fn cycle_callout(&mut self, path: &[usize]) -> bool {
+        for end in (1..=path.len()).rev() {
+            let prefix = &path[..end];
+            if self
+                .doc
+                .node(prefix)
+                .is_some_and(|node| node.node_type == "callout")
+            {
+                let current = self
+                    .doc
+                    .node(prefix)
+                    .and_then(|node| node.attrs.as_ref())
+                    .and_then(|attrs| attrs.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("info");
+                let next = match callout_kind(current) {
+                    "info" => "tip",
+                    "tip" => "warning",
+                    "warning" => "danger",
+                    _ => "info",
+                };
+                let before = self.snapshot();
+                if let Some(node) = self.doc.node_mut(prefix) {
+                    set_callout_type(node, next);
+                } else {
+                    return false;
+                }
+                self.finish_edit(before);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Replace the whole document (e.g. from Markdown source) as one undoable
     /// edit. The replacement must validate and keep at least one top-level
     /// block; the caret lands in the first text block.
@@ -1141,6 +1213,19 @@ impl Editor {
         self.doc.remove_node(&next_path);
         true
     }
+}
+
+fn callout_kind(kind: &str) -> &'static str {
+    match kind {
+        "tip" => "tip",
+        "warning" => "warning",
+        "danger" => "danger",
+        _ => "info",
+    }
+}
+
+fn set_callout_type(node: &mut ProseMirrorNode, kind: &str) {
+    node.attrs = Some(json!({ "type": kind }));
 }
 
 fn table_cell(node_type: &str) -> ProseMirrorNode {
@@ -1959,6 +2044,48 @@ mod tests {
         assert!(!editor.move_block_to(2));
         assert!(editor.undo());
         assert_eq!(editor.doc().content[0].inline_text(), "two");
+    }
+
+    #[test]
+    fn callouts_wrap_and_cycle_with_undo() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("note", None),
+            ])],
+        });
+        assert!(editor.set_callout("info"));
+        assert_eq!(editor.doc().content[0].node_type, "callout");
+        assert_eq!(
+            editor.doc().content[0]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("type"))
+                .and_then(Value::as_str),
+            Some("info")
+        );
+        assert_eq!(editor.selection().path, vec![0, 0]);
+        assert_eq!(editor.doc().content[0].children()[0].inline_text(), "note");
+        assert!(editor.cycle_callout(&[0, 0]));
+        assert_eq!(
+            editor.doc().content[0]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("type"))
+                .and_then(Value::as_str),
+            Some("tip")
+        );
+        assert!(editor.undo());
+        assert_eq!(
+            editor.doc().content[0]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("type"))
+                .and_then(Value::as_str),
+            Some("info")
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content[0].node_type, "paragraph");
     }
 
     #[test]
