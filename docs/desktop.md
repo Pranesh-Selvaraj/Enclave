@@ -158,9 +158,19 @@ The divider position and split state are session-only.
 ## Markdown source and export
 
 The page ⋯ menu's **Markdown source…** action opens the page body as editable
-Markdown. **Copy Markdown** exports that text to the clipboard; **Apply to page**
-parses the text back into blocks as one undoable edit, so Ctrl/Cmd+Z restores
-the previous document. Escape or **Cancel** dismisses the dialog.
+Markdown. **Copy Markdown** exports that text to the clipboard, and **Save .md
+file** writes it into the app's exports folder and reports the saved path in a
+toast; **Apply to page** parses the text back into blocks as one undoable edit,
+so Ctrl/Cmd+Z restores the previous document. Escape or **Cancel** dismisses
+the dialog.
+
+Dropping `.md`, `.markdown` or `.txt` files onto the unlocked window imports
+each file as a new page: the filename stem becomes the title (trimmed to 120
+characters, falling back to `Imported note`) and the text is parsed with the
+same Markdown converter. Imports are limited to 2 MB and UTF-8; other file
+types are reported in the toast. Export files are plaintext Markdown under the
+app's `exports/` directory, so treat that folder as unencrypted. Native Open/Save dialogs are still pending
+([#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)).
 
 The conversion covers headings 1–6, paragraphs, bold, italic, bold+italic,
 strikethrough, inline code, links, bullet/ordered/task lists, code fences,

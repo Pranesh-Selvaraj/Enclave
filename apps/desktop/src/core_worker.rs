@@ -95,6 +95,10 @@ pub enum Command {
         document_id: String,
         json: String,
     },
+    ExportMarkdown {
+        filename: String,
+        text: String,
+    },
     SetPageMeta {
         id: String,
         icon: Option<String>,
@@ -179,6 +183,9 @@ pub enum Event {
     },
     WhiteboardSaved {
         id: String,
+    },
+    Exported {
+        path: String,
     },
     NoteMetaUpdated {
         id: String,
@@ -419,6 +426,16 @@ impl CoreWorker {
                                 let _ = event_tx.send(Event::Error(error.to_string()));
                             }
                         },
+                        Command::ExportMarkdown { filename, text } => {
+                            match core.export_file(&filename, text.as_bytes()) {
+                                Ok(path) => {
+                                    let _ = event_tx.send(Event::Exported { path });
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
                         Command::SaveWhiteboard { document_id, json } => {
                             match serde_json::from_str::<serde_json::Value>(&json) {
                                 Ok(content) => {
@@ -1625,6 +1642,30 @@ mod tests {
         assert!(whiteboard_json
             .expect("copied whiteboard block")
             .contains("Second idea"));
+    }
+
+    #[test]
+    fn worker_exports_markdown_to_the_exports_folder() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+        worker.send(Command::ExportMarkdown {
+            filename: "Exported note.md".to_owned(),
+            text: "# Hello\n\nBody".to_owned(),
+        });
+        let Event::Exported { path } =
+            wait_for(&worker, |event| matches!(event, Event::Exported { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(path.ends_with("Exported note.md"));
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("exported markdown"),
+            "# Hello\n\nBody"
+        );
     }
 
     #[test]

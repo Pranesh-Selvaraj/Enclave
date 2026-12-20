@@ -170,6 +170,7 @@ pub struct EnclaveApp {
     page_embed_modal: Option<PageEmbedModal>,
     open_page_request: Option<String>,
     shortcuts_open: bool,
+    notice: Option<(String, Instant)>,
     split_open: bool,
     split_note_id: Option<String>,
     split_loading: Option<String>,
@@ -308,6 +309,7 @@ impl EnclaveApp {
             page_embed_modal: None,
             open_page_request: None,
             shortcuts_open: false,
+            notice: None,
             split_open: false,
             split_note_id: None,
             split_loading: None,
@@ -579,6 +581,7 @@ impl EnclaveApp {
             });
         }
         self.shortcuts_open = false;
+        self.notice = None;
         self.busy = true;
         self.worker.send(Command::Lock);
     }
@@ -1550,6 +1553,9 @@ impl EnclaveApp {
                 self.graph_loaded = true;
                 self.graph_fit_requested = true;
             }
+            Event::Exported { path } => {
+                self.notice = Some((format!("Exported Markdown to {path}"), Instant::now()));
+            }
             Event::Backlinks { title, links } => {
                 if title == self.title_edit.trim() || title == self.backlinks_title {
                     self.backlinks = links;
@@ -2421,6 +2427,96 @@ impl EnclaveApp {
         if let Some(id) = open_note {
             self.graph_open = false;
             self.select_note(id);
+        }
+    }
+
+    fn notice_ui(&mut self, ctx: &egui::Context) {
+        let Some((message, since)) = self.notice.as_ref() else {
+            return;
+        };
+        if since.elapsed() >= Duration::from_secs(5) {
+            self.notice = None;
+            return;
+        }
+        let message = message.clone();
+        egui::Area::new(egui::Id::unique("notice-toast"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-18.0, -18.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(ui.surface())
+                    .stroke(egui::Stroke::new(1.0, ui.outline()))
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_max_width(430.0);
+                        ui.label(egui::RichText::new(message).size(11.5).color(ui.paper()));
+                    });
+            });
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
+    fn import_dropped_files(&mut self, files: Vec<egui::DroppedFileHandle>) {
+        for handle in files {
+            let path = handle.path().to_path_buf();
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "file".to_owned());
+            let extension = path
+                .extension()
+                .map(|ext| ext.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if !matches!(extension.as_str(), "md" | "markdown" | "txt") {
+                self.notice = Some((
+                    format!("Only Markdown files can be imported ({name})"),
+                    Instant::now(),
+                ));
+                continue;
+            }
+            let metadata = match std::fs::metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    self.notice = Some((format!("Could not read {name}: {error}"), Instant::now()));
+                    continue;
+                }
+            };
+            if !metadata.is_file() {
+                self.notice = Some((format!("{name} is not a regular file"), Instant::now()));
+                continue;
+            }
+            if metadata.len() > 2 * 1024 * 1024 {
+                self.notice = Some((format!("{name} is larger than 2 MB"), Instant::now()));
+                continue;
+            }
+            let bytes = match handle.bytes() {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    self.notice = Some((format!("Could not read {name}: {error}"), Instant::now()));
+                    continue;
+                }
+            };
+            if bytes.len() > 2 * 1024 * 1024 {
+                self.notice = Some((format!("{name} is larger than 2 MB"), Instant::now()));
+                continue;
+            }
+            let text = match String::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(_) => {
+                    self.notice = Some((format!("{name} is not UTF-8 text"), Instant::now()));
+                    continue;
+                }
+            };
+            let doc = crate::markdown::from_markdown(&text);
+            let title = imported_note_title(&path);
+            self.worker.send(Command::CreateNoteFromTemplate {
+                title: title.clone(),
+                json: doc.to_json_string(),
+            });
+            self.notice = Some((
+                format!("Importing {name} as “{}”", clip_text(&title, 36)),
+                Instant::now(),
+            ));
         }
     }
 
@@ -5194,6 +5290,7 @@ impl EnclaveApp {
         let mut copy = false;
         let mut apply = false;
         let mut cancel = false;
+        let mut export_file = false;
         egui::Window::new("Markdown source")
             .id(egui::Id::unique("markdown-source-window"))
             .resizable(true)
@@ -5234,6 +5331,13 @@ impl EnclaveApp {
                     if ui.button("Copy Markdown").clicked() {
                         copy = true;
                     }
+                    if ui
+                        .button("Save .md file")
+                        .on_hover_text("Write the Markdown into the app exports folder")
+                        .clicked()
+                    {
+                        export_file = true;
+                    }
                     if self.markdown_copied {
                         ui.label(
                             egui::RichText::new("Copied")
@@ -5257,6 +5361,20 @@ impl EnclaveApp {
         if copy {
             ctx.copy_text(self.markdown_text.clone());
             self.markdown_copied = true;
+        }
+        if export_file {
+            let title = self
+                .selected
+                .as_ref()
+                .and_then(|id| self.notes.iter().find(|note| &note.id == id))
+                .map(|note| note.title.as_str())
+                .unwrap_or("note");
+            let filename = export_markdown_filename(title);
+            self.worker.send(Command::ExportMarkdown {
+                filename: filename.clone(),
+                text: self.markdown_text.clone(),
+            });
+            self.notice = Some((format!("Exporting {filename}…"), Instant::now()));
         }
         if apply {
             let doc = crate::markdown::from_markdown(&self.markdown_text);
@@ -5878,6 +5996,12 @@ impl eframe::App for EnclaveApp {
                 }
             }
         }
+        if self.screen == Screen::Unlocked {
+            let dropped = ui.input(|input| input.raw.dropped_files.clone());
+            if !dropped.is_empty() {
+                self.import_dropped_files(dropped);
+            }
+        }
         if !matches!(self.screen, Screen::Unlocked) {
             // The vault gate stays dark: appearance lives inside the encrypted
             // vault, so it is not known before unlock.
@@ -6005,6 +6129,7 @@ impl eframe::App for EnclaveApp {
             }
             Screen::Unlocked => self.unlocked_ui(ui),
         }
+        self.notice_ui(ui.ctx());
     }
 }
 
@@ -7538,6 +7663,41 @@ impl SlashCommand {
     }
 }
 
+fn imported_note_title(path: &std::path::Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let cleaned: String = stem
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(120)
+        .collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        "Imported note".to_owned()
+    } else {
+        cleaned.to_owned()
+    }
+}
+
+fn export_markdown_filename(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, '-' | '_' | ' ') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
+    let stem = cleaned.trim().trim_matches('_').trim();
+    let stem = if stem.is_empty() { "note" } else { stem };
+    format!("{stem}.md")
+}
+
 fn safe_bookmark_url(url: &str) -> Option<&str> {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.len() > 2048 {
@@ -8611,6 +8771,24 @@ mod tests {
 
         let (_, empty) = block_drag_preview(&ProseMirrorNode::paragraph(vec![]));
         assert_eq!(empty, "Empty block");
+    }
+
+    #[test]
+    fn markdown_import_and_export_names_are_safe() {
+        assert_eq!(
+            export_markdown_filename("Project ideas"),
+            "Project ideas.md"
+        );
+        assert_eq!(export_markdown_filename("a/b"), "a_b.md");
+        assert_eq!(export_markdown_filename("   "), "note.md");
+        assert_eq!(
+            imported_note_title(std::path::Path::new("/tmp/My Note.md")),
+            "My Note"
+        );
+        assert_eq!(
+            imported_note_title(std::path::Path::new("")),
+            "Imported note"
+        );
     }
 
     #[test]
