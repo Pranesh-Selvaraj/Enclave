@@ -198,6 +198,8 @@ pub struct EnclaveApp {
     editor_font: String,
     true_black: bool,
     background_style: String,
+    corner_style: String,
+    reduce_motion: bool,
     accent_pending: Option<String>,
     settings_open: bool,
     appearance_dirty: bool,
@@ -337,6 +339,8 @@ impl EnclaveApp {
             editor_font: "normal".to_owned(),
             true_black: false,
             background_style: "matte".to_owned(),
+            corner_style: "standard".to_owned(),
+            reduce_motion: false,
             accent_pending: None,
             settings_open: false,
             appearance_dirty: false,
@@ -1505,6 +1509,8 @@ impl EnclaveApp {
                 editor_font,
                 true_black,
                 background,
+                corners,
+                reduce_motion,
             } => {
                 self.auto_lock_minutes = auto_lock_minutes;
                 self.note_layout = NoteLayout::parse(&layout);
@@ -1516,6 +1522,8 @@ impl EnclaveApp {
                 self.editor_font = editor_font;
                 self.true_black = true_black;
                 self.background_style = background;
+                self.corner_style = corners;
+                self.reduce_motion = reduce_motion;
                 self.appearance_dirty = true;
             }
             Event::Graph { nodes, edges } => {
@@ -2036,7 +2044,7 @@ impl EnclaveApp {
                                             let number = row_index * 2 + column_index + 1;
                                             egui::Frame::new()
                                                 .fill(ui.surface_variant())
-                                                .corner_radius(12)
+                                                .corner_radius(ui_corner(ui, 12))
                                                 .inner_margin(egui::Margin::symmetric(14, 12))
                                                 .show(ui, |ui| {
                                                     ui.set_min_size(egui::vec2(
@@ -2446,7 +2454,7 @@ impl EnclaveApp {
                 egui::Frame::new()
                     .fill(ui.surface())
                     .stroke(egui::Stroke::new(1.0, ui.outline()))
-                    .corner_radius(8)
+                    .corner_radius(ui_corner(ui, 8))
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.set_max_width(430.0);
@@ -2715,6 +2723,39 @@ impl EnclaveApp {
                             .size(10.5)
                             .color(ui.faint()),
                     );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Corners");
+                    for (id, label) in [
+                        ("standard", "Standard"),
+                        ("rounded", "Rounded"),
+                        ("rounder", "Rounder"),
+                    ] {
+                        if ui
+                            .selectable_label(self.corner_style == id, label)
+                            .clicked()
+                        {
+                            self.corner_style = id.to_owned();
+                            self.appearance_dirty = true;
+                            self.worker.send(Command::SetAppearance {
+                                key: "desktop_corners".to_owned(),
+                                value: id.to_owned(),
+                            });
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(&mut self.reduce_motion, "Reduce motion")
+                        .on_hover_text("Disable interface animations")
+                        .changed()
+                    {
+                        self.appearance_dirty = true;
+                        self.worker.send(Command::SetAppearance {
+                            key: "desktop_reduce_motion".to_owned(),
+                            value: if self.reduce_motion { "true" } else { "false" }.to_owned(),
+                        });
+                    }
                 });
                 ui.horizontal(|ui| {
                     ui.label("Density");
@@ -3034,7 +3075,7 @@ impl EnclaveApp {
                         )
                         .fill(ui.accent().gamma_multiply(0.16))
                         .stroke(egui::Stroke::NONE)
-                        .corner_radius(8),
+                        .corner_radius(ui_corner(ui, 8)),
                     )
                     .clicked()
                 {
@@ -3238,7 +3279,7 @@ impl EnclaveApp {
         egui::Frame::new()
             .fill(ui.surface())
             .stroke(egui::Stroke::new(1.0, ui.outline()))
-            .corner_radius(10)
+            .corner_radius(ui_corner(ui, 10))
             .inner_margin(egui::Margin::symmetric(12, 8))
             .show(ui, |ui| {
                 for note in archived {
@@ -3351,7 +3392,7 @@ impl EnclaveApp {
                 egui::Frame::new()
                     .fill(ui.surface())
                     .stroke(egui::Stroke::new(1.0, ui.outline()))
-                    .corner_radius(8)
+                    .corner_radius(ui_corner(ui, 8))
                     .inner_margin(egui::Margin::symmetric(4, 3))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -6014,6 +6055,8 @@ impl eframe::App for EnclaveApp {
                 &self.density,
                 self.true_black,
                 &self.background_style,
+                &self.corner_style,
+                self.reduce_motion,
             );
             self.appearance_dirty = false;
         }
@@ -6131,6 +6174,12 @@ impl eframe::App for EnclaveApp {
         }
         self.notice_ui(ui.ctx());
     }
+}
+
+fn ui_corner(ui: &egui::Ui, base: u8) -> u8 {
+    let current = ui.visuals().widgets.inactive.corner_radius.nw;
+    let delta = current as i32 - 8;
+    (base as i32 + delta).clamp(0, 40) as u8
 }
 
 fn attr_str<'a>(node: &'a ProseMirrorNode, key: &str) -> Option<&'a str> {
@@ -6693,7 +6742,7 @@ fn quick_button(ui: &mut egui::Ui, label: &str, primary: bool, width: f32) -> bo
         egui::Button::new(egui::RichText::new(label).size(13.0).color(color))
             .fill(fill)
             .stroke(stroke)
-            .corner_radius(8),
+            .corner_radius(ui_corner(ui, 8)),
     )
     .clicked()
 }
@@ -6715,7 +6764,7 @@ fn home_empty_ui(ui: &mut egui::Ui) {
     egui::Frame::new()
         .fill(ui.surface())
         .stroke(egui::Stroke::new(1.0, ui.outline_strong()))
-        .corner_radius(14)
+        .corner_radius(ui_corner(ui, 14))
         .inner_margin(egui::Margin::symmetric(24, 26))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -7003,7 +7052,7 @@ fn note_card(
     egui::Frame::new()
         .fill(fill)
         .stroke(egui::Stroke::new(1.0, stroke))
-        .corner_radius(10)
+        .corner_radius(ui_corner(ui, 10))
         .inner_margin(egui::Margin::symmetric(11, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -7078,7 +7127,7 @@ fn note_tile(
     egui::Frame::new()
         .fill(fill)
         .stroke(egui::Stroke::new(1.0, stroke))
-        .corner_radius(10)
+        .corner_radius(ui_corner(ui, 10))
         .inner_margin(egui::Margin::symmetric(10, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -7217,7 +7266,7 @@ fn note_entries(
             egui::Frame::new()
                 .fill(ui.surface())
                 .stroke(egui::Stroke::new(1.0, ui.outline()))
-                .corner_radius(10)
+                .corner_radius(ui_corner(ui, 10))
                 .inner_margin(egui::Margin::symmetric(2, 4))
                 .show(ui, |ui| {
                     for (index, note) in notes.iter().enumerate() {
@@ -7282,7 +7331,7 @@ fn note_icon_tile(
     egui::Frame::new()
         .fill(fill)
         .stroke(egui::Stroke::new(1.0, stroke))
-        .corner_radius(10)
+        .corner_radius(ui_corner(ui, 10))
         .inner_margin(egui::Margin::symmetric(8, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -8029,7 +8078,7 @@ fn render_block(
                         egui::Button::new(egui::RichText::new("📄  Embed a page…").size(12.5))
                             .fill(ui.surface())
                             .stroke(egui::Stroke::new(1.0, ui.outline()))
-                            .corner_radius(8),
+                            .corner_radius(ui_corner(ui, 8)),
                     )
                     .on_hover_text("Choose a page to embed")
                     .clicked()
@@ -8049,7 +8098,7 @@ fn render_block(
                         egui::Button::new(egui::RichText::new(label).size(13.0))
                             .fill(ui.surface())
                             .stroke(egui::Stroke::new(1.0, ui.outline()))
-                            .corner_radius(8),
+                            .corner_radius(ui_corner(ui, 8)),
                     )
                     .on_hover_text(format!(
                         "Open {title} · right-click to change the embedded page"
@@ -8164,7 +8213,7 @@ fn render_block(
             egui::Frame::new()
                 .fill(ui.surface())
                 .stroke(egui::Stroke::new(1.0, ui.outline()))
-                .corner_radius(8)
+                .corner_radius(ui_corner(ui, 8))
                 .inner_margin(egui::Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -8225,7 +8274,7 @@ fn render_block(
             egui::Frame::new()
                 .fill(color.gamma_multiply(0.10))
                 .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.45)))
-                .corner_radius(8)
+                .corner_radius(ui_corner(ui, 8))
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     if ui

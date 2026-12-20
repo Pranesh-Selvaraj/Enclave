@@ -100,13 +100,16 @@ restored after unlock:
   panel surfaces; this is a native approximation without backdrop blur).
 - **True black (OLED):** pure-black dark surfaces for OLED displays, applied
   only when the active theme is dark.
+- **Corners:** Standard, Rounded or Rounder — scales window, menu, button and
+  custom-painted card corner radii across the shell.
+- **Reduce motion:** disables egui interface animations (hover/menu easing).
 - **Editor font:** Small, Default, Large or Extra large — scales body, heading,
   code and table text without resizing the surrounding chrome.
 - **About:** product line and version.
 
 The locked gate stays dark because the theme lives inside the vault; a light
-theme is applied as soon as the vault unlocks. Corner presets, typeface
-selection and reduced motion are not implemented yet.
+theme is applied as soon as the vault unlocks. Typeface selection (beyond the
+bundled Inter and JetBrains Mono) is not implemented yet.
 
 ## Whiteboard
 

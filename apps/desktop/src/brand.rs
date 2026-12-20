@@ -195,7 +195,9 @@ pub fn install(ctx: &egui::Context) {
     style.spacing.scroll.floating = true;
     ctx.set_style_of(egui::Theme::Dark, style.clone());
     ctx.set_style_of(egui::Theme::Light, style);
-    apply_appearance(ctx, "dark", "violet", "normal", false, "matte");
+    apply_appearance(
+        ctx, "dark", "violet", "normal", false, "matte", "standard", false,
+    );
 }
 
 fn mix_color(from: Color32, to: Color32, amount: f32) -> Color32 {
@@ -246,6 +248,7 @@ pub fn paint_app_background(
 
 /// Apply the persisted appearance to both egui themes and switch the active
 /// one. The gate forces dark independently, so this only runs while unlocked.
+#[allow(clippy::too_many_arguments)]
 pub fn apply_appearance(
     ctx: &egui::Context,
     mode: &str,
@@ -253,8 +256,15 @@ pub fn apply_appearance(
     density: &str,
     true_black: bool,
     background: &str,
+    corners: &str,
+    reduce_motion: bool,
 ) {
     let accent = accent_color(accent_id);
+    let (widget_radius, window_radius, menu_radius) = match corners {
+        "rounded" => (12, 18, 16),
+        "rounder" => (16, 22, 20),
+        _ => (8, 14, 12),
+    };
     let (item_x, item_y, pad_x, pad_y, row) = match density {
         "narrow" => (8.0, 5.0, 10.0, 5.0, 24.0),
         "wide" => (12.0, 10.0, 14.0, 9.0, 30.0),
@@ -271,6 +281,18 @@ pub fn apply_appearance(
             style.visuals.window_fill =
                 Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 228);
         }
+        style.visuals.window_corner_radius = egui::CornerRadius::same(window_radius);
+        style.visuals.menu_corner_radius = egui::CornerRadius::same(menu_radius);
+        for widget in [
+            &mut style.visuals.widgets.noninteractive,
+            &mut style.visuals.widgets.inactive,
+            &mut style.visuals.widgets.hovered,
+            &mut style.visuals.widgets.active,
+            &mut style.visuals.widgets.open,
+        ] {
+            widget.corner_radius = egui::CornerRadius::same(widget_radius);
+        }
+        style.animation_time = if reduce_motion { 0.0 } else { 0.2 };
         style.spacing.item_spacing = Vec2::new(item_x, item_y);
         style.spacing.button_padding = Vec2::new(pad_x, pad_y);
         style.spacing.interact_size = Vec2::new(0.0, row);

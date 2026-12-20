@@ -162,6 +162,8 @@ pub enum Event {
         editor_font: String,
         true_black: bool,
         background: String,
+        corners: String,
+        reduce_motion: bool,
     },
     SearchResults {
         query: String,
@@ -877,6 +879,10 @@ fn settings_event(core: &EnclaveCore) -> Event {
     let background = setting("desktop_background")
         .filter(|value| matches!(value.as_str(), "matte" | "soft" | "glassy"))
         .unwrap_or_else(|| "matte".to_owned());
+    let corners = setting("desktop_corners")
+        .filter(|value| matches!(value.as_str(), "standard" | "rounded" | "rounder"))
+        .unwrap_or_else(|| "standard".to_owned());
+    let reduce_motion = setting("desktop_reduce_motion").is_some_and(|value| value == "true");
     Event::Settings {
         auto_lock_minutes: minutes,
         layout,
@@ -888,6 +894,8 @@ fn settings_event(core: &EnclaveCore) -> Event {
         editor_font,
         true_black,
         background,
+        corners,
+        reduce_motion,
     }
 }
 
@@ -909,6 +917,8 @@ fn valid_appearance(key: &str, value: &str) -> bool {
         "desktop_editor_font" => matches!(value, "small" | "normal" | "large" | "xlarge"),
         "desktop_oled" => matches!(value, "true" | "false"),
         "desktop_background" => matches!(value, "matte" | "soft" | "glassy"),
+        "desktop_corners" => matches!(value, "standard" | "rounded" | "rounder"),
+        "desktop_reduce_motion" => matches!(value, "true" | "false"),
         _ => false,
     }
 }
@@ -1309,6 +1319,8 @@ mod tests {
             editor_font,
             true_black,
             background,
+            corners,
+            reduce_motion,
         } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
         else {
             unreachable!()
@@ -1323,6 +1335,8 @@ mod tests {
         assert_eq!(editor_font, "normal", "default editor font is normal");
         assert!(!true_black, "OLED true black defaults off");
         assert_eq!(background, "matte", "background defaults to matte");
+        assert_eq!(corners, "standard", "corners default to standard");
+        assert!(!reduce_motion, "motion reduction defaults off");
 
         worker.send(Command::SetAutoLock(15));
         let Event::Settings {
@@ -1358,6 +1372,8 @@ mod tests {
             ("desktop_accent", "#7A5AF8"),
             ("desktop_oled", "true"),
             ("desktop_background", "glassy"),
+            ("desktop_corners", "rounded"),
+            ("desktop_reduce_motion", "true"),
         ] {
             worker.send(Command::SetAppearance {
                 key: key.to_owned(),
@@ -1383,6 +1399,8 @@ mod tests {
             editor_font,
             true_black,
             background,
+            corners,
+            reduce_motion,
         } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
         else {
             unreachable!()
@@ -1397,6 +1415,8 @@ mod tests {
         assert_eq!(editor_font, "large");
         assert!(true_black);
         assert_eq!(background, "glassy");
+        assert_eq!(corners, "rounded");
+        assert!(reduce_motion);
     }
 
     #[test]
@@ -1549,6 +1569,10 @@ mod tests {
         assert!(valid_appearance("desktop_editor_font", "xlarge"));
         assert!(valid_appearance("desktop_oled", "true"));
         assert!(valid_appearance("desktop_background", "soft"));
+        assert!(valid_appearance("desktop_corners", "rounder"));
+        assert!(valid_appearance("desktop_reduce_motion", "true"));
+        assert!(!valid_appearance("desktop_corners", "pill"));
+        assert!(!valid_appearance("desktop_reduce_motion", "yes"));
         assert!(!valid_appearance("desktop_background", "chrome"));
         assert!(!valid_appearance("desktop_oled", "yes"));
         assert!(valid_appearance("desktop_accent", "#7A5AF8"));
