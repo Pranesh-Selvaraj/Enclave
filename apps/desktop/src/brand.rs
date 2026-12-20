@@ -195,12 +195,65 @@ pub fn install(ctx: &egui::Context) {
     style.spacing.scroll.floating = true;
     ctx.set_style_of(egui::Theme::Dark, style.clone());
     ctx.set_style_of(egui::Theme::Light, style);
-    apply_appearance(ctx, "dark", "violet", "normal");
+    apply_appearance(ctx, "dark", "violet", "normal", false, "matte");
+}
+
+fn mix_color(from: Color32, to: Color32, amount: f32) -> Color32 {
+    let lerp =
+        |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount.clamp(0.0, 1.0)).round() as u8;
+    Color32::from_rgb(
+        lerp(from.r(), to.r()),
+        lerp(from.g(), to.g()),
+        lerp(from.b(), to.b()),
+    )
+}
+
+/// Paint the ambient matte/soft/glassy backdrop on egui's background layer.
+/// Central surfaces are transparent for non-matte styles, while Glassy also
+/// makes window/panel surfaces translucent so the ambient light shows through.
+pub fn paint_app_background(
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    base: Color32,
+    accent: Color32,
+    style: &str,
+) {
+    let (top_left, top_right, bottom_left, bottom_right) = match style {
+        "soft" => (
+            mix_color(base, accent, 0.10),
+            mix_color(base, accent, 0.015),
+            mix_color(base, accent, 0.015),
+            mix_color(base, accent, 0.07),
+        ),
+        "glassy" => (
+            mix_color(base, accent, 0.20),
+            mix_color(base, accent, 0.035),
+            mix_color(base, accent, 0.06),
+            mix_color(base, accent, 0.16),
+        ),
+        _ => return,
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top_left);
+    mesh.colored_vertex(rect.right_top(), top_right);
+    mesh.colored_vertex(rect.left_bottom(), bottom_left);
+    mesh.colored_vertex(rect.right_bottom(), bottom_right);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(2, 1, 3);
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// Apply the persisted appearance to both egui themes and switch the active
 /// one. The gate forces dark independently, so this only runs while unlocked.
-pub fn apply_appearance(ctx: &egui::Context, mode: &str, accent_id: &str, density: &str) {
+pub fn apply_appearance(
+    ctx: &egui::Context,
+    mode: &str,
+    accent_id: &str,
+    density: &str,
+    true_black: bool,
+    background: &str,
+) {
     let accent = accent_color(accent_id);
     let (item_x, item_y, pad_x, pad_y, row) = match density {
         "narrow" => (8.0, 5.0, 10.0, 5.0, 24.0),
@@ -210,9 +263,14 @@ pub fn apply_appearance(ctx: &egui::Context, mode: &str, accent_id: &str, densit
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let mut style = (*ctx.style_of(theme)).clone();
         style.visuals = match theme {
-            egui::Theme::Dark => dark_visuals(accent),
+            egui::Theme::Dark => dark_visuals(accent, true_black),
             egui::Theme::Light => light_visuals(accent),
         };
+        if background == "glassy" {
+            let fill = style.visuals.window_fill;
+            style.visuals.window_fill =
+                Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 228);
+        }
         style.spacing.item_spacing = Vec2::new(item_x, item_y);
         style.spacing.button_padding = Vec2::new(pad_x, pad_y);
         style.spacing.interact_size = Vec2::new(0.0, row);
@@ -226,12 +284,29 @@ pub fn apply_appearance(ctx: &egui::Context, mode: &str, accent_id: &str, densit
     ctx.request_repaint();
 }
 
-fn dark_visuals(accent: Color32) -> egui::Visuals {
+fn dark_visuals(accent: Color32, true_black: bool) -> egui::Visuals {
     let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = BG;
-    visuals.window_fill = SURFACE;
-    visuals.extreme_bg_color = INSET;
-    visuals.faint_bg_color = SURFACE_VARIANT;
+    let (bg, surface, inset, variant, active) = if true_black {
+        (
+            Color32::from_rgb(0x00, 0x00, 0x00),
+            Color32::from_rgb(0x09, 0x09, 0x09),
+            Color32::from_rgb(0x04, 0x04, 0x04),
+            Color32::from_rgb(0x14, 0x14, 0x14),
+            Color32::from_rgb(0x22, 0x22, 0x22),
+        )
+    } else {
+        (
+            BG,
+            SURFACE,
+            INSET,
+            SURFACE_VARIANT,
+            Color32::from_rgb(0x33, 0x2D, 0x26),
+        )
+    };
+    visuals.panel_fill = bg;
+    visuals.window_fill = surface;
+    visuals.extreme_bg_color = inset;
+    visuals.faint_bg_color = variant;
     visuals.override_text_color = Some(PAPER);
     visuals.weak_text_color = Some(MUTED);
     visuals.hyperlink_color = accent;
@@ -241,21 +316,21 @@ fn dark_visuals(accent: Color32) -> egui::Visuals {
     visuals.selection.stroke = Stroke::new(1.0, accent);
     visuals.window_corner_radius = egui::CornerRadius::same(14);
     visuals.menu_corner_radius = egui::CornerRadius::same(12);
-    visuals.widgets.noninteractive.bg_fill = BG;
+    visuals.widgets.noninteractive.bg_fill = bg;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, OUTLINE);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, FAINT);
-    visuals.widgets.inactive.bg_fill = SURFACE_VARIANT;
-    visuals.widgets.inactive.weak_bg_fill = SURFACE_VARIANT;
+    visuals.widgets.inactive.bg_fill = variant;
+    visuals.widgets.inactive.weak_bg_fill = variant;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, OUTLINE);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, PAPER);
-    visuals.widgets.hovered.bg_fill = SURFACE_VARIANT;
-    visuals.widgets.hovered.weak_bg_fill = SURFACE_VARIANT;
+    visuals.widgets.hovered.bg_fill = variant;
+    visuals.widgets.hovered.weak_bg_fill = variant;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, accent.gamma_multiply(0.75));
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, PAPER);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(0x33, 0x2D, 0x26);
+    visuals.widgets.active.bg_fill = active;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, accent);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, PAPER);
-    visuals.widgets.open.bg_fill = SURFACE_VARIANT;
+    visuals.widgets.open.bg_fill = variant;
     visuals.widgets.open.bg_stroke = Stroke::new(1.0, OUTLINE);
     finish_widgets(&mut visuals)
 }

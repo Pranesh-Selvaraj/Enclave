@@ -95,13 +95,18 @@ restored after unlock:
   contrast, including for custom colours.
 - **Density:** Narrow, Normal or Wide — sidebar width and control spacing.
 - **Page width:** Compact, Wide or Full — the centred editor column.
+- **Background:** Matte (solid), Soft glow (subtle accent ambient gradient in
+  the editor/home area) or Glassy (stronger ambient gradient with translucent
+  panel surfaces; this is a native approximation without backdrop blur).
+- **True black (OLED):** pure-black dark surfaces for OLED displays, applied
+  only when the active theme is dark.
 - **Editor font:** Small, Default, Large or Extra large — scales body, heading,
   code and table text without resizing the surrounding chrome.
 - **About:** product line and version.
 
 The locked gate stays dark because the theme lives inside the vault; a light
-theme is applied as soon as the vault unlocks. Background styles, typeface
-selection, OLED and reduced motion are not implemented yet.
+theme is applied as soon as the vault unlocks. Corner presets, typeface
+selection and reduced motion are not implemented yet.
 
 ## Whiteboard
 

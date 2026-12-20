@@ -195,6 +195,8 @@ pub struct EnclaveApp {
     density: String,
     page_width: String,
     editor_font: String,
+    true_black: bool,
+    background_style: String,
     accent_pending: Option<String>,
     settings_open: bool,
     appearance_dirty: bool,
@@ -331,6 +333,8 @@ impl EnclaveApp {
             density: "normal".to_owned(),
             page_width: "wide".to_owned(),
             editor_font: "normal".to_owned(),
+            true_black: false,
+            background_style: "matte".to_owned(),
             accent_pending: None,
             settings_open: false,
             appearance_dirty: false,
@@ -1496,6 +1500,8 @@ impl EnclaveApp {
                 density,
                 page_width,
                 editor_font,
+                true_black,
+                background,
             } => {
                 self.auto_lock_minutes = auto_lock_minutes;
                 self.note_layout = NoteLayout::parse(&layout);
@@ -1505,6 +1511,8 @@ impl EnclaveApp {
                 self.density = density;
                 self.page_width = page_width;
                 self.editor_font = editor_font;
+                self.true_black = true_black;
+                self.background_style = background;
                 self.appearance_dirty = true;
             }
             Event::Graph { nodes, edges } => {
@@ -2575,6 +2583,44 @@ impl EnclaveApp {
                     }
                 }
                 ui.horizontal(|ui| {
+                    ui.label("Background");
+                    for (id, label) in [
+                        ("matte", "Matte"),
+                        ("soft", "Soft glow"),
+                        ("glassy", "Glassy"),
+                    ] {
+                        if ui
+                            .selectable_label(self.background_style == id, label)
+                            .clicked()
+                        {
+                            self.background_style = id.to_owned();
+                            self.appearance_dirty = true;
+                            self.worker.send(Command::SetAppearance {
+                                key: "desktop_background".to_owned(),
+                                value: id.to_owned(),
+                            });
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(&mut self.true_black, "True black (OLED)")
+                        .on_hover_text("Pure black surfaces in dark mode")
+                        .changed()
+                    {
+                        self.appearance_dirty = true;
+                        self.worker.send(Command::SetAppearance {
+                            key: "desktop_oled".to_owned(),
+                            value: if self.true_black { "true" } else { "false" }.to_owned(),
+                        });
+                    }
+                    ui.label(
+                        egui::RichText::new("Dark mode only")
+                            .size(10.5)
+                            .color(ui.faint()),
+                    );
+                });
+                ui.horizontal(|ui| {
                     ui.label("Density");
                     let mut density = self.density.clone();
                     egui::ComboBox::from_id_salt("settings-density")
@@ -2937,13 +2983,22 @@ impl EnclaveApp {
 
     fn central_ui(&mut self, ui: &mut egui::Ui) {
         let left = if self.sidebar_open { 30 } else { 58 };
+        let central_fill = if self.background_style == "matte" {
+            ui.bg()
+        } else {
+            egui::Color32::TRANSPARENT
+        };
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(ui.bg()).inner_margin(egui::Margin {
-                left,
-                right: 30,
-                top: 18,
-                bottom: 18,
-            }))
+            .frame(
+                egui::Frame::new()
+                    .fill(central_fill)
+                    .inner_margin(egui::Margin {
+                        left,
+                        right: 30,
+                        top: 18,
+                        bottom: 18,
+                    }),
+            )
             .show(ui, |ui| {
                 if self.show_archive {
                     self.archive_ui(ui);
@@ -5374,6 +5429,15 @@ impl EnclaveApp {
     }
 
     fn unlocked_ui(&mut self, ui: &mut egui::Ui) {
+        if self.background_style != "matte" {
+            crate::brand::paint_app_background(
+                ui.ctx(),
+                ui.ctx().content_rect(),
+                ui.bg(),
+                ui.accent(),
+                &self.background_style,
+            );
+        }
         if !self.sidebar_open {
             egui::Area::new(egui::Id::unique("sidebar-expand"))
                 .fixed_pos(egui::pos2(8.0, 8.0))
@@ -5819,7 +5883,14 @@ impl eframe::App for EnclaveApp {
             // vault, so it is not known before unlock.
             ui.ctx().set_theme(egui::ThemePreference::Dark);
         } else if self.appearance_dirty {
-            crate::brand::apply_appearance(ui.ctx(), &self.theme_mode, &self.accent, &self.density);
+            crate::brand::apply_appearance(
+                ui.ctx(),
+                &self.theme_mode,
+                &self.accent,
+                &self.density,
+                self.true_black,
+                &self.background_style,
+            );
             self.appearance_dirty = false;
         }
         if ui.input(|input| input.key_pressed(egui::Key::S) && input.modifiers.command) {

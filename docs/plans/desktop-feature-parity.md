@@ -123,7 +123,9 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | --- | --- | --- |
 | Auto/light/dark, accent presets and custom accent | ✅ | Auto/Dark/Light, six accessible presets and a colour well storing `#RRGGBB`; the on-accent ink follows custom colours |
 | Monochrome theme | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| Background styles (Matte/Soft glow/Glass), corners, typeface selection, density, OLED, reduced motion | 🟡 | Narrow/Normal/Wide density; background styles, corner presets, typeface selection, OLED and reduced motion [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Background styles (Matte/Soft glow/Glassy) | ✅ | Matte solid; Soft glow accent ambient gradient behind central content; Glassy stronger gradient with translucent panel/window surfaces (native approximation, no backdrop blur) |
+| OLED true black | ✅ | `desktop_oled` switch makes dark surfaces pure black in dark mode; persisted in the encrypted vault |
+| Corner presets, typeface selection, reduced motion, density | 🟡 | Narrow/Normal/Wide density; corner presets, typeface selection and reduced motion remain [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Editor font size/page width | ✅ | Compact/Wide/Full page width plus Small/Default/Large/Extra large editor text scaling |
 | Backup/restore settings, update channel, About | 🟡 | Settings panel shows About/version; backup/restore and update channel [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Native menus, file dialogs, drag-and-drop, notifications, global shortcuts | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |

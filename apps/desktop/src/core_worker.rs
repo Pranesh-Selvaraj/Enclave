@@ -156,6 +156,8 @@ pub enum Event {
         density: String,
         page_width: String,
         editor_font: String,
+        true_black: bool,
+        background: String,
     },
     SearchResults {
         query: String,
@@ -854,6 +856,10 @@ fn settings_event(core: &EnclaveCore) -> Event {
     let editor_font = setting("desktop_editor_font")
         .filter(|value| matches!(value.as_str(), "small" | "normal" | "large" | "xlarge"))
         .unwrap_or_else(|| "normal".to_owned());
+    let true_black = setting("desktop_oled").is_some_and(|value| value == "true");
+    let background = setting("desktop_background")
+        .filter(|value| matches!(value.as_str(), "matte" | "soft" | "glassy"))
+        .unwrap_or_else(|| "matte".to_owned());
     Event::Settings {
         auto_lock_minutes: minutes,
         layout,
@@ -863,6 +869,8 @@ fn settings_event(core: &EnclaveCore) -> Event {
         density,
         page_width,
         editor_font,
+        true_black,
+        background,
     }
 }
 
@@ -882,6 +890,8 @@ fn valid_appearance(key: &str, value: &str) -> bool {
         "desktop_density" => matches!(value, "narrow" | "normal" | "wide"),
         "desktop_page_width" => matches!(value, "compact" | "wide" | "full"),
         "desktop_editor_font" => matches!(value, "small" | "normal" | "large" | "xlarge"),
+        "desktop_oled" => matches!(value, "true" | "false"),
+        "desktop_background" => matches!(value, "matte" | "soft" | "glassy"),
         _ => false,
     }
 }
@@ -1280,6 +1290,8 @@ mod tests {
             density,
             page_width,
             editor_font,
+            true_black,
+            background,
         } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
         else {
             unreachable!()
@@ -1292,6 +1304,8 @@ mod tests {
         assert_eq!(density, "normal", "default density is normal");
         assert_eq!(page_width, "wide", "default page width is wide");
         assert_eq!(editor_font, "normal", "default editor font is normal");
+        assert!(!true_black, "OLED true black defaults off");
+        assert_eq!(background, "matte", "background defaults to matte");
 
         worker.send(Command::SetAutoLock(15));
         let Event::Settings {
@@ -1325,6 +1339,8 @@ mod tests {
             ("desktop_page_width", "compact"),
             ("desktop_editor_font", "large"),
             ("desktop_accent", "#7A5AF8"),
+            ("desktop_oled", "true"),
+            ("desktop_background", "glassy"),
         ] {
             worker.send(Command::SetAppearance {
                 key: key.to_owned(),
@@ -1348,6 +1364,8 @@ mod tests {
             density,
             page_width,
             editor_font,
+            true_black,
+            background,
         } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
         else {
             unreachable!()
@@ -1360,6 +1378,8 @@ mod tests {
         assert_eq!(density, "wide");
         assert_eq!(page_width, "compact");
         assert_eq!(editor_font, "large");
+        assert!(true_black);
+        assert_eq!(background, "glassy");
     }
 
     #[test]
@@ -1510,6 +1530,10 @@ mod tests {
         assert!(valid_appearance("desktop_density", "wide"));
         assert!(valid_appearance("desktop_page_width", "compact"));
         assert!(valid_appearance("desktop_editor_font", "xlarge"));
+        assert!(valid_appearance("desktop_oled", "true"));
+        assert!(valid_appearance("desktop_background", "soft"));
+        assert!(!valid_appearance("desktop_background", "chrome"));
+        assert!(!valid_appearance("desktop_oled", "yes"));
         assert!(valid_appearance("desktop_accent", "#7A5AF8"));
         assert!(!valid_appearance("desktop_accent", "#7A5AF"));
         assert!(!valid_appearance("desktop_editor_font", "huge"));
