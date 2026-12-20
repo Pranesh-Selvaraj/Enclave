@@ -40,7 +40,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Trash/archive screens, undo delete | 🟡 | Sidebar Trash view with restore and confirmed permanent delete; undo snackbar after trashing [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
 | Page templates and user templates (ADR 0010) | 🟡 | Built-in Blank/Checklist/Meeting Notes/Project Plan/Daily Journal/Book Notes in the create composer; user templates [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
 | Create stack: text, checklist, folder, templates | ✅ | New page, Today's Journal, folder creation and the five built-in templates from the composer |
-| Command palette and keyboard shortcuts | 🟡 | Ctrl/Cmd+K palette with FTS pages, snippets, tag matches and actions (page, folder, trash, lock); Ctrl/Cmd+N/F/B/L/S and Esc; import/export/sync/settings/theme commands and a shortcuts dialog remain [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Command palette and keyboard shortcuts | 🟡 | Ctrl/Cmd+K palette with FTS pages, snippets, tag matches and actions (new page, new folder, search, graph, trash, settings, light/dark theme, keyboard shortcuts, lock); grouped shortcuts dialog from palette/Settings; Ctrl/Cmd+N/F/B/L/S/Z/Shift+Z/Esc; import/export/sync commands remain [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 | Split view with autosaving panes | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
 | Desktop wallpaper widget / tray quick capture | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Native menus, file dialogs, drag-and-drop, notifications, global shortcuts | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |

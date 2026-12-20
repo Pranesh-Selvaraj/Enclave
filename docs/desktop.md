@@ -258,6 +258,10 @@ engine. The canonical document shape is
 Tab is deliberately kept inside the document editor. In a code block it inserts
 a literal tab; outside a list or table it does nothing rather than moving focus.
 
+The same list is available in the app: run **Keyboard shortcuts** from the
+command palette or use **Keyboard shortcuts…** at the bottom of Settings to open
+the grouped reference (Navigation, Vault, Editing) and close it with Escape.
+
 ## Accessibility
 
 The desktop uses egui's AccessKit integration:

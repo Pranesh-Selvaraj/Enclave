@@ -169,6 +169,7 @@ pub struct EnclaveApp {
     bookmark_modal: Option<BookmarkModal>,
     page_embed_modal: Option<PageEmbedModal>,
     open_page_request: Option<String>,
+    shortcuts_open: bool,
     search_focus_pending: bool,
     search_last_edit: Option<Instant>,
     search_sent: String,
@@ -290,6 +291,7 @@ impl EnclaveApp {
             bookmark_modal: None,
             page_embed_modal: None,
             open_page_request: None,
+            shortcuts_open: false,
             search_focus_pending: false,
             search_last_edit: None,
             search_sent: String::new(),
@@ -470,6 +472,7 @@ impl EnclaveApp {
                 value,
             });
         }
+        self.shortcuts_open = false;
         self.busy = true;
         self.worker.send(Command::Lock);
     }
@@ -788,12 +791,25 @@ impl EnclaveApp {
         } else {
             "Show trash"
         };
+        let settings_label = if self.settings_open {
+            "Close settings"
+        } else {
+            "Open settings"
+        };
+        let theme_label = if self.theme_mode == "light" {
+            "Switch to dark theme"
+        } else {
+            "Switch to light theme"
+        };
         let actions = [
             (PaletteItem::NewNote, "New page"),
             (PaletteItem::NewFolder, "New folder"),
             (PaletteItem::Search, "Search pages"),
             (PaletteItem::Graph, "Graph view"),
             (PaletteItem::ToggleArchive, archive_label),
+            (PaletteItem::Settings, settings_label),
+            (PaletteItem::Shortcuts, "Keyboard shortcuts"),
+            (PaletteItem::Theme, theme_label),
             (PaletteItem::Lock, "Lock vault"),
         ];
         for (item, label) in actions {
@@ -801,7 +817,7 @@ impl EnclaveApp {
                 items.push((item, label.to_owned()));
             }
         }
-        items.truncate(12);
+        items.truncate(16);
         items
     }
 
@@ -822,6 +838,21 @@ impl EnclaveApp {
                 if self.show_archive {
                     self.worker.send(Command::ListArchived);
                 }
+            }
+            PaletteItem::Settings => self.settings_open = !self.settings_open,
+            PaletteItem::Shortcuts => self.shortcuts_open = true,
+            PaletteItem::Theme => {
+                let next = if self.theme_mode == "light" {
+                    "dark"
+                } else {
+                    "light"
+                };
+                self.theme_mode = next.to_owned();
+                self.appearance_dirty = true;
+                self.worker.send(Command::SetAppearance {
+                    key: "desktop_theme".to_owned(),
+                    value: next.to_owned(),
+                });
             }
             PaletteItem::Lock => self.lock_now(),
             PaletteItem::Note(id) => self.select_note(id),
@@ -2225,6 +2256,81 @@ impl EnclaveApp {
         }
     }
 
+    fn shortcuts_ui(&mut self, ctx: &egui::Context) {
+        if !self.shortcuts_open {
+            return;
+        }
+        let mut close = false;
+        egui::Window::new("Keyboard shortcuts")
+            .id(egui::Id::unique("shortcuts-window"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(450.0)
+            .show(ctx, |ui| {
+                const GROUPS: [(&str, &[(&str, &str)]); 3] = [
+                    (
+                        "Navigation",
+                        &[
+                            ("Ctrl/Cmd+K", "Command palette and search"),
+                            ("Ctrl/Cmd+N", "Create a page"),
+                            ("Ctrl/Cmd+F", "Focus search"),
+                            ("Ctrl/Cmd+B", "Collapse or expand the sidebar"),
+                        ],
+                    ),
+                    (
+                        "Vault",
+                        &[
+                            ("Ctrl/Cmd+S", "Save the open page immediately"),
+                            ("Ctrl/Cmd+L", "Save and lock the vault"),
+                            ("Esc", "Close the active dialog, search or palette"),
+                        ],
+                    ),
+                    (
+                        "Editing",
+                        &[
+                            ("Ctrl/Cmd+Z", "Undo"),
+                            ("Ctrl/Cmd+Shift+Z", "Redo (or Ctrl/Cmd+Y)"),
+                            ("Enter", "Split block or start a new list item"),
+                            ("Tab / Shift+Tab", "Table cell or list nesting"),
+                            (
+                                "Backspace at start",
+                                "Merge a block or remove an empty list item",
+                            ),
+                        ],
+                    ),
+                ];
+                for (title, rows) in GROUPS {
+                    ui.label(
+                        egui::RichText::new(title.to_uppercase())
+                            .size(10.0)
+                            .color(ui.faint()),
+                    );
+                    egui::Grid::new(title)
+                        .num_columns(2)
+                        .spacing([18.0, 4.0])
+                        .show(ui, |ui| {
+                            for (keys, action) in rows {
+                                ui.label(
+                                    egui::RichText::new(*keys)
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(ui.paper()),
+                                );
+                                ui.label(egui::RichText::new(*action).size(11.5).color(ui.muted()));
+                                ui.end_row();
+                            }
+                        });
+                    ui.add_space(8.0);
+                }
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if close || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.shortcuts_open = false;
+        }
+    }
+
     fn settings_ui(&mut self, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new("Settings")
@@ -2398,6 +2504,10 @@ impl EnclaveApp {
                         .size(11.0)
                         .color(ui.muted()),
                 );
+                if ui.button("Keyboard shortcuts…").clicked() {
+                    self.settings_open = false;
+                    self.shortcuts_open = true;
+                }
             });
         if !open {
             self.settings_open = false;
@@ -5002,6 +5112,7 @@ impl EnclaveApp {
         if self.settings_open {
             self.settings_ui(ui.ctx());
         }
+        self.shortcuts_ui(ui.ctx());
 
         if let Some(id) = self.pending_delete.clone() {
             let title = self
@@ -5128,6 +5239,8 @@ impl eframe::App for EnclaveApp {
                     self.palette_open = false;
                     self.palette_query.clear();
                     self.palette_selection = 0;
+                } else if self.shortcuts_open {
+                    self.shortcuts_open = false;
                 } else if !self.search_query.is_empty() {
                     self.search_query.clear();
                     self.search_results.clear();
@@ -5423,6 +5536,9 @@ enum PaletteItem {
     Search,
     Graph,
     ToggleArchive,
+    Settings,
+    Shortcuts,
+    Theme,
     Lock,
     Note(String),
 }
