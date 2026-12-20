@@ -167,6 +167,8 @@ pub struct EnclaveApp {
     markdown_focus: bool,
     markdown_copied: bool,
     bookmark_modal: Option<BookmarkModal>,
+    page_embed_modal: Option<PageEmbedModal>,
+    open_page_request: Option<String>,
     search_focus_pending: bool,
     search_last_edit: Option<Instant>,
     search_sent: String,
@@ -286,6 +288,8 @@ impl EnclaveApp {
             markdown_focus: false,
             markdown_copied: false,
             bookmark_modal: None,
+            page_embed_modal: None,
+            open_page_request: None,
             search_focus_pending: false,
             search_last_edit: None,
             search_sent: String::new(),
@@ -499,6 +503,7 @@ impl EnclaveApp {
         self.markdown_error = None;
         self.markdown_copied = false;
         self.bookmark_modal = None;
+        self.page_embed_modal = None;
         self.save_whiteboard();
         self.flush_title();
         self.save_before_switch();
@@ -534,6 +539,7 @@ impl EnclaveApp {
         self.markdown_error = None;
         self.markdown_copied = false;
         self.bookmark_modal = None;
+        self.page_embed_modal = None;
         self.active_folder = None;
         self.active_tag = None;
         self.page_icon.clear();
@@ -572,6 +578,7 @@ impl EnclaveApp {
         self.markdown_error = None;
         self.markdown_copied = false;
         self.bookmark_modal = None;
+        self.page_embed_modal = None;
         self.page_icon.clear();
         self.page_cover.clear();
         self.meta_open = false;
@@ -1154,6 +1161,7 @@ impl EnclaveApp {
         };
         let mut changed = false;
         let mut edit_bookmark = None;
+        let mut edit_embed = None;
         for action in actions {
             changed |= match action {
                 EditorAction::Replace { path, text } => {
@@ -1196,6 +1204,14 @@ impl EnclaveApp {
                 }
                 EditorAction::CycleCallout(path) => editor.cycle_callout(&path),
                 EditorAction::ToggleToggle(path) => editor.toggle_toggle_block(&path),
+                EditorAction::OpenPageEmbed(doc_id) => {
+                    self.open_page_request = Some(doc_id);
+                    false
+                }
+                EditorAction::EditPageEmbed(path) => {
+                    edit_embed = Some(path);
+                    false
+                }
                 EditorAction::EditBookmark(path) => {
                     if let Some(node) = editor.doc().node(&path) {
                         edit_bookmark = Some((
@@ -1230,6 +1246,9 @@ impl EnclaveApp {
         }
         if let Some((path, url, title)) = edit_bookmark {
             self.open_bookmark_edit(path, url, title);
+        }
+        if let Some(path) = edit_embed {
+            self.open_page_embed_edit(path);
         }
     }
 
@@ -1536,6 +1555,8 @@ impl EnclaveApp {
                 self.markdown_error = None;
                 self.markdown_copied = false;
                 self.bookmark_modal = None;
+                self.page_embed_modal = None;
+                self.page_embed_modal = None;
                 self.folders.clear();
                 self.active_folder = None;
                 self.tags.clear();
@@ -2677,6 +2698,11 @@ impl EnclaveApp {
                     None => self.home_ui(ui),
                 }
             });
+        if let Some(doc_id) = self.open_page_request.take() {
+            if self.notes.iter().any(|note| note.id == doc_id) {
+                self.select_note(doc_id);
+            }
+        }
     }
 
     fn home_ui(&mut self, ui: &mut egui::Ui) {
@@ -2874,6 +2900,7 @@ impl EnclaveApp {
             || self.graph_open
             || self.markdown_open
             || self.bookmark_modal.is_some()
+            || self.page_embed_modal.is_some()
             || self.block_insert.is_some()
             || self.slash.is_some()
             || self.meta_open
@@ -2958,6 +2985,9 @@ impl EnclaveApp {
         let bookmark_after = (command == SlashCommand::Bookmark)
             .then(|| state.path.first().copied())
             .flatten();
+        let page_embed_after = (command == SlashCommand::PageEmbed)
+            .then(|| state.path.first().copied())
+            .flatten();
         let focus = match command {
             SlashCommand::Paragraph => {
                 editor.set_block_type("paragraph");
@@ -2996,6 +3026,7 @@ impl EnclaveApp {
                 Some(editor.selection().path.clone())
             }
             SlashCommand::Bookmark => None,
+            SlashCommand::PageEmbed => None,
             SlashCommand::ToggleBlock => {
                 editor.set_toggle_block();
                 Some(editor.selection().path.clone())
@@ -3009,6 +3040,9 @@ impl EnclaveApp {
         self.mark_dirty();
         if let Some(after) = bookmark_after {
             self.open_bookmark_new(after);
+        }
+        if let Some(after) = page_embed_after {
+            self.open_page_embed_new(after);
         }
     }
 
@@ -3981,6 +4015,7 @@ impl EnclaveApp {
             || self.block_insert.is_some()
             || self.markdown_open
             || self.bookmark_modal.is_some()
+            || self.page_embed_modal.is_some()
         {
             return;
         }
@@ -4193,6 +4228,132 @@ impl EnclaveApp {
             let path = editor.selection().path.clone();
             self.pending_focus = Some(path);
             self.mark_dirty();
+        }
+    }
+
+    fn open_page_embed_new(&mut self, after: usize) {
+        self.page_embed_modal = Some(PageEmbedModal {
+            target: PageEmbedTarget::New { after },
+            query: String::new(),
+            focus: true,
+        });
+    }
+
+    fn open_page_embed_edit(&mut self, path: NodePath) {
+        self.page_embed_modal = Some(PageEmbedModal {
+            target: PageEmbedTarget::Edit { path },
+            query: String::new(),
+            focus: true,
+        });
+    }
+
+    fn page_embed_modal_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut modal) = self.page_embed_modal.take() else {
+            return;
+        };
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            return;
+        }
+        let query = modal.query.trim().to_lowercase();
+        let pages: Vec<(String, String, String)> = self
+            .notes
+            .iter()
+            .filter(|note| query.is_empty() || note.title.to_lowercase().contains(&query))
+            .map(|note| {
+                (
+                    note.id.clone(),
+                    if note.title.trim().is_empty() {
+                        "Untitled".to_owned()
+                    } else {
+                        note.title.clone()
+                    },
+                    note.emoji.clone().unwrap_or_else(|| "📄".to_owned()),
+                )
+            })
+            .collect();
+        let mut chosen = None;
+        let mut cancel = false;
+        egui::Window::new("Embed a page")
+            .id(egui::Id::unique("page-embed-modal"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(380.0)
+            .show(ctx, |ui| {
+                let search = ui.add(
+                    egui::TextEdit::singleline(&mut modal.query)
+                        .id(egui::Id::unique("page-embed-search"))
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Search pages…"),
+                );
+                if std::mem::take(&mut modal.focus) {
+                    search.request_focus();
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    if let Some((id, title, _)) = pages.first() {
+                        chosen = Some((id.clone(), title.clone()));
+                    }
+                }
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        if pages.is_empty() {
+                            ui.label(
+                                egui::RichText::new("No matching pages.")
+                                    .size(11.5)
+                                    .color(ui.muted()),
+                            );
+                        }
+                        for (id, title, icon) in &pages {
+                            let label = format!("{icon}  {}", clip_text(title, 44));
+                            if ui
+                                .selectable_label(false, label)
+                                .on_hover_text(title)
+                                .clicked()
+                            {
+                                chosen = Some((id.clone(), title.clone()));
+                            }
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel {
+            return;
+        }
+        let Some((doc_id, title)) = chosen else {
+            self.page_embed_modal = Some(modal);
+            return;
+        };
+        let stored_title = if title == "Untitled" {
+            String::new()
+        } else {
+            title
+        };
+        match modal.target {
+            PageEmbedTarget::New { after } => {
+                let focus = self.editor.as_mut().and_then(|editor| {
+                    editor
+                        .insert_page_embed(after, &doc_id, &stored_title)
+                        .then(|| editor.selection().path.clone())
+                });
+                if let Some(path) = focus {
+                    self.pending_focus = Some(path);
+                    self.mark_dirty();
+                }
+            }
+            PageEmbedTarget::Edit { path } => {
+                let replaced = self
+                    .editor
+                    .as_mut()
+                    .is_some_and(|editor| editor.update_page_embed(&path, &doc_id, &stored_title));
+                if replaced {
+                    self.mark_dirty();
+                }
+            }
         }
     }
 
@@ -4415,6 +4576,8 @@ impl EnclaveApp {
                 self.markdown_error = None;
                 self.markdown_copied = false;
                 self.bookmark_modal = None;
+                self.page_embed_modal = None;
+                self.page_embed_modal = None;
             } else {
                 self.markdown_error =
                     Some("The Markdown could not be converted into a valid page.".to_owned());
@@ -4481,10 +4644,10 @@ impl EnclaveApp {
             });
         let hovered = shown.as_ref().is_some_and(|inner| inner.response.hovered());
         if let Some(command) = chosen {
-            if command == SlashCommand::Bookmark {
-                self.open_bookmark_new(menu.index);
-            } else {
-                self.insert_block_after(menu.index, command);
+            match command {
+                SlashCommand::Bookmark => self.open_bookmark_new(menu.index),
+                SlashCommand::PageEmbed => self.open_page_embed_new(menu.index),
+                _ => self.insert_block_after(menu.index, command),
             }
             keep = false;
         }
@@ -4828,6 +4991,7 @@ impl EnclaveApp {
 
         self.block_insert_ui(ui.ctx());
         self.bookmark_modal_ui(ui.ctx());
+        self.page_embed_modal_ui(ui.ctx());
         self.markdown_source_ui(ui.ctx());
         self.mark_bubble_ui(ui.ctx());
 
@@ -5145,6 +5309,8 @@ enum EditorAction {
     CycleCallout(NodePath),
     EditBookmark(NodePath),
     ToggleToggle(NodePath),
+    OpenPageEmbed(String),
+    EditPageEmbed(NodePath),
     Tab { path: NodePath, backwards: bool },
 }
 
@@ -6413,6 +6579,18 @@ struct BookmarkModal {
     focus: bool,
 }
 
+#[derive(Clone)]
+enum PageEmbedTarget {
+    New { after: usize },
+    Edit { path: NodePath },
+}
+
+struct PageEmbedModal {
+    target: PageEmbedTarget,
+    query: String,
+    focus: bool,
+}
+
 struct BlockInsertMenu {
     index: usize,
     pos: egui::Pos2,
@@ -6525,6 +6703,7 @@ fn block_drag_preview(node: &ProseMirrorNode) -> (String, String) {
         "image" => "Image".to_owned(),
         "bookmark" => "Bookmark".to_owned(),
         "toggleBlock" => "Toggle".to_owned(),
+        "pageEmbed" => "Page embed".to_owned(),
         "paragraph" => "Paragraph".to_owned(),
         other => other.to_owned(),
     };
@@ -6539,6 +6718,8 @@ fn block_drag_preview(node: &ProseMirrorNode) -> (String, String) {
             text.push_str(" · ");
             text.push_str(url);
         }
+    } else if node.node_type == "pageEmbed" {
+        text.push_str(attr_str(node, "title").unwrap_or(""));
     } else {
         append_preview_text(node, &mut text);
     }
@@ -6572,10 +6753,11 @@ enum SlashCommand {
     Table,
     Bookmark,
     ToggleBlock,
+    PageEmbed,
 }
 
 impl SlashCommand {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Paragraph,
         Self::Heading1,
         Self::Heading2,
@@ -6588,6 +6770,7 @@ impl SlashCommand {
         Self::Table,
         Self::Bookmark,
         Self::ToggleBlock,
+        Self::PageEmbed,
     ];
 
     fn label(self) -> &'static str {
@@ -6604,6 +6787,7 @@ impl SlashCommand {
             Self::Table => "Table",
             Self::Bookmark => "Bookmark",
             Self::ToggleBlock => "Toggle",
+            Self::PageEmbed => "Page embed",
         }
     }
 }
@@ -6929,6 +7113,52 @@ fn render_block(
         }
         "bulletList" | "orderedList" | "taskList" => {
             render_list(ui, node, depth, path, actions, input, focus, focus_request);
+        }
+        "pageEmbed" => {
+            let doc_id = attr_str(node, "docId").unwrap_or("");
+            let stored = attr_str(node, "title").unwrap_or("").trim();
+            if doc_id.trim().is_empty() {
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("📄  Embed a page…").size(12.5))
+                            .fill(ui.surface())
+                            .stroke(egui::Stroke::new(1.0, ui.outline()))
+                            .corner_radius(8),
+                    )
+                    .on_hover_text("Choose a page to embed")
+                    .clicked()
+                {
+                    actions.push(EditorAction::EditPageEmbed(path.clone()));
+                }
+            } else {
+                let title = if stored.is_empty() {
+                    "Untitled"
+                } else {
+                    stored
+                };
+                let label = format!("📄  {}    ↗", clip_text(title, 60));
+                let response = ui
+                    .add_sized(
+                        [ui.available_width(), 36.0],
+                        egui::Button::new(egui::RichText::new(label).size(13.0))
+                            .fill(ui.surface())
+                            .stroke(egui::Stroke::new(1.0, ui.outline()))
+                            .corner_radius(8),
+                    )
+                    .on_hover_text(format!(
+                        "Open {title} · right-click to change the embedded page"
+                    ));
+                if response.clicked() {
+                    actions.push(EditorAction::OpenPageEmbed(doc_id.to_owned()));
+                }
+                response.context_menu(|ui| {
+                    if ui.button("Change embedded page…").clicked() {
+                        actions.push(EditorAction::EditPageEmbed(path.clone()));
+                        ui.close();
+                    }
+                });
+            }
+            ui.add_space(6.0);
         }
         "toggleSummary" => {
             render_text_block(
@@ -7703,6 +7933,7 @@ mod tests {
         assert_eq!(toggle.children()[0].node_type, "toggleSummary");
         assert_eq!(toggle.children()[1].node_type, "paragraph");
         assert!(empty_block_node(SlashCommand::Table).is_none());
+        assert!(empty_block_node(SlashCommand::PageEmbed).is_none());
     }
 
     #[test]

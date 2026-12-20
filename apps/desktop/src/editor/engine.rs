@@ -836,6 +836,48 @@ impl Editor {
         false
     }
 
+    /// Insert a page-embed card after a top-level block, followed by a fresh
+    /// empty paragraph. `pageEmbed` is an atom with `docId` and `title`.
+    pub fn insert_page_embed(&mut self, after: usize, doc_id: &str, title: &str) -> bool {
+        if after >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        self.doc.content.insert(
+            after + 1,
+            ProseMirrorNode {
+                node_type: "pageEmbed".to_owned(),
+                attrs: Some(json!({ "docId": doc_id, "title": title })),
+                content: None,
+                marks: None,
+                text: None,
+            },
+        );
+        self.doc
+            .content
+            .insert(after + 2, ProseMirrorNode::paragraph(Vec::new()));
+        self.selection = Selection::caret(vec![after + 2], 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Choose or change the target page of an embed card as one undoable edit.
+    pub fn update_page_embed(&mut self, path: &[usize], doc_id: &str, title: &str) -> bool {
+        let Some(node) = self.doc.node(path) else {
+            return false;
+        };
+        if node.node_type != "pageEmbed" {
+            return false;
+        }
+        let before = self.snapshot();
+        let Some(node) = self.doc.node_mut(path) else {
+            return false;
+        };
+        node.attrs = Some(json!({ "docId": doc_id, "title": title }));
+        self.finish_edit(before);
+        true
+    }
+
     /// Insert a bookmark link card after a top-level block, followed by a new
     /// empty paragraph for continued typing. Bookmarks are atom nodes with
     /// `url` and `title` attributes, matching the retired editor.
@@ -2310,6 +2352,49 @@ mod tests {
         // The whole sequence is undoable.
         assert!(editor.undo());
         assert_eq!(editor.doc().content[0].node_type, "toggleBlock");
+    }
+
+    #[test]
+    fn page_embeds_insert_update_and_undo() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("intro", None),
+            ])],
+        });
+        assert!(editor.insert_page_embed(0, "doc-1", "Alpha"));
+        assert_eq!(editor.doc().content.len(), 3);
+        assert_eq!(editor.doc().content[1].node_type, "pageEmbed");
+        assert_eq!(editor.selection().path, vec![2]);
+        assert_eq!(
+            editor.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("docId"))
+                .and_then(Value::as_str),
+            Some("doc-1")
+        );
+        assert!(editor.update_page_embed(&[1], "doc-2", "Beta"));
+        assert_eq!(
+            editor.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("title"))
+                .and_then(Value::as_str),
+            Some("Beta")
+        );
+        assert!(!editor.update_page_embed(&[0], "doc-2", "No"));
+        assert!(editor.undo());
+        assert_eq!(
+            editor.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("title"))
+                .and_then(Value::as_str),
+            Some("Alpha")
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content.len(), 1);
     }
 
     #[test]

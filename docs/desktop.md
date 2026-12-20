@@ -149,8 +149,9 @@ export, per-page file import/export, nested-list indentation preservation and
 language-tagged code fences are not implemented yet
 ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237),
 [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)). Bookmarks
-export as ordinary Markdown links, so re-applying that Markdown produces a
-linked paragraph rather than a bookmark card. Paste from the system clipboard
+export as ordinary Markdown links, and page embeds export as `[[title]]`
+wikilinks, so re-applying that Markdown produces a linked paragraph or
+wikilink text rather than a bookmark or embed card. Paste from the system clipboard
 into the source field with Ctrl/Cmd+V.
 
 ## Graph
@@ -203,6 +204,7 @@ engine. The canonical document shape is
 - **Paragraphs, headings, quotes, code blocks, callouts and rules** render and edit.
 - **Callouts:** insert a Callout from the slash menu (`/callout`) or a block grip's **Insert block** menu. The header chip shows the type icon and name; clicking it cycles Info → Tip → Warning → Danger, changing the tinted frame and accent. Callout JSON uses the retired editor's `callout` node with a `type` attribute; existing callouts stay compatible.
 - **Toggles:** insert a Toggle from the slash menu (`/toggle`) or a block grip's **Insert block** menu. The summary row is editable; Enter moves into the body, and the chevron collapses or expands the body (collapsed state is stored in `attrs.collapsed`). Backspace at the start of the summary unwraps the toggle and keeps its body. Toggle nodes use the retired editor's `toggleBlock` + `toggleSummary` schema.
+- **Page embeds:** choose **Page embed** from the slash/insert block menu to pick another page (searchable list). The card shows the page icon and title; clicking opens the embedded page and right-clicking offers **Change embedded page…**. Embed nodes use the retired editor's `pageEmbed` node with `docId` and `title` attributes; an old embed with an empty `docId` shows an **Embed a page…** button to choose one. The card title comes from the stored title until the embed is changed.
 - **Bookmarks:** choose **Bookmark** in the slash/insert block menu, enter a URL (or bare host such as `example.com`, which becomes `https://example.com`) and an optional title. The card shows a letter avatar, title, host, **Open** (default browser) and **Edit** buttons. Only `http://` and `https://` links open; no network metadata is fetched. Bookmarks use the retired editor's `bookmark` node with `url` and `title` attributes and insert followed by a fresh paragraph.
 - **Marks:** select text, then use **B**, *I*, **S** or `</>` in the bottom
   toolbar, or the floating bubble that appears above the selection.

@@ -62,7 +62,8 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Callouts (info/tip/warning/danger) | ✅ | `callout` node compatible with the retired editor; slash/insertion creation, tinted frame, click header to cycle types, one undo step; Markdown round-trips as `> [!TYPE]` |
 | Bookmark link cards | ✅ | Retired editor's `bookmark` node with `url`/`title`; slash/insert creation dialog, URL normalization, http/https-only Open action, inline Edit, letter avatar card, followed by a fresh paragraph; Markdown exports a plain link |
 | Collapsible toggles | ✅ | Retired editor's `toggleBlock` + `toggleSummary` schema; slash/insert creation, editable summary (Enter enters body, Backspace unwraps), chevron collapse with persisted `collapsed`, hidden-block count, markdown `<details>`/`<summary>` round-trip |
-| Page embeds, video/embed blocks | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Page embeds | ✅ | Retired editor's `pageEmbed` atom (`docId`, `title`); slash/insert searchable page picker, click-to-open, right-click change, placeholder button for old empty embeds, engine insert/update/undo; Markdown exports `[[title]]` |
+| Video/embed blocks | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Database blocks: typed tables, kanban/list/gallery/timeline, linked databases, filters/grouping/sort | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Slash commands, bubble menu, block drag handles and menu | ✅ | `/` block menu, selection bubble, a page-menu Block group (move/duplicate/delete/turn into) and a left-gutter grip that drags any top-level block to a new index with an insertion line and undo |
 | Inline block insertion menu | ✅ | Clicking a block's gutter grip opens a compact grid that inserts Paragraph, Heading 1–3, bullet/numbered/task list, code block or a 2 × 2 table immediately after that block |

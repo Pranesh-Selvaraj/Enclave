@@ -85,6 +85,16 @@ fn write_block(node: &ProseMirrorNode, depth: usize, out: &mut String) {
             }
             out.push_str("</details>\n\n");
         }
+        "pageEmbed" => {
+            let title = attr_text(node, "title");
+            out.push_str("[[");
+            out.push_str(if title.trim().is_empty() {
+                "Untitled"
+            } else {
+                title.trim()
+            });
+            out.push_str("]]\n\n");
+        }
         "bookmark" => {
             let url = attr_text(node, "url");
             let title = attr_text(node, "title");
@@ -856,6 +866,21 @@ mod tests {
             }],
         };
         assert_eq!(to_markdown(&bookmark), "[Example](https://example.com)");
+
+        let embed = ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode {
+                node_type: "pageEmbed".to_owned(),
+                attrs: Some(serde_json::json!({
+                    "docId": "doc-1",
+                    "title": "Linked page"
+                })),
+                content: None,
+                marks: None,
+                text: None,
+            }],
+        };
+        assert_eq!(to_markdown(&embed), "[[Linked page]]");
     }
 
     #[test]
