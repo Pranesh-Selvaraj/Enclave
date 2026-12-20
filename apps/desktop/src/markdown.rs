@@ -1,0 +1,731 @@
+//! Markdown source projection for the desktop editor.
+//!
+//! The vault's canonical content stays ProseMirror JSON; this module converts
+//! that document to Markdown for the source/export dialog and parses edited
+//! Markdown back into a valid block document. It covers the block types and
+//! inline marks the native editor renders today; unknown constructs stay text.
+
+use crate::editor::{ProseMirrorDoc, ProseMirrorMark, ProseMirrorNode};
+
+/// Render a document as Markdown suitable for copying or editing.
+pub fn to_markdown(doc: &ProseMirrorDoc) -> String {
+    let mut out = String::new();
+    for node in &doc.content {
+        write_block(node, 0, &mut out);
+    }
+    out.trim_end().to_owned()
+}
+
+/// Parse Markdown into a validated-shape document. An empty input becomes one
+/// empty paragraph so the editor always has a caret target.
+pub fn from_markdown(source: &str) -> ProseMirrorDoc {
+    let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = normalized.lines().collect();
+    let (content, _) = parse_blocks(&lines, 0);
+    let content = if content.is_empty() {
+        vec![ProseMirrorNode::paragraph(Vec::new())]
+    } else {
+        content
+    };
+    ProseMirrorDoc {
+        node_type: "doc".to_owned(),
+        content,
+    }
+}
+
+fn write_block(node: &ProseMirrorNode, depth: usize, out: &mut String) {
+    match node.node_type.as_str() {
+        "heading" => {
+            let level = node
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("level"))
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1)
+                .clamp(1, 6) as usize;
+            out.push_str(&"#".repeat(level));
+            out.push(' ');
+            out.push_str(&inline_markdown(node));
+            out.push_str("\n\n");
+        }
+        "paragraph" => {
+            out.push_str(&inline_markdown(node));
+            out.push_str("\n\n");
+        }
+        "codeBlock" => {
+            out.push_str("```\n");
+            out.push_str(&node.inline_text());
+            if !node.inline_text().is_empty() {
+                out.push('\n');
+            }
+            out.push_str("```\n\n");
+        }
+        "bulletList" | "orderedList" | "taskList" => write_list(node, depth, out),
+        "blockquote" => {
+            let mut inner = String::new();
+            for child in node.children() {
+                write_block(child, depth, &mut inner);
+            }
+            for line in inner.trim_end().lines() {
+                out.push_str("> ");
+                out.push_str(line);
+                out.push('\n');
+            }
+            if !inner.trim_end().is_empty() {
+                out.push('\n');
+            }
+        }
+        "horizontalRule" => out.push_str("---\n\n"),
+        "table" => write_table(node, out),
+        "image" => {
+            let alt = attr_text(node, "alt");
+            let src = attr_text(node, "src");
+            out.push_str("![");
+            out.push_str(&alt);
+            out.push_str("](");
+            out.push_str(&src);
+            out.push_str(")\n\n");
+        }
+        _ => {
+            let text = inline_markdown(node);
+            if !text.is_empty() {
+                out.push_str(&text);
+                out.push_str("\n\n");
+            } else {
+                for child in node.children() {
+                    write_block(child, depth, out);
+                }
+            }
+        }
+    }
+}
+
+fn write_list(node: &ProseMirrorNode, depth: usize, out: &mut String) {
+    let ordered = node.node_type == "orderedList";
+    let task = node.node_type == "taskList";
+    let indent = "  ".repeat(depth);
+    for (index, item) in node.children().iter().enumerate() {
+        let marker = if task {
+            let checked = item
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("checked"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            if checked { "- [x] " } else { "- [ ] " }.to_owned()
+        } else if ordered {
+            format!("{}. ", index + 1)
+        } else {
+            "- ".to_owned()
+        };
+        let mut text = String::new();
+        let mut nested = Vec::new();
+        for child in item.children() {
+            if child.is_text_block() {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&inline_markdown(child));
+            } else {
+                nested.push(child);
+            }
+        }
+        out.push_str(&indent);
+        out.push_str(&marker);
+        out.push_str(&text);
+        out.push('\n');
+        for child in nested {
+            if matches!(
+                child.node_type.as_str(),
+                "bulletList" | "orderedList" | "taskList"
+            ) {
+                write_list(child, depth + 1, out);
+            } else {
+                write_block(child, depth + 1, out);
+            }
+        }
+    }
+    if depth == 0 {
+        out.push('\n');
+    }
+}
+
+fn write_table(node: &ProseMirrorNode, out: &mut String) {
+    let rows: Vec<Vec<String>> = node
+        .children()
+        .iter()
+        .map(|row| {
+            row.children()
+                .iter()
+                .map(|cell| {
+                    cell.children()
+                        .iter()
+                        .map(inline_markdown)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .replace('\n', " ")
+                        .trim()
+                        .to_owned()
+                })
+                .collect()
+        })
+        .collect();
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if columns == 0 {
+        return;
+    }
+    for (row_index, row) in rows.iter().enumerate() {
+        out.push('|');
+        for column in 0..columns {
+            out.push(' ');
+            out.push_str(row.get(column).map(String::as_str).unwrap_or(""));
+            out.push_str(" |");
+        }
+        out.push('\n');
+        if row_index == 0 {
+            out.push('|');
+            for _ in 0..columns {
+                out.push_str(" --- |");
+            }
+            out.push('\n');
+        }
+    }
+    out.push('\n');
+}
+
+fn inline_markdown(node: &ProseMirrorNode) -> String {
+    let mut out = String::new();
+    for child in node.children() {
+        if let Some(text) = &child.text {
+            let marks = child.marks.as_deref().unwrap_or(&[]);
+            let has = |kind: &str| marks.iter().any(|mark| mark.mark_type == kind);
+            if has("code") {
+                out.push('`');
+                out.push_str(text);
+                out.push('`');
+                continue;
+            }
+            let href = marks
+                .iter()
+                .find(|mark| mark.mark_type == "link")
+                .and_then(|mark| mark.attrs.as_ref())
+                .and_then(|attrs| attrs.get("href"))
+                .and_then(serde_json::Value::as_str);
+            let mut piece = text.clone();
+            if has("strike") {
+                piece = format!("~~{piece}~~");
+            }
+            if has("bold") {
+                piece = format!("**{piece}**");
+            }
+            if has("italic") {
+                piece = format!("*{piece}*");
+            }
+            if let Some(href) = href {
+                piece = format!("[{piece}]({href})");
+            }
+            out.push_str(&piece);
+        } else if child.node_type == "hardBreak" {
+            out.push('\n');
+        } else {
+            out.push_str(&inline_markdown(child));
+        }
+    }
+    out
+}
+
+fn attr_text(node: &ProseMirrorNode, key: &str) -> String {
+    node.attrs
+        .as_ref()
+        .and_then(|attrs| attrs.get(key))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn heading_level(line: &str) -> Option<(u8, &str)> {
+    let trimmed = line.trim_start();
+    let hashes = trimmed.chars().take_while(|ch| *ch == '#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let rest = trimmed[hashes..].strip_prefix(' ')?;
+    Some((hashes as u8, rest))
+}
+
+fn is_rule(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed == "---" || trimmed == "***" || trimmed == "___"
+}
+
+fn bullet_text(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    for prefix in ["- ", "* ", "+ "] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return Some(rest);
+        }
+    }
+    None
+}
+
+fn ordered_text(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let digits = trimmed.chars().take_while(|ch| ch.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    trimmed[digits..].strip_prefix(". ")
+}
+
+fn task_state(text: &str) -> Option<(bool, &str)> {
+    if let Some(rest) = text.strip_prefix("[ ] ") {
+        return Some((false, rest));
+    }
+    if let Some(rest) = text
+        .strip_prefix("[x] ")
+        .or_else(|| text.strip_prefix("[X] "))
+    {
+        return Some((true, rest));
+    }
+    None
+}
+
+fn table_row(line: &str) -> Vec<String> {
+    line.trim()
+        .trim_start_matches('|')
+        .trim_end_matches('|')
+        .split('|')
+        .map(|cell| cell.trim().to_owned())
+        .collect()
+}
+
+fn is_table_separator(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.contains('-') {
+        return false;
+    }
+    trimmed
+        .chars()
+        .all(|ch| matches!(ch, '|' | '-' | ':' | ' '))
+}
+
+fn starts_block(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.is_empty()
+        || trimmed.starts_with("```")
+        || heading_level(line).is_some()
+        || is_rule(line)
+        || trimmed.starts_with('>')
+        || bullet_text(line).is_some()
+        || ordered_text(line).is_some()
+        || trimmed.starts_with('|')
+        || (trimmed.starts_with("![") && trimmed.contains("](") && trimmed.ends_with(')'))
+}
+
+fn table_node_row(cells: Vec<String>, header: bool) -> ProseMirrorNode {
+    ProseMirrorNode {
+        node_type: "tableRow".to_owned(),
+        attrs: None,
+        content: Some(
+            cells
+                .into_iter()
+                .map(|cell| ProseMirrorNode {
+                    node_type: if header {
+                        "tableHeader".to_owned()
+                    } else {
+                        "tableCell".to_owned()
+                    },
+                    attrs: None,
+                    content: Some(vec![ProseMirrorNode {
+                        node_type: "paragraph".to_owned(),
+                        attrs: None,
+                        content: Some(parse_inline(&cell)),
+                        marks: None,
+                        text: None,
+                    }]),
+                    marks: None,
+                    text: None,
+                })
+                .collect(),
+        ),
+        marks: None,
+        text: None,
+    }
+}
+
+fn parse_blocks(lines: &[&str], depth: usize) -> (Vec<ProseMirrorNode>, usize) {
+    let mut content = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            index += 1;
+            continue;
+        }
+        if trimmed.starts_with("```") {
+            index += 1;
+            let mut code = String::new();
+            while index < lines.len() && !lines[index].trim_start().starts_with("```") {
+                if !code.is_empty() {
+                    code.push('\n');
+                }
+                code.push_str(lines[index]);
+                index += 1;
+            }
+            if index < lines.len() {
+                index += 1;
+            }
+            let node = ProseMirrorNode {
+                node_type: "codeBlock".to_owned(),
+                attrs: None,
+                content: (!code.is_empty()).then(|| vec![ProseMirrorNode::text_node(code, None)]),
+                marks: None,
+                text: None,
+            };
+            content.push(node);
+            continue;
+        }
+        if let Some((level, text)) = heading_level(line) {
+            content.push(ProseMirrorNode {
+                node_type: "heading".to_owned(),
+                attrs: Some(serde_json::json!({ "level": level })),
+                content: Some(parse_inline(text)),
+                marks: None,
+                text: None,
+            });
+            index += 1;
+            continue;
+        }
+        if is_rule(line) {
+            content.push(ProseMirrorNode {
+                node_type: "horizontalRule".to_owned(),
+                attrs: None,
+                content: None,
+                marks: None,
+                text: None,
+            });
+            index += 1;
+            continue;
+        }
+        if trimmed.starts_with('>') {
+            let mut inner = Vec::new();
+            while index < lines.len() {
+                let quote = lines[index].trim_start();
+                let Some(rest) = quote.strip_prefix('>') else {
+                    break;
+                };
+                inner.push(rest.strip_prefix(' ').unwrap_or(rest));
+                index += 1;
+            }
+            let children = if depth < 16 {
+                parse_blocks(&inner, depth + 1).0
+            } else {
+                vec![ProseMirrorNode {
+                    node_type: "paragraph".to_owned(),
+                    attrs: None,
+                    content: Some(parse_inline(&inner.join(" "))),
+                    marks: None,
+                    text: None,
+                }]
+            };
+            content.push(ProseMirrorNode {
+                node_type: "blockquote".to_owned(),
+                attrs: None,
+                content: Some(children),
+                marks: None,
+                text: None,
+            });
+            continue;
+        }
+        if trimmed.starts_with('|')
+            && index + 1 < lines.len()
+            && is_table_separator(lines[index + 1])
+        {
+            let mut rows = vec![table_node_row(table_row(trimmed), true)];
+            index += 2;
+            while index < lines.len() {
+                let row_line = lines[index].trim();
+                if !row_line.starts_with('|') || is_table_separator(row_line) {
+                    break;
+                }
+                rows.push(table_node_row(table_row(row_line), false));
+                index += 1;
+            }
+            content.push(ProseMirrorNode {
+                node_type: "table".to_owned(),
+                attrs: None,
+                content: Some(rows),
+                marks: None,
+                text: None,
+            });
+            continue;
+        }
+        if trimmed.starts_with("![") && trimmed.contains("](") && trimmed.ends_with(')') {
+            let close = trimmed.find("](").unwrap_or(0);
+            let alt = &trimmed[2..close];
+            let src = &trimmed[close + 2..trimmed.len() - 1];
+            content.push(ProseMirrorNode {
+                node_type: "image".to_owned(),
+                attrs: Some(serde_json::json!({ "alt": alt, "src": src })),
+                content: None,
+                marks: None,
+                text: None,
+            });
+            index += 1;
+            continue;
+        }
+        let list_kind = bullet_text(line)
+            .map(|text| {
+                if task_state(text).is_some() {
+                    "taskList"
+                } else {
+                    "bulletList"
+                }
+            })
+            .or_else(|| ordered_text(line).map(|_| "orderedList"));
+        if let Some(kind) = list_kind {
+            let mut items = Vec::new();
+            while index < lines.len() {
+                let candidate = lines[index];
+                let item = match kind {
+                    "taskList" => bullet_text(candidate).and_then(task_state),
+                    "bulletList" => bullet_text(candidate).map(|text| (false, text)),
+                    _ => None,
+                };
+                if kind == "orderedList" {
+                    let Some(text) = ordered_text(candidate) else {
+                        break;
+                    };
+                    items.push((false, text));
+                } else if let Some((checked, text)) = item {
+                    items.push((checked, text));
+                } else {
+                    break;
+                }
+                index += 1;
+            }
+            contents_from_list(&mut content, kind, items);
+            continue;
+        }
+        // Paragraph: join soft-wrapped lines until the next block or blank line.
+        let mut paragraph = trimmed.to_owned();
+        index += 1;
+        while index < lines.len() && !starts_block(lines[index]) {
+            paragraph.push(' ');
+            paragraph.push_str(lines[index].trim());
+            index += 1;
+        }
+        content.push(ProseMirrorNode {
+            node_type: "paragraph".to_owned(),
+            attrs: None,
+            content: Some(parse_inline(&paragraph)),
+            marks: None,
+            text: None,
+        });
+    }
+    (content, index)
+}
+
+fn contents_from_list(content: &mut Vec<ProseMirrorNode>, kind: &str, items: Vec<(bool, &str)>) {
+    let task = kind == "taskList";
+    let children = items
+        .into_iter()
+        .map(|(checked, text)| ProseMirrorNode {
+            node_type: if task { "taskItem" } else { "listItem" }.to_owned(),
+            attrs: task.then(|| serde_json::json!({ "checked": checked })),
+            content: Some(vec![ProseMirrorNode {
+                node_type: "paragraph".to_owned(),
+                attrs: None,
+                content: Some(parse_inline(text)),
+                marks: None,
+                text: None,
+            }]),
+            marks: None,
+            text: None,
+        })
+        .collect();
+    content.push(ProseMirrorNode {
+        node_type: kind.to_owned(),
+        attrs: None,
+        content: Some(children),
+        marks: None,
+        text: None,
+    });
+}
+
+fn parse_inline(text: &str) -> Vec<ProseMirrorNode> {
+    let mut out = Vec::new();
+    parse_inline_into(text, &[], &mut out);
+    out
+}
+
+fn mark_with(marks: &[ProseMirrorMark], kind: &str) -> Vec<ProseMirrorMark> {
+    let mut active = marks.to_vec();
+    active.push(ProseMirrorMark::new(kind));
+    active
+}
+
+fn parse_inline_into(text: &str, marks: &[ProseMirrorMark], out: &mut Vec<ProseMirrorNode>) {
+    parse_inline_depth(text, marks, out, 0);
+}
+
+fn parse_inline_depth(
+    text: &str,
+    marks: &[ProseMirrorMark],
+    out: &mut Vec<ProseMirrorNode>,
+    depth: usize,
+) {
+    if depth >= 24 {
+        let mut literal = text.to_owned();
+        flush_plain(&mut literal, marks, out);
+        return;
+    }
+    let mut index = 0;
+    let mut plain = String::new();
+    while index < text.len() {
+        let rest = &text[index..];
+        if let Some(after) = rest.strip_prefix('`') {
+            if let Some(close) = after.find('`') {
+                flush_plain(&mut plain, marks, out);
+                let inner = &after[..close];
+                let mut active = marks.to_vec();
+                if !active.iter().any(|mark| mark.mark_type == "code") {
+                    active.push(ProseMirrorMark::new("code"));
+                }
+                out.push(ProseMirrorNode::text_node(inner, Some(active)));
+                index += 1 + close + 1;
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix('[') {
+            if let Some(close_label) = after.find("](") {
+                let after_link = &after[close_label + 2..];
+                if let Some(close_url) = after_link.find(')') {
+                    let label = &after[..close_label];
+                    let href = &after_link[..close_url];
+                    flush_plain(&mut plain, marks, out);
+                    let mut active = marks.to_vec();
+                    active.push(ProseMirrorMark::with_attrs(
+                        "link",
+                        serde_json::json!({ "href": href }),
+                    ));
+                    parse_inline_depth(label, &active, out, depth + 1);
+                    index += 1 + close_label + 2 + close_url + 1;
+                    continue;
+                }
+            }
+        }
+        if let Some(after) = rest.strip_prefix("~~") {
+            if let Some(close) = after.find("~~") {
+                flush_plain(&mut plain, marks, out);
+                parse_inline_depth(&after[..close], &mark_with(marks, "strike"), out, depth + 1);
+                index += 2 + close + 2;
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix("***") {
+            if let Some(close) = after.find("***") {
+                flush_plain(&mut plain, marks, out);
+                let mut active = mark_with(marks, "bold");
+                active.push(ProseMirrorMark::new("italic"));
+                parse_inline_depth(&after[..close], &active, out, depth + 1);
+                index += 3 + close + 3;
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix("**") {
+            if let Some(close) = after.find("**") {
+                flush_plain(&mut plain, marks, out);
+                parse_inline_depth(&after[..close], &mark_with(marks, "bold"), out, depth + 1);
+                index += 2 + close + 2;
+                continue;
+            }
+        }
+        let italic = rest
+            .strip_prefix('*')
+            .map(|after| (after, "*"))
+            .or_else(|| rest.strip_prefix('_').map(|after| (after, "_")));
+        if let Some((after, delimiter)) = italic {
+            if let Some(close) = after.find(delimiter) {
+                flush_plain(&mut plain, marks, out);
+                parse_inline_depth(&after[..close], &mark_with(marks, "italic"), out, depth + 1);
+                index += 1 + close + 1;
+                continue;
+            }
+        }
+        let ch = rest.chars().next().expect("non-empty remainder");
+        plain.push(ch);
+        index += ch.len_utf8();
+    }
+    flush_plain(&mut plain, marks, out);
+}
+
+fn flush_plain(plain: &mut String, marks: &[ProseMirrorMark], out: &mut Vec<ProseMirrorNode>) {
+    if plain.is_empty() {
+        return;
+    }
+    let text = std::mem::take(plain);
+    out.push(ProseMirrorNode::text_node(
+        text,
+        (!marks.is_empty()).then(|| marks.to_vec()),
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_blocks_and_marks_as_markdown() {
+        let doc = from_markdown(
+            "# Title\n\nHello **bold** and *soft* with ~~old~~ and `code`.\n\n- one\n- two\n\n1. first\n2. second\n\n- [ ] todo\n- [x] done\n\n> quoted\n\n```\nlet x = 1;\n```\n\n---\n",
+        );
+        let markdown = to_markdown(&doc);
+        assert!(markdown.starts_with("# Title\n\n"));
+        assert!(markdown.contains("Hello **bold** and *soft* with ~~old~~ and `code`."));
+        assert!(markdown.contains("- one\n- two"));
+        assert!(markdown.contains("1. first\n2. second"));
+        assert!(markdown.contains("- [ ] todo\n- [x] done"));
+        assert!(markdown.contains("> quoted"));
+        assert!(markdown.contains("```\nlet x = 1;\n```"));
+        assert!(markdown.contains("---"));
+        let nested = from_markdown("***both***");
+        assert_eq!(to_markdown(&nested), "***both***");
+        let text = &nested.content[0].children()[0];
+        let marks = text.marks.as_deref().expect("nested marks");
+        assert!(marks.iter().any(|mark| mark.mark_type == "bold"));
+        assert!(marks.iter().any(|mark| mark.mark_type == "italic"));
+    }
+
+    #[test]
+    fn round_trips_headings_lists_tables_and_links() {
+        let source = "# Heading\n\n- [ ] task\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n[site](https://example.com)";
+        let doc = from_markdown(source);
+        let markdown = to_markdown(&doc);
+        let again = from_markdown(&markdown);
+        assert_eq!(to_markdown(&again), markdown);
+        assert!(markdown.contains("| A | B |"));
+        assert!(markdown.contains("[site](https://example.com)"));
+    }
+
+    #[test]
+    fn deeply_nested_markup_does_not_overflow() {
+        let stars = "*".repeat(4000);
+        let doc = from_markdown(&stars);
+        assert_eq!(doc.content.len(), 1);
+        let quotes = format!("{} deep", "> ".repeat(400));
+        let doc = from_markdown(&quotes);
+        assert_eq!(doc.content.len(), 1);
+        assert!(!to_markdown(&doc).is_empty());
+    }
+
+    #[test]
+    fn empty_markdown_becomes_one_empty_paragraph() {
+        let doc = from_markdown("   \n\n");
+        assert_eq!(doc.content.len(), 1);
+        assert_eq!(doc.content[0].node_type, "paragraph");
+        assert!(doc.content[0].inline_text().is_empty());
+        assert_eq!(to_markdown(&doc), "");
+    }
+}

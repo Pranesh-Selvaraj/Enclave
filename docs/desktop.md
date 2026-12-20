@@ -133,6 +133,22 @@ resize handles, arrows, frames, page embeds, mind maps and presentation/PNG
 export are not implemented yet
 ([#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238)).
 
+## Markdown source and export
+
+The page ⋯ menu's **Markdown source…** action opens the page body as editable
+Markdown. **Copy Markdown** exports that text to the clipboard; **Apply to page**
+parses the text back into blocks as one undoable edit, so Ctrl/Cmd+Z restores
+the previous document. Escape or **Cancel** dismisses the dialog.
+
+The conversion covers headings 1–6, paragraphs, bold, italic, bold+italic,
+strikethrough, inline code, links, bullet/ordered/task lists, code fences,
+blockquotes, horizontal rules, pipe tables and images (`![alt](src)`). The
+page title is not included in the Markdown body. Native file dialogs, HTML
+export, per-page file import/export, nested-list indentation preservation and
+language-tagged code fences are not implemented yet ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237),
+[#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)); paste from the
+system clipboard into the source field with Ctrl/Cmd+V.
+
 ## Graph
 
 Select **Graph** in the sidebar (or run **Graph view** from the command

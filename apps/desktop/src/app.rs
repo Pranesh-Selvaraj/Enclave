@@ -161,6 +161,11 @@ pub struct EnclaveApp {
     graph_zoom: f32,
     graph_fit_requested: bool,
     graph_drag: Option<egui::Pos2>,
+    markdown_open: bool,
+    markdown_text: String,
+    markdown_error: Option<String>,
+    markdown_focus: bool,
+    markdown_copied: bool,
     search_focus_pending: bool,
     search_last_edit: Option<Instant>,
     search_sent: String,
@@ -274,6 +279,11 @@ impl EnclaveApp {
             graph_zoom: 1.0,
             graph_fit_requested: false,
             graph_drag: None,
+            markdown_open: false,
+            markdown_text: String::new(),
+            markdown_error: None,
+            markdown_focus: false,
+            markdown_copied: false,
             search_focus_pending: false,
             search_last_edit: None,
             search_sent: String::new(),
@@ -483,6 +493,9 @@ impl EnclaveApp {
             return;
         }
         self.graph_open = false;
+        self.markdown_open = false;
+        self.markdown_error = None;
+        self.markdown_copied = false;
         self.save_whiteboard();
         self.flush_title();
         self.save_before_switch();
@@ -514,6 +527,9 @@ impl EnclaveApp {
         self.loading_note = None;
         self.show_archive = false;
         self.graph_open = false;
+        self.markdown_open = false;
+        self.markdown_error = None;
+        self.markdown_copied = false;
         self.active_folder = None;
         self.active_tag = None;
         self.page_icon.clear();
@@ -548,6 +564,9 @@ impl EnclaveApp {
         self.loading_note = None;
         self.show_archive = true;
         self.graph_open = false;
+        self.markdown_open = false;
+        self.markdown_error = None;
+        self.markdown_copied = false;
         self.page_icon.clear();
         self.page_cover.clear();
         self.meta_open = false;
@@ -1492,6 +1511,9 @@ impl EnclaveApp {
                 self.archived.clear();
                 self.show_archive = false;
                 self.graph_open = false;
+                self.markdown_open = false;
+                self.markdown_error = None;
+                self.markdown_copied = false;
                 self.folders.clear();
                 self.active_folder = None;
                 self.tags.clear();
@@ -2828,6 +2850,7 @@ impl EnclaveApp {
     fn mark_bubble_ui(&mut self, ctx: &egui::Context) {
         if self.whiteboard_mode
             || self.graph_open
+            || self.markdown_open
             || self.block_insert.is_some()
             || self.slash.is_some()
             || self.meta_open
@@ -3724,6 +3747,16 @@ impl EnclaveApp {
                     self.worker.send(Command::DuplicateNote(note.id.clone()));
                     ui.close();
                 }
+                if ui.button("Markdown source…").clicked() {
+                    if let Some(editor) = self.editor.as_ref() {
+                        self.markdown_text = crate::markdown::to_markdown(editor.doc());
+                    }
+                    self.markdown_error = None;
+                    self.markdown_copied = false;
+                    self.markdown_open = true;
+                    self.markdown_focus = true;
+                    ui.close();
+                }
                 ui.separator();
                 ui.add_enabled_ui(
                     self.focused_block.is_some() && !self.whiteboard_mode,
@@ -3908,6 +3941,7 @@ impl EnclaveApp {
             || self.meta_open
             || self.tag_editor_note.is_some()
             || self.block_insert.is_some()
+            || self.markdown_open
         {
             return;
         }
@@ -4120,6 +4154,111 @@ impl EnclaveApp {
             let path = editor.selection().path.clone();
             self.pending_focus = Some(path);
             self.mark_dirty();
+        }
+    }
+
+    fn markdown_source_ui(&mut self, ctx: &egui::Context) {
+        if !self.markdown_open {
+            return;
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.markdown_open = false;
+            self.markdown_error = None;
+            self.markdown_copied = false;
+            return;
+        }
+        let mut copy = false;
+        let mut apply = false;
+        let mut cancel = false;
+        egui::Window::new("Markdown source")
+            .id(egui::Id::unique("markdown-source-window"))
+            .resizable(true)
+            .collapsible(false)
+            .default_size([600.0, 460.0])
+            .min_width(420.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Edit the page as Markdown. Copy exports it to the clipboard; Apply replaces the page as one undoable edit.",
+                    )
+                    .size(11.0)
+                    .color(ui.muted()),
+                );
+                ui.add_space(4.0);
+                let response = ui.add(
+                    egui::TextEdit::multiline(&mut self.markdown_text)
+                        .id(egui::Id::unique("markdown-source-text"))
+                        .code_editor()
+                        .desired_rows(18)
+                        .desired_width(f32::INFINITY),
+                );
+                if response.changed() {
+                    self.markdown_copied = false;
+                    self.markdown_error = None;
+                }
+                if std::mem::take(&mut self.markdown_focus) {
+                    response.request_focus();
+                }
+                if let Some(error) = &self.markdown_error {
+                    ui.label(
+                        egui::RichText::new(error)
+                            .size(11.0)
+                            .color(ui.visuals().error_fg_color),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Copy Markdown").clicked() {
+                        copy = true;
+                    }
+                    if self.markdown_copied {
+                        ui.label(
+                            egui::RichText::new("Copied")
+                                .size(11.0)
+                                .color(ui.success()),
+                        );
+                    }
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                            if ui.button("Apply to page").clicked() {
+                                apply = true;
+                            }
+                        },
+                    );
+                });
+            });
+        if copy {
+            ctx.copy_text(self.markdown_text.clone());
+            self.markdown_copied = true;
+        }
+        if apply {
+            let doc = crate::markdown::from_markdown(&self.markdown_text);
+            let replaced = self
+                .editor
+                .as_mut()
+                .is_some_and(|editor| editor.replace_document(doc));
+            if replaced {
+                let focus = self
+                    .editor
+                    .as_ref()
+                    .map(|editor| editor.selection().path.clone());
+                self.pending_focus = focus;
+                self.mark_dirty();
+                self.markdown_open = false;
+                self.markdown_error = None;
+                self.markdown_copied = false;
+            } else {
+                self.markdown_error =
+                    Some("The Markdown could not be converted into a valid page.".to_owned());
+            }
+        }
+        if cancel {
+            self.markdown_open = false;
+            self.markdown_error = None;
+            self.markdown_copied = false;
         }
     }
 
@@ -4519,6 +4658,7 @@ impl EnclaveApp {
         }
 
         self.block_insert_ui(ui.ctx());
+        self.markdown_source_ui(ui.ctx());
         self.mark_bubble_ui(ui.ctx());
 
         if self.slash.is_some() {

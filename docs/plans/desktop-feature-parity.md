@@ -66,8 +66,9 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Drag ghost / insertion-gap preview | ✅ | A floating type-and-text card follows the pointer, alongside the accent insertion line and the source block staying in place until drop |
 | Page links `[[`, mentions `@`, backlinks | 🟡 | Backlinks rail resolves `[[title]]`, with page jump; link insertion UI/autocomplete and mentions [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
 | Table of contents/outline | ✅ | Right rail lists headings with indentation and jumps to the block |
-| Markdown source toggle, Markdown paste/input rules | 🟡 | Input rules for headings, bullet/ordered/task lists; Markdown source toggle and paste remain [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Markdown/HTML export, per-page import/export | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Markdown source toggle | ✅ | Page ⋯ **Markdown source…** edits the body as Markdown, Apply replaces the document as one undoable edit, Copy exports to the clipboard; headings, marks, lists, tasks, code, quotes, rules, tables, images round-trip |
+| Markdown paste/input rules | 🟡 | Input rules for headings, bullet/ordered/task lists and clipboard paste into the source field; converting a direct editor paste to blocks remains [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Markdown/HTML export, per-page file import/export | 🟡 | Markdown body copy-to-clipboard and apply-from-source work; native file dialogs, HTML export and language-tagged fences remain [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237), [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Copy/paste rich text, images, files; clipboard HTML sanitization | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Find/replace | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | IME (CJK, dead keys, combining sequences) | 🟡 | TextEdit/IME guard exists; real IME pass pending [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |

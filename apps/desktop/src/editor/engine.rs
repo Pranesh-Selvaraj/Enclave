@@ -688,6 +688,21 @@ impl Editor {
         false
     }
 
+    /// Replace the whole document (e.g. from Markdown source) as one undoable
+    /// edit. The replacement must validate and keep at least one top-level
+    /// block; the caret lands in the first text block.
+    pub fn replace_document(&mut self, doc: ProseMirrorDoc) -> bool {
+        if doc.validate().is_err() || doc.content.is_empty() {
+            return false;
+        }
+        let path = first_text_block_path(&doc.content).unwrap_or_else(|| vec![0]);
+        let before = self.snapshot();
+        self.doc = doc;
+        self.selection = Selection::caret(path, 0);
+        self.finish_edit(before);
+        true
+    }
+
     /// Move the top-level block containing the caret one position up or down.
     pub fn move_block(&mut self, up: bool) -> bool {
         let Some(index) = self.selection.path.first().copied() else {
@@ -1944,6 +1959,34 @@ mod tests {
         assert!(!editor.move_block_to(2));
         assert!(editor.undo());
         assert_eq!(editor.doc().content[0].inline_text(), "two");
+    }
+
+    #[test]
+    fn replacing_the_document_is_one_undoable_edit() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("before", None),
+            ])],
+        });
+        let replacement = ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![
+                ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("one", None)]),
+                ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("two", None)]),
+            ],
+        };
+        assert!(editor.replace_document(replacement));
+        assert_eq!(editor.doc().content.len(), 2);
+        assert_eq!(editor.doc().content[0].inline_text(), "one");
+        assert_eq!(editor.selection().path, vec![0]);
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content.len(), 1);
+        assert_eq!(editor.doc().content[0].inline_text(), "before");
+        assert!(!editor.replace_document(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: Vec::new(),
+        }));
     }
 
     #[test]
