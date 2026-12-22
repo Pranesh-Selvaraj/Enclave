@@ -187,7 +187,7 @@ Every page is a block document stored as ProseMirror/TipTap JSON. The same docum
 | **Keys** | BIP39 12-word mnemonic; Argon2id (64 MiB, 3 passes, 4 lanes); AES-256-GCM for `vault.key` |
 | **Sync** | mDNS discovery, WebSocket, HMAC-SHA256 auth, XChaCha20-Poly1305 sealed frames |
 | **Search** | FTS5 + `sqlite-vec` ANN inside the encrypted database |
-| **AI** | Desktop preview: opt-in OpenAI-compatible chat/embeddings (local Ollama/llama.cpp/LM Studio/vLLM or explicitly consented remote), vault-wide RAG with FTS fallback and citations, read-only allowlisted vault tools; bundled local embeddings and Android AI still planned ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)) |
+| **AI** | Desktop and Android preview: opt-in OpenAI-compatible chat/embeddings (local Ollama/llama.cpp/LM Studio/vLLM or explicitly consented remote), vault-wide RAG with FTS fallback and citations, model listing/pickers and read-only allowlisted vault tools (desktop); Android adds settings, encrypted-vault indexing and streaming Ask with sources. Bundled local embeddings still planned ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)) |
 | **Website** | Static HTML/CSS/JS assembled by a Node script; GitHub Pages |
 
 ## Platforms
@@ -251,13 +251,13 @@ No relay, no cloud, no account. Devices on the same Wi-Fi see only ciphertext an
 
 ## Local AI
 
-**Desktop preview, opt-in and off by default** ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)). Enable it from **Settings → AI settings** or the **AI** sidebar entry, point it at an OpenAI-compatible endpoint (Ollama `http://127.0.0.1:11434/v1`, llama.cpp/llama-server, LM Studio, vLLM, or an explicitly consented remote provider) and optionally add an API key (stored in the encrypted vault settings). **Load models** fetches the provider's `/models` list into chat and embedding pickers. Nothing leaves the device until you enable AI and ask a question.
+**Desktop and Android preview, opt-in and off by default** ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)). On desktop, enable it from **Settings → AI settings** or the **AI** sidebar entry, point it at an OpenAI-compatible endpoint (Ollama `http://127.0.0.1:11434/v1`, llama.cpp/llama-server, LM Studio, vLLM, or an explicitly consented remote provider) and optionally add an API key (stored in the encrypted vault settings). **Load models** fetches the provider's `/models` list into chat and embedding pickers. Android has a matching **AI** screen in the home drawer with the same endpoint/model/key/consent settings and model fetching, **Build index**, and **Ask** with streaming answers and clickable source pages. Nothing leaves the device until you enable AI and ask a question.
 
 - **Retrieval:** **Build index** embeds active page text into the encrypted vault (`embeddings` + `sqlite-vec`); each question combines embedding KNN with full-text search as the fallback, restricted to active pages.
 - **Answers:** the **Ask AI** panel streams the reply, can stop it, and lists source pages with snippets that open the page.
 - **Agent behavior:** the model can request only the read-only tools `search("query")` and `list_pages()`; the app executes those itself in a bounded loop. There are no shell, filesystem, network or write tools, and the model never touches the vault directly.
 - **Privacy:** a non-loopback provider URL requires explicit remote consent in AI settings; without it the app refuses the request. Questions, retrieved excerpts and page titles go only to the configured endpoint; prompts, answers and keys are never logged and no telemetry is sent.
-- **Not yet:** inference still needs an OpenAI-compatible endpoint (no bundled local model runtime), and Android has no AI surface.
+- **Not yet:** inference still needs an OpenAI-compatible endpoint (no bundled local model runtime); the Android surface does not run the desktop's read-only tool loop.
 
 See [SECURITY.md](SECURITY.md) for the data boundary.
 

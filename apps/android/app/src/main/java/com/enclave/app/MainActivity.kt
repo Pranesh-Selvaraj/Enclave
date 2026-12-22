@@ -26,6 +26,7 @@ import com.enclave.app.core.Core
 import com.enclave.app.editor.CreateKind
 import com.enclave.app.editor.NoteFactory
 import com.enclave.app.sync.SyncController
+import com.enclave.app.ui.AiScreen
 import com.enclave.app.ui.AppPrefs
 import com.enclave.app.ui.EnclaveTheme
 import com.enclave.app.ui.HomeScreen
@@ -46,6 +47,7 @@ sealed interface Screen {
     data object Sync : Screen
     data object Settings : Screen
     data object Trash : Screen
+    data object Ai : Screen
     data object TemplateEditor : Screen
 }
 
@@ -212,6 +214,7 @@ class MainActivity : ComponentActivity() {
                         onOpenSync = { screen = Screen.Sync },
                         onOpenSettings = { screen = Screen.Settings },
                         onOpenTrash = { screen = Screen.Trash },
+                        onOpenAi = { screen = Screen.Ai },
                         onNewTemplate = { screen = Screen.TemplateEditor },
                         onLock = lock,
                     )
@@ -241,6 +244,13 @@ class MainActivity : ComponentActivity() {
                     Screen.Sync -> {
                         BackHandler { screen = Screen.Home }
                         SyncScreen(onBack = { screen = Screen.Home })
+                    }
+                    Screen.Ai -> {
+                        BackHandler { screen = Screen.Home }
+                        AiScreen(
+                            onBack = { screen = Screen.Home },
+                            onOpenNote = { screen = Screen.Note(it) },
+                        )
                     }
 
                     Screen.Settings -> {
