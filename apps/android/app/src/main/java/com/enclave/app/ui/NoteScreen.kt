@@ -403,7 +403,7 @@ fun NoteScreen(documentId: String, onBack: () -> Unit) {
             }
             SheetAction(
                 icon = Icons.Filled.Delete,
-                label = "Delete",
+                label = "Move to trash",
                 tint = MaterialTheme.colorScheme.error,
             ) {
                 sheetOpen = false
@@ -473,10 +473,10 @@ fun NoteScreen(documentId: String, onBack: () -> Unit) {
     if (deleteOpen) {
         AlertDialog(
             onDismissRequest = { deleteOpen = false },
-            title = { Text("Delete note?") },
+            title = { Text("Move to trash?") },
             text = {
                 Text(
-                    "This deletes “${title.ifBlank { "Untitled note" }}” from this vault.",
+                    "“${title.ifBlank { "Untitled note" }}” moves to Trash. You can restore it from Trash, or delete it permanently there.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
@@ -485,19 +485,20 @@ fun NoteScreen(documentId: String, onBack: () -> Unit) {
                     onClick = {
                         deleteOpen = false
                         scope.launch {
-                            val deleted = runCatching {
-                                withContext(Dispatchers.IO) { Core.ffi.deleteDocument(documentId) }
+                            val trashed = runCatching {
+                                withContext(Dispatchers.IO) { Core.ffi.archiveDocument(documentId) }
                             }.isSuccess
-                            if (deleted) {
+                            if (trashed) {
+                                NotesCache.clear()
                                 WidgetCacheBridge.requestRefresh()
                                 onBack()
                             } else {
-                                Toast.makeText(context, "Could not delete the note", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Could not move the note to Trash", Toast.LENGTH_SHORT).show()
                             }
                         }
                     },
                 ) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                    Text("Move to trash", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
