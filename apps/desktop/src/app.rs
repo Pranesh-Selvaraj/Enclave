@@ -243,6 +243,7 @@ pub struct EnclaveApp {
     restore_secret: String,
     restore_confirm: bool,
     restore_focus_pending: bool,
+    trash_undo: Option<(String, String, Instant)>,
     update_checking: bool,
     update_status: Option<UpdateStatusInfo>,
     update_downloading: bool,
@@ -412,6 +413,7 @@ impl EnclaveApp {
             restore_secret: String::new(),
             restore_confirm: false,
             restore_focus_pending: false,
+            trash_undo: None,
             update_checking: false,
             update_status: None,
             update_downloading: false,
@@ -746,6 +748,7 @@ impl EnclaveApp {
         self.restore_secret.zeroize();
         self.restore_secret.clear();
         self.restore_confirm = false;
+        self.trash_undo = None;
         self.settings_open = false;
         self.shortcuts_open = false;
         self.composer_open = false;
@@ -962,8 +965,15 @@ impl EnclaveApp {
                     self.editor = None;
                     self.clear_title_state();
                 }
+                let title = self
+                    .notes
+                    .iter()
+                    .find(|note| note.id == id)
+                    .map(|note| note.title.clone())
+                    .unwrap_or_default();
                 self.busy = true;
-                self.worker.send(Command::ArchiveNote(id));
+                self.worker.send(Command::ArchiveNote(id.clone()));
+                self.trash_undo = Some((id, title, Instant::now()));
             }
             HomeIntent::SelectFolder(folder) => {
                 self.graph_open = false;
@@ -2685,6 +2695,60 @@ impl EnclaveApp {
         if let Some(id) = open_note {
             self.graph_open = false;
             self.select_note(id);
+        }
+    }
+
+    fn trash_undo_ui(&mut self, ctx: &egui::Context) {
+        let Some((id, title, since)) = self.trash_undo.clone() else {
+            return;
+        };
+        if since.elapsed() >= Duration::from_secs(6) {
+            self.trash_undo = None;
+            return;
+        }
+        let mut undo = false;
+        let mut dismiss = false;
+        let label = if title.trim().is_empty() {
+            "Untitled".to_owned()
+        } else {
+            clip_text(title.trim(), 40)
+        };
+        egui::Area::new(egui::Id::unique("trash-undo-toast"))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -18.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(ui.surface())
+                    .stroke(egui::Stroke::new(1.0, ui.outline()))
+                    .corner_radius(ui_corner(ui, 8))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("“{label}” moved to trash"))
+                                    .size(11.5)
+                                    .color(ui.paper()),
+                            );
+                            if ui.button("Undo").clicked() {
+                                undo = true;
+                            }
+                            if ui
+                                .add(egui::Button::new("×").frame(false))
+                                .on_hover_text("Dismiss")
+                                .clicked()
+                            {
+                                dismiss = true;
+                            }
+                        });
+                    });
+            });
+        ctx.request_repaint_after(Duration::from_millis(250));
+        if undo {
+            self.trash_undo = None;
+            self.busy = true;
+            self.worker.send(Command::RestoreNote(id));
+        } else if dismiss {
+            self.trash_undo = None;
         }
     }
 
@@ -8020,6 +8084,7 @@ impl eframe::App for EnclaveApp {
             Screen::Unlocked => self.unlocked_ui(ui),
         }
         self.notice_ui(ui.ctx());
+        self.trash_undo_ui(ui.ctx());
     }
 }
 

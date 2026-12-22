@@ -59,7 +59,8 @@ a matte sidebar on the left and the current view on the right.
 - **Tags** lists `#label` with live page counts; click a tag to filter Home and
   the palette, or click it again to clear the filter.
 - **Trash** opens archived pages with **Restore** and **Delete permanently**
-  (the latter asks for confirmation).
+  (the latter asks for confirmation). Archiving a page shows a six-second
+  **Undo** toast that restores it.
 - Right-click a page for favorite, duplicate, tags, move-to-folder and archive
   actions. Each row has a star toggle on the right.
 - The footer holds **+ New page**, **Command**, **Auto-lock** and **Lock**.
