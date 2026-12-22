@@ -129,6 +129,10 @@ pub struct SearchHit {
 pub enum Command {
     CreateVault(String),
     Unlock(String),
+    ResetPassword {
+        mnemonic: String,
+        new_password: String,
+    },
     ListNotes,
     LoadNote(String),
     SaveDoc {
@@ -248,6 +252,7 @@ pub enum Event {
     Initialized(bool),
     VaultCreated(String),
     Unlocked,
+    PasswordReset,
     Notes(Vec<NoteSummary>),
     Archived(Vec<NoteSummary>),
     Folders(Vec<FolderSummary>),
@@ -460,6 +465,41 @@ impl CoreWorker {
                                     let _ = event_tx.send(Event::Unlocked);
                                 }
                                 Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
+                        Command::ResetPassword {
+                            mut mnemonic,
+                            mut new_password,
+                        } => {
+                            let mut normalized = mnemonic
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                                .to_lowercase();
+                            let result = if new_password.is_empty() {
+                                None
+                            } else {
+                                Some(core.unlock_with_mnemonic(&normalized).and_then(|()| {
+                                    core.set_vault_password(&normalized, &new_password)
+                                }))
+                            };
+                            if matches!(result, Some(Err(_))) {
+                                let _ = runtime.block_on(core.lock_vault());
+                            }
+                            mnemonic.zeroize();
+                            new_password.zeroize();
+                            normalized.zeroize();
+                            match result {
+                                None => {
+                                    let _ = event_tx
+                                        .send(Event::Error("Choose a new password.".to_owned()));
+                                }
+                                Some(Ok(())) => {
+                                    let _ = event_tx.send(Event::PasswordReset);
+                                }
+                                Some(Err(error)) => {
                                     let _ = event_tx.send(Event::Error(error.to_string()));
                                 }
                             }
@@ -2125,6 +2165,57 @@ mod tests {
             unreachable!()
         };
         assert_eq!(notes.len(), 1);
+    }
+
+    #[test]
+    fn worker_resets_password_from_recovery_phrase() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("old-pass".to_owned()));
+        let Event::VaultCreated(mnemonic) =
+            wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)))
+        else {
+            unreachable!()
+        };
+        worker.send(Command::Lock);
+        wait_for(&worker, |event| matches!(event, Event::Locked));
+
+        // Wrong phrase or empty replacement password fails without unlocking.
+        worker.send(Command::ResetPassword {
+            mnemonic: "wrong words repeated twelve times wrong words repeated twelve times"
+                .to_owned(),
+            new_password: "new-pass".to_owned(),
+        });
+        assert!(matches!(
+            wait_for(&worker, |event| matches!(event, Event::Error(_))),
+            Event::Error(_)
+        ));
+        worker.send(Command::ResetPassword {
+            mnemonic: mnemonic.clone(),
+            new_password: String::new(),
+        });
+        let Event::Error(error) = wait_for(&worker, |event| matches!(event, Event::Error(_)))
+        else {
+            unreachable!()
+        };
+        assert!(error.contains("Choose a new password"));
+
+        worker.send(Command::ResetPassword {
+            mnemonic: mnemonic.to_uppercase(),
+            new_password: "new-pass".to_owned(),
+        });
+        wait_for(&worker, |event| matches!(event, Event::PasswordReset));
+        worker.send(Command::Lock);
+        wait_for(&worker, |event| matches!(event, Event::Locked));
+
+        worker.send(Command::Unlock("old-pass".to_owned()));
+        assert!(matches!(
+            wait_for(&worker, |event| matches!(event, Event::Error(_))),
+            Event::Error(_)
+        ));
+        worker.send(Command::Unlock("new-pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::Unlocked));
     }
 
     #[test]

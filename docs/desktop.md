@@ -31,12 +31,17 @@ The gate opens with the Enclave lockup, then reveals the form.
   core creates the encrypted vault and shows the 12-word recovery phrase once.
   Write it down before continuing.
 - **Returning:** enter the password and select **Unlock**, or press Enter.
+- **Forgot password:** select **Forgot password? Use recovery phrase**, enter
+  the 12-word recovery phrase and the new password twice, then **Reset password
+  & unlock**. The phrase is validated by the core, unlocks the vault, replaces
+  the password-wrapped key file and opens the vault; a wrong phrase or empty
+  new password leaves the vault locked. **Back to unlock** returns to the
+  password form.
 - The password has no length policy in the core. A longer password is harder to
   guess; the app does not impose a PIN-style rule.
 - The desktop gate is password-only and always dark. Appearance settings live
   inside the encrypted vault, so they are applied only after unlock. Android's
-  PIN mode, restore and forgotten-password flows are not wired into the desktop
-  UI yet.
+  PIN mode is not wired into the desktop UI.
 - **Lock** in the sidebar footer saves the open note and returns to the gate.
   The adjacent **Auto-lock** menu can lock after 1, 5, 15 or 30 idle minutes, or
   be turned off; the preference is stored in the encrypted vault and resets on
