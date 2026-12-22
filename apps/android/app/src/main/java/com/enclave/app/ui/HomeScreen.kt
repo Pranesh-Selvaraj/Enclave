@@ -185,6 +185,7 @@ fun HomeScreen(
     // Tiles key their lazy icon load on this, so setting an icon from this
     // screen refreshes the grid without reloading the whole list.
     var helpOpen by remember { mutableStateOf(false) }
+    var showLongPressTip by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     // The drawer covers the screen, so Back closes it instead of leaving
@@ -205,6 +206,11 @@ fun HomeScreen(
         NotesCache.documents = documents
         NotesCache.folders = folders
         loading = false
+        showLongPressTip = shouldShowLongPressTip(
+            seen = HomeTips.longPressTipSeen(context),
+            hasNotes = documents.isNotEmpty(),
+            loading = loading,
+        )
     }
 
     LaunchedEffect(Unit) { reload() }
@@ -217,6 +223,12 @@ fun HomeScreen(
         }
         layout = loaded.first
         sort = loaded.second
+    }
+
+    // The tip is one-time: once it has been shown on an unlocked home with
+    // notes, remember that for this install so it never returns.
+    LaunchedEffect(showLongPressTip) {
+        if (showLongPressTip) HomeTips.markLongPressTipSeen(context)
     }
 
     fun openNewFolder() {
@@ -503,6 +515,10 @@ fun HomeScreen(
 
                 if (loading) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+
+                if (showLongPressTip && visible.isNotEmpty() && !loading) {
+                    LongPressTipCard(onDismiss = { showLongPressTip = false })
                 }
 
                 if (visible.isNotEmpty() && !loading) {
@@ -1433,6 +1449,31 @@ private fun CreatePill(
                 Spacer(Modifier.width(10.dp))
             }
             Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** One-time hint that long-press is the entry point for note actions. */
+@Composable
+private fun LongPressTipCard(onDismiss: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Tip: long-press a note to pin, copy, send, share or delete it.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onDismiss) { Text("Got it") }
         }
     }
 }
