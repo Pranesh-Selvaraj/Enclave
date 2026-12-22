@@ -13,6 +13,55 @@
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
+/// Current UTC time in the vault's RFC 3339 timestamp format.
+///
+/// Vaults have always stored timestamps as `YYYY-MM-DDTHH:MM:SS` with an
+/// optional 3-, 6- or 9-digit fractional second (omitted when zero) and
+/// `+00:00` as the offset, because ordering is lexicographic on the string.
+/// This helper replaces the retired `chrono::Utc::now().to_rfc3339()` and
+/// preserves that exact byte format.
+pub fn now_rfc3339() -> String {
+    format_rfc3339_utc(jiff::Timestamp::now())
+}
+
+/// Format an instant in UTC using the legacy vault timestamp format.
+pub fn format_rfc3339_utc(timestamp: jiff::Timestamp) -> String {
+    let zoned = timestamp.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let nanos = zoned.subsec_nanosecond();
+    let fraction = if nanos == 0 {
+        String::new()
+    } else if nanos % 1_000_000 == 0 {
+        format!(".{:03}", nanos / 1_000_000)
+    } else if nanos % 1_000 == 0 {
+        format!(".{:06}", nanos / 1_000)
+    } else {
+        format!(".{nanos:09}")
+    };
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}+00:00",
+        zoned.year(),
+        zoned.month(),
+        zoned.day(),
+        zoned.hour(),
+        zoned.minute(),
+        zoned.second()
+    )
+}
+
+/// Compact UTC stamp for backup filenames: `YYYYMMDD-HHMMSS`.
+pub fn backup_timestamp() -> String {
+    let zoned = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        zoned.year(),
+        zoned.month(),
+        zoned.day(),
+        zoned.hour(),
+        zoned.minute(),
+        zoned.second()
+    )
+}
+
 // ── Types ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1027,7 +1076,7 @@ pub fn delete_block(db: &Connection, id: &str) -> rusqlite::Result<()> {
     vec_remove_block(db, id)?;
     fts_remove_block(db, id)?;
     if let Some(doc_id) = doc_id {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = now_rfc3339();
         bump_rev(db, &doc_id, &now)?;
     }
     Ok(())
@@ -2567,5 +2616,37 @@ mod tests {
             !cipher.trim().is_empty(),
             "the bundled engine must be SQLCipher, not plain SQLite"
         );
+    }
+    #[test]
+    fn rfc3339_timestamps_keep_the_legacy_format() {
+        let parse = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
+        assert_eq!(
+            format_rfc3339_utc(parse("2026-12-22T14:30:00Z")),
+            "2026-12-22T14:30:00+00:00"
+        );
+        assert_eq!(
+            format_rfc3339_utc(parse("2026-12-22T14:30:00.123Z")),
+            "2026-12-22T14:30:00.123+00:00"
+        );
+        assert_eq!(
+            format_rfc3339_utc(parse("2026-12-22T14:30:00.123456Z")),
+            "2026-12-22T14:30:00.123456+00:00"
+        );
+        assert_eq!(
+            format_rfc3339_utc(parse("2026-12-22T14:30:00.123456789Z")),
+            "2026-12-22T14:30:00.123456789+00:00"
+        );
+        // Zero nanoseconds drop the fraction; non-UTC input normalises to UTC.
+        assert_eq!(
+            format_rfc3339_utc(parse("2026-12-22T14:30:00.000Z")),
+            "2026-12-22T14:30:00+00:00"
+        );
+        assert_eq!(
+            format_rfc3339_utc(parse("2026-12-22T16:30:00+02:00")),
+            "2026-12-22T14:30:00+00:00"
+        );
+        // The live helper emits a value that parses back to itself.
+        let now = now_rfc3339();
+        assert_eq!(format_rfc3339_utc(now.parse().unwrap()), now);
     }
 }

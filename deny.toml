@@ -34,9 +34,6 @@ unmaintained = "all"
 # preferred to ignoring the advisory, and each of these must be deleted in the
 # change that fixes it.
 ignore = [
-    # chrono is unmaintained as a crate; no patched version exists. It only
-    # formats RFC 3339 timestamps here. https://github.com/Pranesh-Selvaraj/Enclave/issues/244
-    { id = "RUSTSEC-2026-0543", reason = "chrono replacement in #244" },
     # Unmaintained crates behind the GUI/accessibility stack we do not own;
     # none has a known vulnerability. These appear only in the desktop graph,
     # so the core workspace reports them as "not detected" — that is expected,

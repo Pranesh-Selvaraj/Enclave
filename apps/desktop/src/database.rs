@@ -65,7 +65,7 @@ pub fn fresh_id(prefix: &str) -> String {
 }
 
 pub fn default_data() -> DbData {
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = core_api::now_rfc3339();
     DbData {
         id: Some(fresh_id("db")),
         columns: vec![DbColumn {
