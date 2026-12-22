@@ -200,8 +200,6 @@ fun HomeScreen(
         // One call for the whole list: titles, timestamps, emoji and previews.
         documents = withContext(Dispatchers.IO) { Core.ffi.homeNotes() }
         folders = withContext(Dispatchers.IO) { Core.ffi.listFolders() }
-        layout = withContext(Dispatchers.IO) { NotesPrefs.loadLayout() }
-        sort = withContext(Dispatchers.IO) { NotesPrefs.loadSort() }
         templates = TemplateStore.load()
         NotesCache.documents = documents
         NotesCache.folders = folders
@@ -209,6 +207,16 @@ fun HomeScreen(
     }
 
     LaunchedEffect(Unit) { reload() }
+
+    // Each folder remembers its own layout and sort; switching folders seeds
+    // both from that folder's stored pair (falling back to the root default).
+    LaunchedEffect(folderFilter) {
+        val loaded = withContext(Dispatchers.IO) {
+            NotesPrefs.loadLayout(folderFilter) to NotesPrefs.loadSort(folderFilter)
+        }
+        layout = loaded.first
+        sort = loaded.second
+    }
 
     fun openNewFolder() {
         folderName = ""
@@ -745,7 +753,9 @@ fun HomeScreen(
             selected = layout,
             onSelect = {
                 layout = it
-                scope.launch { withContext(Dispatchers.IO) { NotesPrefs.saveLayout(it) } }
+                scope.launch {
+                    withContext(Dispatchers.IO) { NotesPrefs.saveLayout(it, folderFilter) }
+                }
                 sheet = null
             },
             onDismiss = { sheet = null },
@@ -757,7 +767,9 @@ fun HomeScreen(
             selected = sort,
             onSelect = {
                 sort = it
-                scope.launch { withContext(Dispatchers.IO) { NotesPrefs.saveSort(it) } }
+                scope.launch {
+                    withContext(Dispatchers.IO) { NotesPrefs.saveSort(it, folderFilter) }
+                }
                 sheet = null
             },
             onDismiss = { sheet = null },
