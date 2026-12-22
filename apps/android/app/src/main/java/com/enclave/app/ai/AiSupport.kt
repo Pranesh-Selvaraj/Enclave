@@ -63,6 +63,11 @@ data class AiCitation(val docId: String, val title: String, val snippet: String)
 
 data class AiPrompt(val system: String, val user: String, val citations: List<AiCitation>)
 
+sealed interface ToolDirective {
+    data class Search(val query: String) : ToolDirective
+    data object ListPages : ToolDirective
+}
+
 sealed interface SseLine {
     data class Delta(val text: String) : SseLine
     data object Done : SseLine
@@ -254,11 +259,31 @@ object AiSupport {
         return out
     }
 
+    /** Parse only a whole-reply allowlisted read-only vault tool directive. */
+    fun parseToolDirective(reply: String): ToolDirective? {
+        var trimmed = reply.trim().trim('`').trim()
+        if (!trimmed.startsWith("TOOL:")) return null
+        trimmed = trimmed.removePrefix("TOOL:").trim()
+        if (trimmed == "list_pages()") return ToolDirective.ListPages
+        if (!trimmed.startsWith("search(") || !trimmed.endsWith(")")) return null
+        val inside = trimmed.removePrefix("search(").removeSuffix(")").trim()
+        if (inside.length < 2) return null
+        val quote = inside.first()
+        if (quote != '"' && quote != '\'') return null
+        if (inside.length < 2 || inside.last() != quote) return null
+        val query = inside.substring(1, inside.length - 1).trim()
+        if (query.isEmpty() || query.length > 200) return null
+        return ToolDirective.Search(query)
+    }
+
     fun buildPrompt(question: String, chunks: List<AiChunk>, pageTitles: List<String>): AiPrompt {
         val system = StringBuilder(
             "You are Enclave's private assistant. Answer the user's question using only the vault " +
                 "excerpts provided below. Cite every excerpt you use with its number in brackets, " +
-                "like [1]. If the excerpts do not contain the answer, say so plainly instead of guessing.",
+                "like [1]. If the excerpts do not contain the answer, say so plainly instead of guessing. " +
+                "You may request a read-only vault tool by replying with exactly " +
+                "`TOOL: search(\"query\")` or `TOOL: list_pages()` and nothing else; never claim " +
+                "to have used other tools, files, the shell or the network.",
         )
         if (pageTitles.isNotEmpty()) {
             system.append("\n\nPage titles in this vault: ")

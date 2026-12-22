@@ -79,7 +79,7 @@ Last updated: 2026-12-22 — `main` is **native-only**. The Tauri/Svelte desktop
 2. **Editor completeness:** merged table cells and inline video playback ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
 3. **Home and organisation:** nested folders, `@` mentions and emoji import/export ([#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236), [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
 4. **Advanced surfaces:** cross-device attachment sync ([#258](https://github.com/Pranesh-Selvaraj/Enclave/issues/258)), native menus and background sync notifications.
-5. **AI remaining:** bundled local embeddings/model runtime (no endpoint needed) ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)); the desktop/Android OpenAI-compatible RAG surfaces, model pickers and desktop read-only vault tools are in.
+5. **AI remaining:** bundled local embeddings/model runtime (no endpoint needed) ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)); the desktop/Android OpenAI-compatible RAG surfaces, model pickers and read-only vault tools are in.
 6. **Settings/platform:** tray/quick capture, native menus/dialogs/notifications and packaging signing secrets ([#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240), [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241)).
 
 ## Native Android — done
@@ -89,7 +89,7 @@ Last updated: 2026-12-22 — `main` is **native-only**. The Tauri/Svelte desktop
 - Notes home: search, four layouts, sort (remembered per folder), folder chips, create stack, default new-note type, user templates, long-press actions with a one-time discoverability tip, emoji icons, Trash screen with restore and confirmed permanent delete, Keep-inspired drawer.
 - Editable block editor over the ProseMirror contract, task toggles, debounced saves, golden-fixture round-trip.
 - Sync controller, foreground service, mDNS/manual peer, encrypted frames, background policy (Always / Charging only / Wi-Fi only / Manual with Sync now); widgets (following the selected accent preset or custom colour), Quick Settings tile, launcher shortcuts and share target over the Keystore-wrapped cache.
-- AI preview: drawer **AI** screen with opt-in OpenAI-compatible provider settings (URL, chat/embedding models, optional key, remote consent) stored in the vault's encrypted settings, `/models` fetching with chat/embedding pickers, **Build index** (active pages batched through `/embeddings` with progress and Stop), and **Ask** (FTS + embedding KNN retrieval, numbered citations, streaming SSE answers, Stop and clickable source pages); disabled by default with the same consent rules as desktop.
+- AI preview: drawer **AI** screen with opt-in OpenAI-compatible provider settings (URL, chat/embedding models, optional key, remote consent) stored in the vault's encrypted settings, `/models` fetching with chat/embedding pickers, **Build index** (active pages batched through `/embeddings` with progress and Stop), and **Ask** (FTS + embedding KNN retrieval, numbered citations, streaming SSE answers, Stop, clickable source pages and the bounded read-only `search("query")`/`list_pages()` tool loop); disabled by default with the same consent rules as desktop.
 - Settings, theme/accent, editor size/width, haptic feedback and reduce motion (also follows the system animator setting), auto-lock, backup/restore with a 7-day local backup reminder, update check with Stable/Beta channels, About; one-call `home_notes()` and core-side previews.
 
 ## Native Android — next

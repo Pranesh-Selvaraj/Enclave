@@ -111,6 +111,26 @@ class AiSupportTest {
     }
 
     @Test
+    fun toolDirectivesAreStrictlyAllowlisted() {
+        assertEquals(
+            ToolDirective.Search("alpha beta"),
+            AiSupport.parseToolDirective("""TOOL: search("alpha beta")"""),
+        )
+        assertEquals(
+            ToolDirective.ListPages,
+            AiSupport.parseToolDirective("```\nTOOL: list_pages()\n```"),
+        )
+        assertEquals(
+            ToolDirective.Search("alpha"),
+            AiSupport.parseToolDirective("TOOL: search('alpha')"),
+        )
+        assertNull(AiSupport.parseToolDirective("TOOL: search()"))
+        assertNull(AiSupport.parseToolDirective("""TOOL: shell("rm -rf /")"""))
+        assertNull(AiSupport.parseToolDirective("""Here is `TOOL: search("x")` inline"""))
+        assertNull(AiSupport.parseToolDirective("TOOL: list_pages(1)"))
+    }
+
+    @Test
     fun promptBuildsCitationsWithinBudget() {
         val chunks = listOf(
             AiChunk("d1", "Alpha", "alpha body"),

@@ -48,21 +48,29 @@ import com.enclave.app.ai.AiChunk
 import com.enclave.app.ai.AiCitation
 import com.enclave.app.ai.AiClient
 import com.enclave.app.ai.AiConfig
+import com.enclave.app.ai.AiException
 import com.enclave.app.ai.AiPrompt
 import com.enclave.app.ai.AiSettings
 import com.enclave.app.ai.AiSupport
+import com.enclave.app.ai.ToolDirective
 import com.enclave.app.core.Core
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
-private fun buildAiRetrieval(config: AiConfig, question: String): AiPrompt {
-    val active = Core.ffi.listDocuments()
+private fun activeAiPages(): Map<String, String> =
+    Core.ffi.listDocuments()
         .filter { !it.isArchived && it.deletedAt == null }
         .associate { doc ->
             doc.id to doc.title.trim().ifEmpty { "Untitled" }
         }
+
+private fun retrieveAiChunks(
+    config: AiConfig,
+    question: String,
+    active: Map<String, String>,
+): List<AiChunk> {
     val chunks = ArrayList<AiChunk>()
     runCatching { Core.ffi.searchAll(question) }.getOrNull()
         ?.take(4)
@@ -81,8 +89,54 @@ private fun buildAiRetrieval(config: AiConfig, question: String): AiPrompt {
             }
         }
     }
-    val deduped = AiSupport.dedupeChunks(chunks, 12)
-    return AiSupport.buildPrompt(question, deduped, active.values.toList())
+    return AiSupport.dedupeChunks(chunks, 12)
+}
+
+/**
+ * Ask with the same bounded read-only tool loop as desktop: the model may
+ * return a whole-reply `TOOL: search("query")` or `TOOL: list_pages()`, the
+ * app executes it locally and rebuilds the prompt with any new excerpts.
+ */
+private fun askAiWithTools(
+    config: AiConfig,
+    question: String,
+    cancelled: () -> Boolean,
+    onDelta: (String) -> Unit,
+    onReset: () -> Unit,
+    onSources: (List<AiCitation>) -> Unit,
+): String {
+    val active = activeAiPages()
+    val titles = active.values.toList()
+    var chunks = retrieveAiChunks(config, question, active).toMutableList()
+    var prompt = AiSupport.buildPrompt(question, chunks, titles)
+    onSources(prompt.citations)
+    for (round in 0..3) {
+        if (cancelled()) throw AiException("Stopped.")
+        val reply = AiClient.chatStream(config, prompt.system, prompt.user, cancelled, onDelta)
+        val tool = AiSupport.parseToolDirective(reply) ?: return reply
+        if (round == 2) {
+            throw AiException("The model requested too many vault tools without answering.")
+        }
+        onReset()
+        when (tool) {
+            is ToolDirective.Search -> {
+                runCatching { Core.ffi.searchAll(tool.query) }.getOrNull()
+                    ?.take(4)
+                    ?.forEach { hit ->
+                        active[hit.docId]?.let { title ->
+                            chunks.add(AiChunk(hit.docId, title, hit.blockContent))
+                        }
+                    }
+                chunks = AiSupport.dedupeChunks(chunks, 12).toMutableList()
+            }
+            ToolDirective.ListPages -> {
+                // Page titles are already included in the rebuilt prompt.
+            }
+        }
+        prompt = AiSupport.buildPrompt(question, chunks, titles)
+        onSources(prompt.citations)
+    }
+    throw AiException("The model requested too many vault tools without answering.")
 }
 
 private data class IndexedItem(val docId: String, val blockId: String, val text: String)
@@ -470,23 +524,25 @@ fun AiScreen(onBack: () -> Unit, onOpenNote: (String) -> Unit) {
                                     val promptQuestion = question.trim()
                                     scope.launch {
                                         try {
-                                            val prompt = withContext(Dispatchers.IO) {
-                                                buildAiRetrieval(config, promptQuestion)
-                                            }
-                                            sources = prompt.citations
                                             val pending = StringBuilder()
                                             val result = withContext(Dispatchers.IO) {
-                                                AiClient.chatStream(
-                                                    config,
-                                                    prompt.system,
-                                                    prompt.user,
-                                                    { cancelFlag.get() },
+                                                askAiWithTools(
+                                                    config = config,
+                                                    question = promptQuestion,
+                                                    cancelled = { cancelFlag.get() },
                                                     onDelta = { delta ->
                                                         synchronized(pending) {
                                                             pending.append(delta)
                                                             val snapshot = pending.toString()
                                                             scope.launch { answer = snapshot }
                                                         }
+                                                    },
+                                                    onReset = {
+                                                        synchronized(pending) { pending.clear() }
+                                                        scope.launch { answer = "" }
+                                                    },
+                                                    onSources = { citations ->
+                                                        scope.launch { sources = citations }
                                                     },
                                                 )
                                             }
