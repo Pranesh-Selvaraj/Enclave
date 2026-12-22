@@ -75,9 +75,13 @@ right. Narrow windows stack the rail above the pages.
   (`YYYY-MM-DD`).
 - **New Page** opens the title composer. The composer offers the retired app's
   six built-in templates — **Blank**, **Checklist**, **Meeting Notes**, **Project
-  Plan**, **Daily Journal** and **Book Notes** — and pre-fills the title from
-  the chosen template when the title is still empty. Templates are plain
-  ProseMirror v1 documents, so they open on Android and older vaults too.
+  Plan**, **Daily Journal** and **Book Notes** — and any **Saved templates**
+  (up to 50, stored in the encrypted vault on this device), and pre-fills the
+  title from the chosen template when the title is still empty. Templates are
+  plain ProseMirror v1 documents, so they open on Android and older vaults too.
+- To save a page as a template, open its **⋯** menu and choose **Save as
+  template…**, then give it a name (up to 64 characters). Saved templates
+  appear in the New page composer; right-click one there to delete it.
 - The **List / Cards / Gallery / Icons** menu chooses how pages render: the old
   bordered list with icon, title, relative time and chevron; preview/tag cards;
   visual tiles with an emoji/initial badge; or a three-column icon grid.
@@ -305,7 +309,8 @@ engine. The canonical document shape is
 [`core/core-db/tests/fixtures/block-schema-v1.json`](../core/core-db/tests/fixtures/block-schema-v1.json).
 
 - **Page header:** page icon, inline title, star toggle and the **⋯** action
-  menu (Tags…, Duplicate page, page info, Move to trash). With a block focused,
+  menu (Tags…, Duplicate page, Save as template…, Markdown source…, Open split
+  view, page info, Move to trash). With a block focused,
   the menu adds a **Block** group: move block up/down, duplicate block, delete
   block and **Turn into** (paragraph, headings 1–3, bullet/numbered/task list,
   code block).

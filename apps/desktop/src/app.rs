@@ -9,7 +9,7 @@ use zeroize::Zeroize;
 
 use crate::core_worker::{
     BacklinkSummary, Command, CoreWorker, Event, FolderSummary, NoteSummary, SearchHit,
-    SyncPeerInfo, SyncStatusInfo, TagSummary, UpdateStatusInfo,
+    SyncPeerInfo, SyncStatusInfo, TagSummary, UpdateStatusInfo, UserTemplateInfo,
 };
 use crate::editor::{
     Editor, NodePath, ProseMirrorDoc, ProseMirrorMark, ProseMirrorNode, Selection,
@@ -146,6 +146,12 @@ pub struct EnclaveApp {
     slash: Option<SlashState>,
     new_title: String,
     new_note_template: NoteTemplate,
+    templates: Vec<UserTemplateInfo>,
+    new_note_user_template: Option<String>,
+    save_template_open: bool,
+    save_template_name: String,
+    save_template_json: Option<String>,
+    save_template_focus_pending: bool,
     composer_open: bool,
     composer_focus: bool,
     search_query: String,
@@ -316,6 +322,12 @@ impl EnclaveApp {
             slash: None,
             new_title: String::new(),
             new_note_template: NoteTemplate::Blank,
+            templates: Vec::new(),
+            new_note_user_template: None,
+            save_template_open: false,
+            save_template_name: String::new(),
+            save_template_json: None,
+            save_template_focus_pending: false,
             composer_open: false,
             composer_focus: false,
             search_query: String::new(),
@@ -769,6 +781,7 @@ impl EnclaveApp {
         self.composer_focus = true;
         self.new_title.clear();
         self.new_note_template = NoteTemplate::Blank;
+        self.new_note_user_template = None;
     }
 
     fn open_graph(&mut self) {
@@ -1680,6 +1693,7 @@ impl EnclaveApp {
         self.worker.send(Command::ListTags);
         self.worker.send(Command::ListArchived);
         self.worker.send(Command::LoadSettings);
+        self.worker.send(Command::LoadTemplates);
     }
 
     fn handle_event(&mut self, event: Event) {
@@ -1710,8 +1724,24 @@ impl EnclaveApp {
                 self.worker.send(Command::ListTags);
                 self.worker.send(Command::ListArchived);
                 self.worker.send(Command::LoadSettings);
+                self.worker.send(Command::LoadTemplates);
                 self.appearance_dirty = true;
                 self.last_activity = Instant::now();
+            }
+            Event::Templates(templates) => {
+                self.templates = templates;
+                if let Some(selected) = &self.new_note_user_template {
+                    if !self
+                        .templates
+                        .iter()
+                        .any(|template| &template.id == selected)
+                    {
+                        self.new_note_user_template = None;
+                    }
+                }
+            }
+            Event::TemplateSaved { name } => {
+                self.notice = Some((format!("Saved template “{name}”"), Instant::now()));
             }
             Event::Notes(notes) => {
                 self.notes = notes;
@@ -2914,6 +2944,76 @@ impl EnclaveApp {
             });
         if close || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.shortcuts_open = false;
+        }
+    }
+
+    fn save_template_ui(&mut self, ctx: &egui::Context) {
+        if !self.save_template_open {
+            return;
+        }
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new("Save as template")
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.label("Template name");
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.save_template_name)
+                        .hint_text("Template name")
+                        .char_limit(64)
+                        .desired_width(f32::INFINITY),
+                );
+                if self.save_template_focus_pending {
+                    response.request_focus();
+                    self.save_template_focus_pending = false;
+                }
+                if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    save = true;
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Saves this page's body as a reusable template in the New page dialog. \
+                         Templates stay in this vault on this device.",
+                    )
+                    .size(11.0)
+                    .color(ui.muted()),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let ready = !self.save_template_name.trim().is_empty()
+                        && self.save_template_json.is_some();
+                    if ui
+                        .add_enabled(ready, egui::Button::new("Save template"))
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if save && !self.save_template_name.trim().is_empty() {
+            if let Some(json) = self.save_template_json.take() {
+                let name = self.save_template_name.trim().to_owned();
+                self.worker.send(Command::SaveTemplate { name, json });
+            }
+            self.save_template_open = false;
+            self.save_template_name.clear();
+            self.save_template_focus_pending = false;
+        }
+        if cancel {
+            self.save_template_open = false;
+            self.save_template_name.clear();
+            self.save_template_json = None;
+            self.save_template_focus_pending = false;
         }
     }
 
@@ -6090,6 +6190,21 @@ impl EnclaveApp {
                     self.worker.send(Command::DuplicateNote(note.id.clone()));
                     ui.close();
                 }
+                if ui
+                    .add_enabled(
+                        !self.whiteboard_mode,
+                        egui::Button::new("Save as template…"),
+                    )
+                    .clicked()
+                {
+                    if let Some(editor) = self.editor.as_ref() {
+                        self.save_template_json = Some(editor.to_json_string());
+                        self.save_template_name = note.title.clone();
+                        self.save_template_open = true;
+                        self.save_template_focus_pending = true;
+                    }
+                    ui.close();
+                }
                 if ui.button("Markdown source…").clicked() {
                     if let Some(editor) = self.editor.as_ref() {
                         self.markdown_text = crate::markdown::to_markdown(editor.doc());
@@ -7550,10 +7665,15 @@ impl EnclaveApp {
                                 format!("{}  {}", template.icon(), template.label())
                             };
                             if ui
-                                .selectable_label(self.new_note_template == template, label)
+                                .selectable_label(
+                                    self.new_note_template == template
+                                        && self.new_note_user_template.is_none(),
+                                    label,
+                                )
                                 .clicked()
                             {
                                 self.new_note_template = template;
+                                self.new_note_user_template = None;
                                 let current = self.new_title.trim().to_owned();
                                 let is_template_name = NoteTemplate::ALL.iter().any(|other| {
                                     *other != NoteTemplate::Blank && other.label() == current
@@ -7568,6 +7688,44 @@ impl EnclaveApp {
                             }
                         }
                     });
+                    let user_templates = self.templates.clone();
+                    if !user_templates.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new("Saved templates")
+                                .size(11.0)
+                                .color(ui.faint()),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for template in user_templates {
+                                let selected = self.new_note_user_template.as_deref()
+                                    == Some(template.id.as_str());
+                                let response = ui.selectable_label(selected, &template.name);
+                                if response.clicked() {
+                                    self.new_note_user_template = Some(template.id.clone());
+                                    let current = self.new_title.trim().to_owned();
+                                    let is_template_name =
+                                        self.templates.iter().any(|other| other.name == current);
+                                    if current.is_empty() || is_template_name {
+                                        self.new_title = template.name.clone();
+                                    }
+                                }
+                                response.context_menu(|ui| {
+                                    if ui.button("Delete template").clicked() {
+                                        self.worker.send(Command::DeleteTemplate {
+                                            id: template.id.clone(),
+                                        });
+                                        if self.new_note_user_template.as_deref()
+                                            == Some(template.id.as_str())
+                                        {
+                                            self.new_note_user_template = None;
+                                        }
+                                        ui.close();
+                                    }
+                                });
+                            }
+                        });
+                    }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if ui.button("Create").clicked() {
@@ -7581,19 +7739,33 @@ impl EnclaveApp {
             if create && !self.new_title.trim().is_empty() {
                 let title = self.new_title.trim().to_owned();
                 let template = self.new_note_template;
+                let user_template = self.new_note_user_template.clone();
                 self.new_title.clear();
                 self.composer_open = false;
                 self.new_note_template = NoteTemplate::Blank;
+                self.new_note_user_template = None;
                 self.busy = true;
-                match template.content() {
-                    Some(json) => {
+                if let Some(id) = user_template {
+                    if let Some(template) = self.templates.iter().find(|template| template.id == id)
+                    {
                         self.worker.send(Command::CreateNoteFromTemplate {
                             title,
-                            json: json.to_string(),
+                            json: template.doc_json.clone(),
                         });
-                    }
-                    None => {
+                    } else {
                         self.worker.send(Command::CreateNote(title));
+                    }
+                } else {
+                    match template.content() {
+                        Some(json) => {
+                            self.worker.send(Command::CreateNoteFromTemplate {
+                                title,
+                                json: json.to_string(),
+                            });
+                        }
+                        None => {
+                            self.worker.send(Command::CreateNote(title));
+                        }
                     }
                 }
             }
@@ -7601,6 +7773,7 @@ impl EnclaveApp {
                 self.composer_open = false;
                 self.new_title.clear();
                 self.new_note_template = NoteTemplate::Blank;
+                self.new_note_user_template = None;
             }
         }
 
@@ -7764,6 +7937,7 @@ impl EnclaveApp {
         }
         self.sync_ui(ui.ctx());
         self.restore_ui(ui.ctx());
+        self.save_template_ui(ui.ctx());
         self.shortcuts_ui(ui.ctx());
 
         if let Some(id) = self.pending_delete.clone() {

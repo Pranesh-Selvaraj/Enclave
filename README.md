@@ -39,7 +39,7 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **77 core tests · 94 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
+| **77 core tests · 95 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
@@ -111,9 +111,9 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 - Notes with headings, rich text, lists, tasks, quotes, callouts, toggles, code, tables, bookmarks, page embeds and links.
 - Folders, tags, favourites, search, trash and archive. (The desktop has folders, tags, favourites, sidebar views, a command palette and a trash view with restore; Android is a feature slice with its own layouts, templates and trash work still in progress.)
 - Page links, backlinks and a table of contents. Inline link autocomplete and mentions are planned.
-- Android layouts (List, Gallery, Cards, Icons), sorting and one-handed search; user-created templates on Android.
+- Android layouts (List, Gallery, Cards, Icons), sorting and one-handed search; user-created templates on both apps (stored device-locally in the vault).
 - Desktop sidebar, split view, graph view and command palette.
-- Built-in templates (Blank, Checklist, Meeting Notes, Project Plan, Daily Journal, Book Notes).
+- Built-in templates (Blank, Checklist, Meeting Notes, Project Plan, Daily Journal, Book Notes) plus user-saved templates from any page (desktop **Save as template…**, Android template editor).
 
 ### Editor
 
@@ -212,7 +212,7 @@ Every page toggles between **Paper** (documents) and **Whiteboard** (infinite ca
 | Bookmark | A URL card |
 | Page embed | An inline card for another page |
 | Database and linked database | Typed rows with table/kanban/list/gallery/timeline views |
-| Template | Start from a checklist, meeting notes, project plan, journal, book notes or your own template (user templates on Android) |
+| Template | Start from a checklist, meeting notes, project plan, journal, book notes or a saved user template (desktop and Android) |
 
 Image attachment blocks currently render as placeholders on desktop; attachment storage, PDFs and arbitrary file blocks are planned ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
 

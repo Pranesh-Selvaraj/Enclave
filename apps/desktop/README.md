@@ -73,10 +73,10 @@ cargo test --manifest-path apps/desktop/Cargo.toml
 cargo clippy --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
 ```
 
-There are 94 tests (93 unit + 1 smoke): the direct core path (create vault →
+There are 95 tests (94 unit + 1 smoke): the direct core path (create vault →
 create document → list), the worker lifecycle
-(create/unlock/list/lock/save/load/rename), appearance/sync persistence,
-encrypted backup/restore, LAN network start/stop, the headless
+(create/unlock/list/lock/save/load/rename), appearance/sync/template
+persistence, encrypted backup/restore, LAN network start/stop, the headless
 editor engine, a 2,000-block engine/frame latency budget and a headless render
 of the canonical fixture. The engine tests cover
 the canonical ProseMirror fixture

@@ -15,6 +15,20 @@ use zeroize::Zeroize;
 const PREVIEW_LIMIT: usize = 2_000;
 /// Hard ceiling accepted when restoring a backup; mirrors the Android picker.
 pub const MAX_BACKUP_BYTES: u64 = 512 * 1024 * 1024;
+/// Hard ceiling for one user-authored template document.
+pub const MAX_TEMPLATE_BYTES: usize = 512 * 1024;
+/// Maximum number of saved desktop templates.
+pub const MAX_TEMPLATES: usize = 50;
+const TEMPLATE_SETTING: &str = "desktop_templates";
+
+/// A user-authored page template stored in vault settings (device-local, like
+/// Android's template store).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserTemplateInfo {
+    pub id: String,
+    pub name: String,
+    pub doc_json: String,
+}
 
 /// The note summary the home screen needs. The full editor document stays in
 /// the core; this is a projection, not a second model.
@@ -177,6 +191,14 @@ pub enum Command {
     },
     SetLayout(String),
     SetSort(String),
+    LoadTemplates,
+    SaveTemplate {
+        name: String,
+        json: String,
+    },
+    DeleteTemplate {
+        id: String,
+    },
     BackupVault,
     RestoreVault {
         path: String,
@@ -221,6 +243,10 @@ pub enum Event {
         corners: String,
         reduce_motion: bool,
         sync_enabled: bool,
+    },
+    Templates(Vec<UserTemplateInfo>),
+    TemplateSaved {
+        name: String,
     },
     BackupSaved {
         path: String,
@@ -803,6 +829,39 @@ impl CoreWorker {
                                 let _ = event_tx.send(Event::Error(error.to_string()));
                             }
                         },
+                        Command::LoadTemplates => match load_user_templates(&core) {
+                            Ok(templates) => {
+                                let _ = event_tx.send(Event::Templates(templates));
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error));
+                            }
+                        },
+                        Command::SaveTemplate { name, json } => {
+                            match save_user_template(&core, &name, &json) {
+                                Ok(saved) => {
+                                    let _ = event_tx.send(Event::TemplateSaved {
+                                        name: saved.name.clone(),
+                                    });
+                                    if let Ok(templates) = load_user_templates(&core) {
+                                        let _ = event_tx.send(Event::Templates(templates));
+                                    }
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error));
+                                }
+                            }
+                        }
+                        Command::DeleteTemplate { id } => match delete_user_template(&core, &id) {
+                            Ok(()) => {
+                                if let Ok(templates) = load_user_templates(&core) {
+                                    let _ = event_tx.send(Event::Templates(templates));
+                                }
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error));
+                            }
+                        },
                         Command::BackupVault => match core.backup_vault() {
                             Ok(path) => {
                                 let _ = event_tx.send(Event::BackupSaved { path });
@@ -1102,6 +1161,113 @@ fn settings_event(core: &EnclaveCore) -> Event {
         reduce_motion,
         sync_enabled,
     }
+}
+
+fn load_user_templates(core: &EnclaveCore) -> Result<Vec<UserTemplateInfo>, String> {
+    let Some(raw) = core
+        .get_setting(TEMPLATE_SETTING)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(Vec::new());
+    };
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|error| format!("Stored templates are unreadable: {error}"))?;
+    let Some(items) = value.as_array() else {
+        return Err("Stored templates are not a list.".to_owned());
+    };
+    let mut templates = Vec::new();
+    for item in items {
+        let Some(object) = item.as_object() else {
+            continue;
+        };
+        let id = object.get("id").and_then(serde_json::Value::as_str);
+        let name = object.get("name").and_then(serde_json::Value::as_str);
+        let doc = object.get("doc");
+        if let (Some(id), Some(name), Some(doc)) = (id, name, doc) {
+            if id.is_empty() || name.trim().is_empty() {
+                continue;
+            }
+            templates.push(UserTemplateInfo {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                doc_json: doc.to_string(),
+            });
+        }
+    }
+    templates.truncate(MAX_TEMPLATES);
+    Ok(templates)
+}
+
+fn save_user_templates(core: &EnclaveCore, templates: &[UserTemplateInfo]) -> Result<(), String> {
+    let payload: Vec<serde_json::Value> = templates
+        .iter()
+        .map(|template| {
+            let doc = serde_json::from_str::<serde_json::Value>(&template.doc_json)
+                .unwrap_or(serde_json::Value::Null);
+            serde_json::json!({
+                "id": template.id,
+                "name": template.name,
+                "doc": doc,
+            })
+        })
+        .collect();
+    let raw = serde_json::to_string(&payload)
+        .map_err(|error| format!("Could not encode templates: {error}"))?;
+    core.set_setting(TEMPLATE_SETTING, &raw)
+        .map_err(|error| error.to_string())
+}
+
+fn save_user_template(
+    core: &EnclaveCore,
+    name: &str,
+    json: &str,
+) -> Result<UserTemplateInfo, String> {
+    let name: String = name.trim().chars().take(64).collect();
+    if name.is_empty() {
+        return Err("Template name cannot be empty.".to_owned());
+    }
+    if json.len() > MAX_TEMPLATE_BYTES {
+        return Err("That template is larger than 512 KB.".to_owned());
+    }
+    let value: serde_json::Value = serde_json::from_str(json)
+        .map_err(|error| format!("That page could not be encoded as a template: {error}"))?;
+    if value.get("type").and_then(serde_json::Value::as_str) != Some("doc") {
+        return Err("A template must be a ProseMirror doc JSON object.".to_owned());
+    }
+    let mut templates = load_user_templates(core)?;
+    if templates.len() >= MAX_TEMPLATES {
+        return Err(format!(
+            "You can keep up to {MAX_TEMPLATES} templates. Delete one before saving another."
+        ));
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or(0);
+    let mut id = format!("tpl-{stamp}");
+    let mut suffix = 1;
+    while templates.iter().any(|template| template.id == id) {
+        id = format!("tpl-{stamp}-{suffix}");
+        suffix += 1;
+    }
+    let saved = UserTemplateInfo {
+        id,
+        name,
+        doc_json: value.to_string(),
+    };
+    templates.push(saved.clone());
+    save_user_templates(core, &templates)?;
+    Ok(saved)
+}
+
+fn delete_user_template(core: &EnclaveCore, id: &str) -> Result<(), String> {
+    let mut templates = load_user_templates(core)?;
+    let before = templates.len();
+    templates.retain(|template| template.id != id);
+    if templates.len() == before {
+        return Err("That template no longer exists.".to_owned());
+    }
+    save_user_templates(core, &templates)
 }
 
 fn restore_vault_from_path(
@@ -2401,6 +2567,81 @@ mod tests {
         };
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].id, first);
+    }
+
+    #[test]
+    fn worker_saves_loads_and_deletes_user_templates() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        worker.send(Command::LoadTemplates);
+        let Event::Templates(templates) =
+            wait_for(&worker, |event| matches!(event, Event::Templates(_)))
+        else {
+            unreachable!()
+        };
+        assert!(templates.is_empty());
+
+        let doc = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Hello template"}]}]}"#;
+        worker.send(Command::SaveTemplate {
+            name: "  My weekly review  ".to_owned(),
+            json: doc.to_owned(),
+        });
+        let Event::TemplateSaved { name } = wait_for(&worker, |event| {
+            matches!(event, Event::TemplateSaved { .. })
+        }) else {
+            unreachable!()
+        };
+        assert_eq!(name, "My weekly review");
+        let Event::Templates(templates) =
+            wait_for(&worker, |event| matches!(event, Event::Templates(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(templates.len(), 1);
+        let id = templates[0].id.clone();
+        assert_eq!(templates[0].name, "My weekly review");
+        assert!(templates[0].doc_json.contains("Hello template"));
+
+        // Invalid saves are refused without touching the stored list.
+        for (name, json) in [
+            ("   ", doc),
+            ("Broken", "not json"),
+            ("Wrong", r#"{"type":"paragraph"}"#),
+        ] {
+            worker.send(Command::SaveTemplate {
+                name: name.to_owned(),
+                json: json.to_owned(),
+            });
+            wait_for(&worker, |event| matches!(event, Event::Error(_)));
+        }
+
+        worker.send(Command::Lock);
+        wait_for(&worker, |event| matches!(event, Event::Locked));
+        worker.send(Command::Unlock("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::Unlocked));
+        worker.send(Command::LoadTemplates);
+        let Event::Templates(templates) =
+            wait_for(&worker, |event| matches!(event, Event::Templates(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(templates.len(), 1, "templates survive lock/unlock");
+        assert_eq!(templates[0].id, id);
+
+        worker.send(Command::DeleteTemplate { id: id.clone() });
+        let Event::Templates(templates) =
+            wait_for(&worker, |event| matches!(event, Event::Templates(_)))
+        else {
+            unreachable!()
+        };
+        assert!(templates.is_empty());
+
+        worker.send(Command::DeleteTemplate { id });
+        wait_for(&worker, |event| matches!(event, Event::Error(_)));
     }
 
     #[test]
