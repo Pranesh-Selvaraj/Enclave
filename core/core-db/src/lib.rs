@@ -2547,4 +2547,25 @@ mod tests {
             "the core must preserve the editor's document JSON verbatim — it is the block-schema contract"
         );
     }
+
+    #[test]
+    fn bundled_sqlite_and_sqlcipher_are_patched() {
+        // RUSTSEC-2026-0459 / CVE-2026-119375 is fixed in SQLite 3.54.0;
+        // libsqlite3-sys 0.40 bundles sqlcipher-src 420.0.0 (SQLCipher 4.20.0
+        // over SQLite 3.54.1). Keep a floor test so a downgrade cannot creep
+        // back in through the lockfile.
+        assert!(
+            rusqlite::version_number() >= 3_054_000,
+            "bundled SQLite {} is older than the 3.54.0 security floor",
+            rusqlite::version()
+        );
+        let conn = Connection::open_in_memory().unwrap();
+        let cipher: String = conn
+            .query_row("PRAGMA cipher_version", [], |row| row.get(0))
+            .unwrap();
+        assert!(
+            !cipher.trim().is_empty(),
+            "the bundled engine must be SQLCipher, not plain SQLite"
+        );
+    }
 }
