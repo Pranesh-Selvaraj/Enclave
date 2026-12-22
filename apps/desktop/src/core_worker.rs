@@ -2922,6 +2922,28 @@ mod tests {
         assert_eq!(meta.icon.as_deref(), Some("🎯"));
         assert_eq!(meta.cover.as_deref(), Some("grad-1"));
 
+        // Custom image icons are stored in the same icon block and survive
+        // reloads like emoji icons.
+        let custom = "data:image/png;base64,iVBORw0KGgo=".to_owned();
+        worker.send(Command::SetPageMeta {
+            id: id.clone(),
+            icon: Some(custom.clone()),
+            cover: None,
+        });
+        let Event::NoteMetaUpdated { meta, .. } = wait_for(&worker, |event| {
+            matches!(event, Event::NoteMetaUpdated { .. })
+        }) else {
+            unreachable!()
+        };
+        assert_eq!(meta.icon.as_deref(), Some(custom.as_str()));
+        assert!(meta.cover.is_none());
+        worker.send(Command::ListNotes);
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(notes[0].emoji.as_deref(), Some(custom.as_str()));
+
         worker.send(Command::SetPageMeta {
             id: id.clone(),
             icon: None,

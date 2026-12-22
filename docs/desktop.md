@@ -367,9 +367,13 @@ engine. The canonical document shape is
   block and **Turn into** (paragraph, headings 1–3, bullet/numbered/task list,
   code block).
 - **Page icon & cover:** click the page icon to choose from a searchable
-  emoji picker (~120 emojis with keywords; the sixteen presets come first) or
-  six gradient covers; **Remove icon/cover** clears them. They are stored as the
-  existing `icon`/`meta` blocks, so the sidebar icon updates immediately.
+  emoji picker (~120 emojis with keywords; the sixteen presets come first),
+  **Upload image…** for a custom PNG, JPEG, GIF or WebP icon up to 512 KB, or
+  six gradient covers; **Remove icon/cover** clears them. Custom icons are
+  stored as data URIs in the existing `icon` block, render in the header,
+  sidebar, home cards/tiles and page pickers, and fall back to a glyph in
+  Monochrome. Both icon types use the existing `icon`/`meta` blocks, so the
+  sidebar icon updates immediately.
 - **Tags:** the strip under the header shows `#tag ×` chips; click a chip to
   remove it, or type in **Add tag** and press Enter. Tags are trimmed,
   deduplicated case-insensitively, and limited to 50 per page and 64 characters
