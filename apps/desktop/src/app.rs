@@ -4125,6 +4125,68 @@ impl EnclaveApp {
         self.insert_image_bytes(after, &png, "Pasted image");
     }
 
+    fn paste_clipboard_rich_text(&mut self, after: usize) {
+        let mut clipboard = match arboard::Clipboard::new() {
+            Ok(clipboard) => clipboard,
+            Err(error) => {
+                self.notice = Some((
+                    format!("Could not open the clipboard: {error}"),
+                    Instant::now(),
+                ));
+                return;
+            }
+        };
+        let html = match clipboard.get().html() {
+            Ok(html) if !html.trim().is_empty() => html,
+            _ => {
+                self.notice = Some((
+                    "The clipboard does not contain rich text.".to_owned(),
+                    Instant::now(),
+                ));
+                return;
+            }
+        };
+        if html.len() > 2 * 1024 * 1024 {
+            self.notice = Some((
+                "Clipboard rich text is larger than 2 MB and cannot be pasted.".to_owned(),
+                Instant::now(),
+            ));
+            return;
+        }
+        let markdown = crate::markdown::html_to_markdown(&html);
+        if markdown.trim().is_empty() {
+            self.notice = Some((
+                "The clipboard rich text has no supported content.".to_owned(),
+                Instant::now(),
+            ));
+            return;
+        }
+        let doc = crate::markdown::from_markdown(&markdown);
+        if doc.content.is_empty() {
+            self.notice = Some((
+                "The clipboard rich text has no supported content.".to_owned(),
+                Instant::now(),
+            ));
+            return;
+        }
+        let result = if let Some(editor) = self.editor.as_mut() {
+            let inserted = editor.insert_blocks_after(after, doc.content);
+            (inserted, editor.selection().path.clone())
+        } else {
+            (false, Vec::new())
+        };
+        if result.0 {
+            self.pending_focus = Some(result.1);
+            self.mark_dirty();
+            self.notice = Some(("Pasted rich text".to_owned(), Instant::now()));
+        } else {
+            self.notice = Some((
+                "The rich text could not be pasted at that position.".to_owned(),
+                Instant::now(),
+            ));
+        }
+    }
+
     fn insert_image(&mut self, after: usize, path: &Path) {
         let name = path
             .file_name()
@@ -8350,6 +8412,19 @@ impl EnclaveApp {
                 {
                     if let Some(after) = self.insertion_index_for_current_page() {
                         self.paste_clipboard_image(after);
+                    }
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        !self.whiteboard_mode && self.editor.is_some(),
+                        egui::Button::new("Paste rich text from clipboard"),
+                    )
+                    .on_hover_text("Convert clipboard HTML into sanitized blocks")
+                    .clicked()
+                {
+                    if let Some(after) = self.insertion_index_for_current_page() {
+                        self.paste_clipboard_rich_text(after);
                     }
                     ui.close();
                 }

@@ -255,6 +255,648 @@ fn write_block(node: &ProseMirrorNode, depth: usize, out: &mut String) {
 }
 
 /// Render a document as a complete, self-contained HTML page for export.
+
+// ── Clipboard HTML → Markdown ───────────────────────────────────────────────
+
+#[derive(Debug)]
+enum HtmlNode {
+    Text(String),
+    Element {
+        name: String,
+        attrs: Vec<(String, String)>,
+        children: Vec<HtmlNode>,
+    },
+}
+
+impl HtmlNode {
+    fn attr(&self, key: &str) -> Option<&str> {
+        match self {
+            HtmlNode::Element { attrs, .. } => attrs
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.as_str()),
+            HtmlNode::Text(_) => None,
+        }
+    }
+}
+
+fn html_tag_end(input: &str) -> Option<usize> {
+    let mut quote = None;
+    for (index, ch) in input.char_indices().skip(1) {
+        match ch {
+            '"' | '\'' if quote == Some(ch) => quote = None,
+            '"' | '\'' if quote.is_none() => quote = Some(ch),
+            '>' if quote.is_none() => return Some(index),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn html_split_tag(tag: &str) -> (String, &str) {
+    let tag = tag.trim();
+    match tag.find(char::is_whitespace) {
+        Some(index) => (tag[..index].to_ascii_lowercase(), &tag[index..]),
+        None => (tag.to_ascii_lowercase(), ""),
+    }
+}
+
+fn html_parse_attrs(text: &str) -> Vec<(String, String)> {
+    let mut attrs = Vec::new();
+    let mut rest = text;
+    loop {
+        let rest_trimmed = rest.trim_start();
+        if rest_trimmed.is_empty() {
+            break;
+        }
+        let name_end = rest_trimmed
+            .find(|ch: char| ch.is_whitespace() || ch == '=')
+            .unwrap_or(rest_trimmed.len());
+        if name_end == 0 {
+            rest = &rest_trimmed[1..];
+            continue;
+        }
+        let name = rest_trimmed[..name_end].to_ascii_lowercase();
+        rest = rest_trimmed[name_end..].trim_start();
+        let mut value = String::new();
+        if let Some(after_eq) = rest.strip_prefix('=') {
+            let after_eq = after_eq.trim_start();
+            if let Some(quote) = after_eq
+                .chars()
+                .next()
+                .filter(|ch| *ch == '"' || *ch == '\'')
+            {
+                let body = &after_eq[1..];
+                if let Some(end) = body.find(quote) {
+                    value = decode_html_entities(&body[..end]);
+                    rest = &body[end + 1..];
+                } else {
+                    value = decode_html_entities(body);
+                    rest = "";
+                }
+            } else {
+                let end = after_eq
+                    .find(|ch: char| ch.is_whitespace())
+                    .unwrap_or(after_eq.len());
+                value = decode_html_entities(&after_eq[..end]);
+                rest = &after_eq[end..];
+            }
+        }
+        if !name.is_empty() {
+            attrs.push((name, value));
+        }
+    }
+    attrs
+}
+
+fn decode_html_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(index) = rest.find('&') {
+        out.push_str(&rest[..index]);
+        rest = &rest[index..];
+        let decoded = rest.find(';').filter(|end| *end <= 10).and_then(|end| {
+            let name = &rest[1..end];
+            let ch = match name {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                _ => name
+                    .strip_prefix("#x")
+                    .or_else(|| name.strip_prefix("#X"))
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .or_else(|| {
+                        name.strip_prefix('#')
+                            .and_then(|dec| dec.parse::<u32>().ok())
+                    })
+                    .and_then(char::from_u32),
+            }?;
+            Some((ch, end))
+        });
+        if let Some((ch, end)) = decoded {
+            out.push(ch);
+            rest = &rest[end + 1..];
+        } else {
+            out.push('&');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+type HtmlOpenTag = (String, Vec<(String, String)>, Vec<HtmlNode>);
+
+fn push_html_node(stack: &mut [HtmlOpenTag], root: &mut Vec<HtmlNode>, node: HtmlNode) {
+    if let Some((_, _, children)) = stack.last_mut() {
+        children.push(node);
+    } else {
+        root.push(node);
+    }
+}
+
+fn parse_html(html: &str) -> Vec<HtmlNode> {
+    const SKIP_TAGS: [&str; 8] = [
+        "script", "style", "head", "title", "noscript", "template", "svg", "iframe",
+    ];
+    const VOID_TAGS: [&str; 10] = [
+        "br", "img", "hr", "input", "meta", "link", "source", "area", "base", "wbr",
+    ];
+    let mut root = Vec::new();
+    let mut stack: Vec<HtmlOpenTag> = Vec::new();
+    let mut rest = html;
+    loop {
+        let Some(lt) = rest.find('<') else {
+            let pending = decode_html_entities(rest);
+            if !pending.is_empty() {
+                push_html_node(&mut stack, &mut root, HtmlNode::Text(pending));
+            }
+            break;
+        };
+        if lt > 0 {
+            let pending = decode_html_entities(&rest[..lt]);
+            if !pending.is_empty() {
+                push_html_node(&mut stack, &mut root, HtmlNode::Text(pending));
+            }
+        }
+        let after = &rest[lt..];
+        if let Some(comment) = after.strip_prefix("<!--") {
+            rest = comment
+                .find("-->")
+                .map(|end| &comment[end + 3..])
+                .unwrap_or("");
+            continue;
+        }
+        if after.starts_with("<!") || after.starts_with("<?") {
+            rest = after.find('>').map(|end| &after[end + 1..]).unwrap_or("");
+            continue;
+        }
+        let Some(gt) = html_tag_end(after) else {
+            let pending = decode_html_entities(after);
+            push_html_node(&mut stack, &mut root, HtmlNode::Text(pending));
+            break;
+        };
+        let tag = &after[1..gt];
+        rest = &after[gt + 1..];
+        let trimmed = tag.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(closing) = trimmed.strip_prefix('/') {
+            let name = closing
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if let Some(position) = stack.iter().rposition(|(open, _, _)| *open == name) {
+                while stack.len() > position {
+                    let (open, attrs, children) = stack.pop().expect("matched");
+                    push_html_node(
+                        &mut stack,
+                        &mut root,
+                        HtmlNode::Element {
+                            name: open,
+                            attrs,
+                            children,
+                        },
+                    );
+                }
+            }
+            continue;
+        }
+        let self_closing = trimmed.ends_with('/');
+        let inner = trimmed.trim_end_matches('/').trim();
+        let (name, attr_text) = html_split_tag(inner);
+        let attrs = html_parse_attrs(attr_text);
+        if SKIP_TAGS.contains(&name.as_str()) {
+            if self_closing {
+                continue;
+            }
+            let close_prefix = format!("</{name}");
+            let lower = rest.to_ascii_lowercase();
+            if let Some(position) = lower.find(&close_prefix) {
+                rest = rest[position..]
+                    .find('>')
+                    .map(|end| &rest[position + end + 1..])
+                    .unwrap_or("");
+            } else {
+                rest = "";
+            }
+            continue;
+        }
+        if self_closing || VOID_TAGS.contains(&name.as_str()) {
+            push_html_node(
+                &mut stack,
+                &mut root,
+                HtmlNode::Element {
+                    name,
+                    attrs,
+                    children: Vec::new(),
+                },
+            );
+            continue;
+        }
+        stack.push((name, attrs, Vec::new()));
+    }
+    while let Some((name, attrs, children)) = stack.pop() {
+        push_html_node(
+            &mut stack,
+            &mut root,
+            HtmlNode::Element {
+                name,
+                attrs,
+                children,
+            },
+        );
+    }
+    root
+}
+
+fn collapse_html_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !in_space {
+                out.push(' ');
+                in_space = true;
+            }
+        } else {
+            out.push(ch);
+            in_space = false;
+        }
+    }
+    out
+}
+
+fn html_text_content(nodes: &[HtmlNode]) -> String {
+    let mut out = String::new();
+    for node in nodes {
+        match node {
+            HtmlNode::Text(text) => out.push_str(text),
+            HtmlNode::Element { children, .. } => out.push_str(&html_text_content(children)),
+        }
+    }
+    out
+}
+
+fn safe_markdown_url(raw: &str) -> Option<String> {
+    let url = raw.trim();
+    if url.is_empty()
+        || url.len() > 2048
+        || url
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, ' ' | '"' | '\'' | '<' | '>' | '`' | '\\'))
+    {
+        return None;
+    }
+    let lower = url.to_ascii_lowercase();
+    let safe = lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || (url.starts_with('/') && !url.starts_with("//"))
+        || url.starts_with('#')
+        || (!url.contains(':') && !url.starts_with("//"));
+    safe.then(|| url.replace('(', "%28").replace(')', "%29"))
+}
+
+fn html_is_block(node: &HtmlNode) -> bool {
+    match node {
+        HtmlNode::Element { name, .. } => matches!(
+            name.as_str(),
+            "p" | "div"
+                | "html"
+                | "body"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "ul"
+                | "ol"
+                | "blockquote"
+                | "pre"
+                | "table"
+                | "hr"
+                | "section"
+                | "article"
+                | "header"
+                | "footer"
+                | "main"
+                | "aside"
+                | "figure"
+                | "figcaption"
+        ),
+        HtmlNode::Text(_) => false,
+    }
+}
+
+fn html_inline(node: &HtmlNode) -> String {
+    match node {
+        HtmlNode::Text(text) => collapse_html_text(text),
+        HtmlNode::Element { name, children, .. } => match name.as_str() {
+            "br" => "\n".to_owned(),
+            "strong" | "b" => {
+                let inner = html_inline_children(children);
+                let trimmed = inner.trim();
+                if trimmed.is_empty() {
+                    inner
+                } else {
+                    format!("**{trimmed}**")
+                }
+            }
+            "em" | "i" => {
+                let inner = html_inline_children(children);
+                let trimmed = inner.trim();
+                if trimmed.is_empty() {
+                    inner
+                } else {
+                    format!("*{trimmed}*")
+                }
+            }
+            "s" | "strike" | "del" => {
+                let inner = html_inline_children(children);
+                let trimmed = inner.trim();
+                if trimmed.is_empty() {
+                    inner
+                } else {
+                    format!("~~{trimmed}~~")
+                }
+            }
+            "code" => format!("`{}`", html_text_content(children).replace('`', "'")),
+            "a" => {
+                let inner = html_inline_children(children);
+                let href = node.attr("href").and_then(safe_markdown_url);
+                match href {
+                    Some(href) if !inner.trim().is_empty() => {
+                        format!("[{}]({href})", inner.trim())
+                    }
+                    _ => inner,
+                }
+            }
+            "img" => {
+                let alt = node.attr("alt").unwrap_or("").trim();
+                if alt.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{alt}]")
+                }
+            }
+            "p" | "div" => {
+                let inner = html_inline_children(children);
+                if inner.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("{} ", inner.trim())
+                }
+            }
+            _ => html_inline_children(children),
+        },
+    }
+}
+
+fn html_inline_children(children: &[HtmlNode]) -> String {
+    let mut out = String::new();
+    for child in children {
+        out.push_str(&html_inline(child));
+    }
+    out
+}
+
+fn html_render_list(node: &HtmlNode, out: &mut String, ordered: bool, depth: usize) {
+    let HtmlNode::Element { children, .. } = node else {
+        return;
+    };
+    let mut number = node
+        .attr("start")
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .unwrap_or(1);
+    let indent = "  ".repeat(depth);
+    for child in children {
+        let HtmlNode::Element {
+            name,
+            children: item_children,
+            ..
+        } = child
+        else {
+            continue;
+        };
+        if name != "li" {
+            continue;
+        }
+        let mut inline = String::new();
+        let mut nested = Vec::new();
+        for sub in item_children {
+            if matches!(sub, HtmlNode::Element { name, .. } if name == "ul" || name == "ol") {
+                nested.push(sub);
+            } else {
+                inline.push_str(&html_inline(sub));
+            }
+        }
+        let marker = if ordered {
+            format!("{number}.")
+        } else {
+            "-".to_owned()
+        };
+        number += 1;
+        out.push_str(&format!("{indent}{marker} {}\n", inline.trim()));
+        for sub in nested {
+            if let HtmlNode::Element { name, .. } = sub {
+                html_render_list(sub, out, name == "ol", depth + 1);
+            }
+        }
+    }
+    if depth == 0 {
+        out.push('\n');
+    }
+}
+
+fn html_render_table(node: &HtmlNode, out: &mut String) {
+    let HtmlNode::Element { children, .. } = node else {
+        return;
+    };
+    fn collect_rows(nodes: &[HtmlNode], rows: &mut Vec<Vec<String>>) {
+        for node in nodes {
+            if let HtmlNode::Element { name, children, .. } = node {
+                if name == "tr" {
+                    let cells = children
+                        .iter()
+                        .filter(|cell| {
+                            matches!(cell, HtmlNode::Element { name, .. } if name == "th" || name == "td")
+                        })
+                        .map(|cell| {
+                            let HtmlNode::Element { children, .. } = cell else {
+                                return String::new();
+                            };
+                            html_inline_children(children)
+                                .trim()
+                                .replace('|', "\\|")
+                                .replace('\n', " ")
+                        })
+                        .collect();
+                    rows.push(cells);
+                } else {
+                    collect_rows(children, rows);
+                }
+            }
+        }
+    }
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    collect_rows(children, &mut rows);
+    if rows.is_empty() {
+        return;
+    }
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    for (index, row) in rows.iter().enumerate() {
+        out.push('|');
+        for column in 0..columns {
+            out.push(' ');
+            out.push_str(row.get(column).map(String::as_str).unwrap_or(""));
+            out.push_str(" |");
+        }
+        out.push('\n');
+        if index == 0 {
+            out.push('|');
+            for _ in 0..columns {
+                out.push_str(" --- |");
+            }
+            out.push('\n');
+        }
+    }
+    out.push('\n');
+}
+
+fn html_render_blocks(nodes: &[HtmlNode], out: &mut String) {
+    let mut index = 0;
+    while index < nodes.len() {
+        if !html_is_block(&nodes[index]) {
+            let mut inline = String::new();
+            while index < nodes.len() && !html_is_block(&nodes[index]) {
+                inline.push_str(&html_inline(&nodes[index]));
+                index += 1;
+            }
+            let trimmed = inline.trim();
+            if !trimmed.is_empty() {
+                out.push_str(trimmed);
+                out.push_str("\n\n");
+            }
+            continue;
+        }
+        match &nodes[index] {
+            HtmlNode::Element { name, children, .. } => match name.as_str() {
+                "p" | "div" | "html" | "body" | "section" | "article" | "header" | "footer"
+                | "main" | "aside" | "figure" | "figcaption" => {
+                    if children.iter().any(html_is_block) {
+                        html_render_blocks(children, out);
+                    } else {
+                        let text = html_inline_children(children);
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            out.push_str(trimmed);
+                            out.push_str("\n\n");
+                        }
+                    }
+                }
+                "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                    let level = name[1..].parse::<usize>().unwrap_or(1).clamp(1, 6);
+                    let text = html_inline_children(children);
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        out.push_str(&"#".repeat(level));
+                        out.push(' ');
+                        out.push_str(trimmed);
+                        out.push_str("\n\n");
+                    }
+                }
+                "ul" => html_render_list(&nodes[index], out, false, 0),
+                "ol" => html_render_list(&nodes[index], out, true, 0),
+                "blockquote" => {
+                    let mut inner = String::new();
+                    html_render_blocks(children, &mut inner);
+                    let inner = inner.trim_end();
+                    if !inner.is_empty() {
+                        for line in inner.lines() {
+                            if line.is_empty() {
+                                out.push_str(">\n");
+                            } else {
+                                out.push_str("> ");
+                                out.push_str(line);
+                                out.push('\n');
+                            }
+                        }
+                        out.push('\n');
+                    }
+                }
+                "pre" => {
+                    let mut text = html_text_content(children);
+                    if text.ends_with('\n') {
+                        text.pop();
+                    }
+                    if !text.trim().is_empty() {
+                        let fence = if text.contains("```") { "~~~" } else { "```" };
+                        out.push_str(fence);
+                        out.push('\n');
+                        out.push_str(&text);
+                        out.push('\n');
+                        out.push_str(fence);
+                        out.push_str("\n\n");
+                    }
+                }
+                "hr" => out.push_str("---\n\n"),
+                "table" => html_render_table(&nodes[index], out),
+                _ => {
+                    let text = html_inline(&nodes[index]);
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        out.push_str(trimmed);
+                        out.push_str("\n\n");
+                    }
+                }
+            },
+            HtmlNode::Text(_) => unreachable!("text nodes are handled as inline runs"),
+        }
+        index += 1;
+    }
+}
+
+fn tidy_markdown(markdown: &str) -> String {
+    let mut out = String::new();
+    let mut blank = 0usize;
+    for line in markdown.lines() {
+        let line = line.trim_end();
+        if line.trim().is_empty() {
+            blank += 1;
+            if blank <= 1 && !out.is_empty() {
+                out.push('\n');
+            }
+        } else {
+            blank = 0;
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// Convert clipboard HTML into sanitized Markdown. Raw tags/attributes are
+/// never emitted; scripts, styles and unsafe link schemes are dropped.
+pub fn html_to_markdown(html: &str) -> String {
+    let nodes = parse_html(html);
+    let mut out = String::new();
+    html_render_blocks(&nodes, &mut out);
+    tidy_markdown(&out)
+}
+
+/// Convert clipboard HTML straight to a ProseMirror document.
+#[allow(dead_code)]
+pub fn from_html(html: &str) -> ProseMirrorDoc {
+    from_markdown(&html_to_markdown(html))
+}
+
 /// Untrusted text is escaped and link/image URLs are restricted to safe
 /// schemes; unsupported nodes degrade to their text or child blocks.
 pub fn to_html(doc: &ProseMirrorDoc, title: &str) -> String {
@@ -1805,6 +2447,54 @@ mod tests {
         ));
         assert!(html.contains("<figure class=\"video\">▶ Bad</figure>"));
         assert!(!html.contains("javascript:"));
+    }
+
+    #[test]
+    fn html_clipboard_converts_to_sanitized_markdown_and_blocks() {
+        let html = r#"<html><head><style>body{color:red}</style></head><body>
+<h1>Title &amp; more</h1>
+<p>Hello <strong>bold</strong> and <em>soft</em> with <code>code()</code> and
+<a href="https://example.com/a?x=1&amp;y=2">safe</a>
+<a href="javascript:alert(1)">bad</a>.<br>Next line</p>
+<script>alert('injected')</script>
+<ul><li>one</li><li>two<ul><li>nested</li></ul></li></ul>
+<ol start="3"><li>third</li><li>fourth</li></ol>
+<blockquote><p>quoted</p></blockquote>
+<pre><code>let x = 1 &lt; 2;</code></pre>
+<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>
+</body></html>"#;
+        let markdown = html_to_markdown(html);
+        assert!(markdown.contains("# Title & more"), "{markdown}");
+        assert!(markdown.contains("**bold**"), "{markdown}");
+        assert!(markdown.contains("*soft*"), "{markdown}");
+        assert!(markdown.contains("`code()`"), "{markdown}");
+        assert!(
+            markdown.contains("[safe](https://example.com/a?x=1&y=2)"),
+            "{markdown}"
+        );
+        assert!(markdown.contains("bad"), "{markdown}");
+        assert!(!markdown.contains("javascript:"), "{markdown}");
+        assert!(!markdown.contains("color:red"), "{markdown}");
+        assert!(!markdown.contains("injected"), "{markdown}");
+        assert!(markdown.contains("- one"), "{markdown}");
+        assert!(markdown.contains("  - nested"), "{markdown}");
+        assert!(markdown.contains("3. third"), "{markdown}");
+        assert!(markdown.contains("> quoted"), "{markdown}");
+        assert!(markdown.contains("let x = 1 < 2;"), "{markdown}");
+        assert!(markdown.contains("| A | B |"), "{markdown}");
+
+        let doc = from_html(html);
+        assert!(doc.content.iter().any(|node| node.node_type == "heading"));
+        let rendered = to_html(&doc, "Pasted");
+        assert!(!rendered.contains("javascript:"));
+        assert!(!rendered.contains("<script"));
+        assert!(!rendered.contains("injected"));
+
+        // Text-only / malformed HTML is safe and never hangs.
+        assert_eq!(html_to_markdown("just text &lt;ok&gt;"), "just text <ok>");
+        assert!(html_to_markdown("<p>unclosed").contains("unclosed"));
+        assert!(html_to_markdown("<!-- comment --><p>x</p>").trim() == "x");
+        assert!(html_to_markdown("<a href=\"data:text/html,x\">x</a>").trim() == "x");
     }
 
     #[test]
