@@ -1154,38 +1154,11 @@ fn parse_blocks(lines: &[&str], depth: usize) -> (Vec<ProseMirrorNode>, usize) {
             index += 1;
             continue;
         }
-        let list_kind = bullet_text(line)
-            .map(|text| {
-                if task_state(text).is_some() {
-                    "taskList"
-                } else {
-                    "bulletList"
-                }
-            })
-            .or_else(|| ordered_text(line).map(|_| "orderedList"));
-        if let Some(kind) = list_kind {
-            let mut items = Vec::new();
-            while index < lines.len() {
-                let candidate = lines[index];
-                let item = match kind {
-                    "taskList" => bullet_text(candidate).and_then(task_state),
-                    "bulletList" => bullet_text(candidate).map(|text| (false, text)),
-                    _ => None,
-                };
-                if kind == "orderedList" {
-                    let Some(text) = ordered_text(candidate) else {
-                        break;
-                    };
-                    items.push((false, text));
-                } else if let Some((checked, text)) = item {
-                    items.push((checked, text));
-                } else {
-                    break;
-                }
-                index += 1;
+        if let Some(entry) = list_line(line) {
+            if let Some(list) = parse_list(lines, &mut index, entry.indent) {
+                content.push(list);
+                continue;
             }
-            contents_from_list(&mut content, kind, items);
-            continue;
         }
         // Paragraph: join soft-wrapped lines until the next block or blank line.
         let mut paragraph = trimmed.to_owned();
@@ -1206,31 +1179,98 @@ fn parse_blocks(lines: &[&str], depth: usize) -> (Vec<ProseMirrorNode>, usize) {
     (content, index)
 }
 
-fn contents_from_list(content: &mut Vec<ProseMirrorNode>, kind: &str, items: Vec<(bool, &str)>) {
+#[derive(Clone, Copy)]
+struct ListLine<'a> {
+    indent: usize,
+    kind: &'static str,
+    checked: bool,
+    text: &'a str,
+}
+
+/// Recognise one task/bullet/ordered list line and count its leading indent
+/// (spaces count 1, tabs count 2) so nested lists round-trip.
+fn list_line<'a>(line: &'a str) -> Option<ListLine<'a>> {
+    let indent: usize = line
+        .chars()
+        .take_while(|ch| *ch == ' ' || *ch == '\t')
+        .map(|ch| if ch == '\t' { 2 } else { 1 })
+        .sum();
+    if let Some(text) = bullet_text(line) {
+        if let Some((checked, rest)) = task_state(text) {
+            return Some(ListLine {
+                indent,
+                kind: "taskList",
+                checked,
+                text: rest,
+            });
+        }
+        return Some(ListLine {
+            indent,
+            kind: "bulletList",
+            checked: false,
+            text,
+        });
+    }
+    ordered_text(line).map(|text| ListLine {
+        indent,
+        kind: "orderedList",
+        checked: false,
+        text,
+    })
+}
+
+/// Parse one list at `indent`, including nested lists at deeper indentation
+/// as children of the preceding item. Kinds may change per nesting level.
+fn parse_list(lines: &[&str], index: &mut usize, indent: usize) -> Option<ProseMirrorNode> {
+    let first = list_line(lines.get(*index)?)?;
+    if first.indent != indent {
+        return None;
+    }
+    let kind = first.kind;
     let task = kind == "taskList";
-    let children = items
-        .into_iter()
-        .map(|(checked, text)| ProseMirrorNode {
-            node_type: if task { "taskItem" } else { "listItem" }.to_owned(),
-            attrs: task.then(|| serde_json::json!({ "checked": checked })),
-            content: Some(vec![ProseMirrorNode {
-                node_type: "paragraph".to_owned(),
-                attrs: None,
-                content: Some(parse_inline(text)),
-                marks: None,
-                text: None,
-            }]),
+    let mut items = Vec::new();
+    while *index < lines.len() {
+        let Some(entry) = list_line(lines[*index]) else {
+            break;
+        };
+        if entry.indent != indent || entry.kind != kind {
+            break;
+        }
+        *index += 1;
+        let mut children = vec![ProseMirrorNode {
+            node_type: "paragraph".to_owned(),
+            attrs: None,
+            content: Some(parse_inline(entry.text)),
             marks: None,
             text: None,
-        })
-        .collect();
-    content.push(ProseMirrorNode {
+        }];
+        while *index < lines.len() {
+            let Some(next) = list_line(lines[*index]) else {
+                break;
+            };
+            if next.indent <= indent {
+                break;
+            }
+            let Some(nested) = parse_list(lines, index, next.indent) else {
+                break;
+            };
+            children.push(nested);
+        }
+        items.push(ProseMirrorNode {
+            node_type: if task { "taskItem" } else { "listItem" }.to_owned(),
+            attrs: task.then(|| serde_json::json!({ "checked": entry.checked })),
+            content: Some(children),
+            marks: None,
+            text: None,
+        });
+    }
+    Some(ProseMirrorNode {
         node_type: kind.to_owned(),
         attrs: None,
-        content: Some(children),
+        content: Some(items),
         marks: None,
         text: None,
-    });
+    })
 }
 
 fn parse_inline(text: &str) -> Vec<ProseMirrorNode> {
@@ -1581,6 +1621,61 @@ mod tests {
         let html = to_html(&dirty, "Code");
         assert!(html.contains("class=\"language-img\""));
         assert!(!html.contains("onerror"));
+    }
+
+    #[test]
+    fn nested_lists_round_trip_with_indentation() {
+        let markdown =
+            "- Parent\n  - Child\n    1. Nested\n- Second\n\n- [x] Done\n  - [ ] Subtask\n";
+        let parsed = from_markdown(markdown);
+        assert_eq!(to_markdown(&parsed), markdown.trim_end());
+        assert_eq!(parsed.content.len(), 2);
+        let bullets = &parsed.content[0];
+        assert_eq!(bullets.node_type, "bulletList");
+        assert_eq!(bullets.children().len(), 2);
+        let parent = &bullets.children()[0];
+        assert_eq!(parent.children()[0].inline_text(), "Parent");
+        let child_list = parent
+            .children()
+            .iter()
+            .find(|node| node.node_type == "bulletList")
+            .expect("nested bullet list hangs off the parent item");
+        let child = &child_list.children()[0];
+        assert_eq!(child.children()[0].inline_text(), "Child");
+        let ordered = child
+            .children()
+            .iter()
+            .find(|node| node.node_type == "orderedList")
+            .expect("ordered list nested two levels deep");
+        assert_eq!(ordered.children()[0].children()[0].inline_text(), "Nested");
+        assert_eq!(bullets.children()[1].children()[0].inline_text(), "Second");
+
+        let tasks = &parsed.content[1];
+        assert_eq!(tasks.node_type, "taskList");
+        let done = &tasks.children()[0];
+        assert_eq!(
+            done.attrs.as_ref().unwrap()["checked"],
+            serde_json::json!(true)
+        );
+        let subtasks = done
+            .children()
+            .iter()
+            .find(|node| node.node_type == "taskList")
+            .expect("nested task list");
+        assert_eq!(
+            subtasks.children()[0].attrs.as_ref().unwrap()["checked"],
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            subtasks.children()[0].children()[0].inline_text(),
+            "Subtask"
+        );
+
+        // A mixed top-level list remains a separate list after a blank line.
+        let mixed = from_markdown("- one\n- two\n\n1. first\n2. second\n");
+        assert_eq!(mixed.content.len(), 2);
+        assert_eq!(mixed.content[0].node_type, "bulletList");
+        assert_eq!(mixed.content[1].node_type, "orderedList");
     }
 
     #[test]
