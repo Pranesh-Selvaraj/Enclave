@@ -374,7 +374,7 @@ engine. The canonical document shape is
 - **Page header:** page icon, inline title, star toggle and the **⋯** action
   menu (Tags…, Duplicate page, Save as template…, Markdown source…, Find &
   replace…, Import Markdown file…, Insert image…, Paste image from clipboard,
-  Open split view, page info, Move to trash). With a block focused,
+  Paste rich text from clipboard, Open split view, page info, Move to trash). With a block focused,
   the menu adds a **Block** group: move block up/down, duplicate block, delete
   block and **Turn into** (paragraph, headings 1–3, bullet/numbered/task list,
   code block).
@@ -473,6 +473,13 @@ engine. The canonical document shape is
   converts it into blocks as one undoable edit; the split view uses the same
   path. A single line pasted inline (for example `**bold**`) stays literal
   text; use the Markdown source dialog for single-line syntax.
+- **Rich-text paste:** page ⋯ **Paste rich text from clipboard** reads HTML from
+  the clipboard (up to 2 MB), converts headings, paragraphs, bold/italic/
+  strike/code, safe links, nested lists, blockquotes, fenced code and simple
+  tables into Markdown, then inserts the resulting blocks after the current
+  block as one undoable edit. Scripts, styles, raw tags, attributes and unsafe
+  URLs (`javascript:`, `data:`, etc.) are dropped; the clipboard is never
+  rendered as HTML.
 - **Find & replace:** press **Ctrl/Cmd+F** or choose **Find & replace…** from
   the page ⋯ menu. Matching is non-overlapping across every text block
   (headings, paragraphs, code, callouts, lists, quotes and table cells), with a

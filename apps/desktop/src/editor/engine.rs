@@ -1266,6 +1266,36 @@ impl Editor {
         true
     }
 
+    /// Insert a sequence of top-level blocks after `after` as one undoable
+    /// edit. Used by rich-text clipboard paste.
+    pub fn insert_blocks_after(&mut self, after: usize, nodes: Vec<ProseMirrorNode>) -> bool {
+        if after >= self.doc.content.len() || nodes.is_empty() {
+            return false;
+        }
+        let candidate = ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: nodes.clone(),
+        };
+        if candidate.validate().is_err() {
+            return false;
+        }
+        let before = self.snapshot();
+        let insert_at = after + 1;
+        self.doc
+            .content
+            .splice(insert_at..insert_at, nodes.iter().cloned());
+        let selection_path = first_text_block_path(&nodes)
+            .map(|relative| {
+                let mut path = vec![insert_at];
+                path.extend(relative);
+                path
+            })
+            .unwrap_or_else(|| vec![insert_at.min(self.doc.content.len().saturating_sub(1))]);
+        self.selection = Selection::caret(selection_path, 0);
+        self.finish_edit(before);
+        true
+    }
+
     /// Move the top-level block containing the caret one position up or down.
     pub fn move_block(&mut self, up: bool) -> bool {
         let Some(index) = self.selection.path.first().copied() else {
@@ -3366,6 +3396,39 @@ mod tests {
         plain.set_selection(Selection::caret(vec![0], 0));
         assert!(!plain.resize_table_column(30));
         assert!(!plain.reset_table_column_widths());
+    }
+
+    #[test]
+    fn insert_blocks_after_is_one_undoable_edit() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![
+                ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("before", None)]),
+                ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("after", None)]),
+            ],
+        });
+        let nodes = vec![
+            ProseMirrorNode {
+                node_type: "heading".to_owned(),
+                attrs: Some(json!({ "level": 1 })),
+                content: Some(vec![ProseMirrorNode::text_node("Title", None)]),
+                marks: None,
+                text: None,
+            },
+            ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("Body", None)]),
+        ];
+        assert!(!editor.insert_blocks_after(5, nodes.clone()));
+        assert!(!editor.insert_blocks_after(0, Vec::new()));
+        assert!(editor.insert_blocks_after(0, nodes));
+        assert_eq!(editor.doc().content.len(), 4);
+        assert_eq!(editor.doc().content[1].node_type, "heading");
+        assert_eq!(editor.doc().content[2].node_type, "paragraph");
+        assert_eq!(editor.doc().content[3].inline_text(), "after");
+        assert_eq!(editor.selection().path, vec![1, 0]);
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content.len(), 2);
+        assert!(editor.redo());
+        assert_eq!(editor.doc().content.len(), 4);
     }
 
     #[test]
