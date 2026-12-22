@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import androidx.compose.ui.graphics.toArgb
 
 /**
  * Home-screen widget: quick access to Enclave without opening the app.
@@ -50,6 +51,13 @@ class EnclaveWidget : AppWidgetProvider() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         views.setOnClickPendingIntent(R.id.widget_capture, capture)
+        // Follow the selected accent (preset or custom) without touching the
+        // vault: the preference is device-local and readable while locked.
+        views.setInt(
+            R.id.widget_capture,
+            "setBackgroundColor",
+            legacyWidgetAccent(context).toArgb(),
+        )
 
         return views
     }

@@ -186,6 +186,7 @@ object AppPrefs {
     fun setAccent(context: Context, value: Accent) {
         accent = value
         prefs(context).edit().putString(KEY_ACCENT, value.id).apply()
+        com.enclave.app.WidgetCacheBridge.requestRefresh()
     }
 
     fun setCustomAccent(context: Context, value: Color) {
@@ -195,6 +196,7 @@ object AppPrefs {
             .putString(KEY_ACCENT, Accent.CUSTOM.id)
             .putInt(KEY_CUSTOM_ACCENT, value.toArgb())
             .apply()
+        com.enclave.app.WidgetCacheBridge.requestRefresh()
     }
 
     fun setAuthMode(context: Context, mode: AuthMode) {

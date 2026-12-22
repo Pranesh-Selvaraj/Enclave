@@ -57,7 +57,10 @@ private fun NoteListContent(
     val bg = DayNightColorProvider(day = Color(0xFFFAF7F1), night = Color(0xFF201C17))
     val fg = DayNightColorProvider(day = Color(0xFF211D17), night = Color(0xFFECE7DF))
     val muted = DayNightColorProvider(day = Color(0xFF6E6557), night = Color(0xFFA39B90))
-    val accent = DayNightColorProvider(day = Color(0xFF6B5CE7), night = Color(0xFF8B7CF6))
+    // Follows the accent chosen in Settings (preset or custom), read from
+    // device-local prefs so it works while the vault is locked.
+    val accentColors = widgetAccentColors(context)
+    val accent = DayNightColorProvider(day = accentColors.day, night = accentColors.night)
     Column(
         modifier = GlanceModifier
             .fillMaxSize()

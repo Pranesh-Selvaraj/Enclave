@@ -31,9 +31,13 @@ import androidx.glance.text.TextStyle
 class QuickCaptureWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideGlanceSafely("QuickCaptureWidget", id) {
+            val accentColors = widgetAccentColors(context)
             provideContent {
-                val accent = DayNightColorProvider(day = Color(0xFF6B5CE7), night = Color(0xFF8B7CF6))
-                val onAccent = DayNightColorProvider(day = Color.White, night = Color.White)
+                val accent = DayNightColorProvider(day = accentColors.day, night = accentColors.night)
+                val onAccent = DayNightColorProvider(
+                    day = widgetOnAccent(accentColors.day),
+                    night = widgetOnAccent(accentColors.night),
+                )
                 Box(
                     modifier = GlanceModifier
                         .fillMaxSize()
