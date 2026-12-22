@@ -218,7 +218,9 @@ remote provider you explicitly consent to.
 - **Privacy:** questions, retrieved excerpts and page titles go only to the
   configured endpoint. Prompts, answers and keys are never logged. Locking
   clears the key and the panel state; the settings live in vault settings
-  (device-local today).
+  (device-local today). The Android app has a matching opt-in **AI** screen
+  (settings, model fetching, encrypted-vault indexing and streaming Ask with
+  clickable sources).
 
 ## Whiteboard
 

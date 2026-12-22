@@ -154,6 +154,7 @@ fun HomeScreen(
     onOpenSync: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTrash: () -> Unit,
+    onOpenAi: () -> Unit,
     onNewTemplate: () -> Unit,
     onLock: () -> Unit,
 ) {
@@ -449,6 +450,15 @@ fun HomeScreen(
                     onClick = {
                         scope.launch { drawerState.close() }
                         onOpenSync()
+                    },
+                )
+                DrawerRow(
+                    label = "AI",
+                    icon = Icons.Filled.Face,
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onOpenAi()
                     },
                 )
                 DrawerRow(
