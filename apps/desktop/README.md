@@ -73,12 +73,12 @@ cargo test --manifest-path apps/desktop/Cargo.toml
 cargo clippy --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
 ```
 
-There are 95 tests (94 unit + 1 smoke): the direct core path (create vault →
+There are 96 tests (95 unit + 1 smoke): the direct core path (create vault →
 create document → list), the worker lifecycle
 (create/unlock/list/lock/save/load/rename), appearance/sync/template
 persistence, encrypted backup/restore, LAN network start/stop, the headless
-editor engine, a 2,000-block engine/frame latency budget and a headless render
-of the canonical fixture. The engine tests cover
+editor engine (including find/replace), a 2,000-block engine/frame latency
+budget and a headless render of the canonical fixture. The engine tests cover
 the canonical ProseMirror fixture
 (`core/core-db/tests/fixtures/block-schema-v1.json`), text insertion/deletion,
 paragraph merges, block splitting (including new list/task items), list wrapping/type-switching, empty-list-item Backspace, list nesting/outdenting, headings, marks, task toggles, table-cell edits/navigation, table insertion, row/column changes, AccessKit labels, undo/redo, unknown nodes/attributes and JSON round-trips.

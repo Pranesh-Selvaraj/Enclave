@@ -298,9 +298,9 @@ palette; it is not itself persisted as a setting.
 Press **Ctrl/Cmd+K** or select **Search** (or **Command** in the footer). The
 palette debounces full-text search as you type, matching page titles, body text
 (with a snippet) and tags. With an empty query it lists recent pages. It also
-lists matching actions: new page, new folder, search, graph view, trash,
-settings, light/dark theme, keyboard shortcuts and lock. Use **Up/Down**,
-**Enter** and **Esc**.
+lists matching actions: new page, new folder, find in page, graph view, sync
+devices, trash, settings, light/dark theme, keyboard shortcuts and lock. Use
+**Up/Down**, **Enter** and **Esc**.
 
 ## Document editing
 
@@ -357,6 +357,12 @@ engine. The canonical document shape is
   each.
 - **Images** currently render as placeholders; attachment storage and upload
   are not implemented.
+- **Find & replace:** press **Ctrl/Cmd+F** or choose **Find & replace…** from
+  the page ⋯ menu. Matching is non-overlapping across every text block
+  (headings, paragraphs, code, callouts, lists, quotes and table cells), with a
+  **Case sensitive** option, a match count and context snippet, **Previous** /
+  **Next** navigation, **Replace** for the current match and **Replace all** as
+  a single undo step. **Esc** or **Close** dismisses the dialog.
 - **Saving:** edits autosave after roughly 700 ms of inactivity. **Ctrl/Cmd+S**
   saves immediately, and locking or switching notes flushes pending edits.
 - **Undo/redo** are the arrow buttons in the toolbar, **Ctrl/Cmd+Z** and
@@ -371,7 +377,7 @@ engine. The canonical document shape is
 | Tab | Move to the next table cell; otherwise nest a list item |
 | Shift+Tab | Move to the previous table cell; otherwise outdent a list item |
 | Ctrl/Cmd+N | Create a note |
-| Ctrl/Cmd+F | Focus search |
+| Ctrl/Cmd+F | Find and replace in the open page |
 | Ctrl/Cmd+L | Save and lock the vault |
 | Ctrl/Cmd+B | Collapse or expand the sidebar |
 | Ctrl/Cmd+K | Open the command palette |

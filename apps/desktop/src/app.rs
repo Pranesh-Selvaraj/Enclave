@@ -12,7 +12,7 @@ use crate::core_worker::{
     SyncPeerInfo, SyncStatusInfo, TagSummary, UpdateStatusInfo, UserTemplateInfo,
 };
 use crate::editor::{
-    Editor, NodePath, ProseMirrorDoc, ProseMirrorMark, ProseMirrorNode, Selection,
+    Editor, FindMatch, NodePath, ProseMirrorDoc, ProseMirrorMark, ProseMirrorNode, Selection,
 };
 
 /// Semantic colors for the custom-painted chrome, so the sidebar, cards and
@@ -214,7 +214,12 @@ pub struct EnclaveApp {
     split_pending_focus: Option<NodePath>,
     split_error: Option<String>,
     split_ratio: f32,
-    search_focus_pending: bool,
+    find_open: bool,
+    find_query: String,
+    find_replace: String,
+    find_case_sensitive: bool,
+    find_index: usize,
+    find_focus_pending: bool,
     search_last_edit: Option<Instant>,
     search_sent: String,
     archived: Vec<NoteSummary>,
@@ -390,7 +395,12 @@ impl EnclaveApp {
             split_pending_focus: None,
             split_error: None,
             split_ratio: 0.5,
-            search_focus_pending: false,
+            find_open: false,
+            find_query: String::new(),
+            find_replace: String::new(),
+            find_case_sensitive: false,
+            find_index: 0,
+            find_focus_pending: false,
             search_last_edit: None,
             search_sent: String::new(),
             archived: Vec::new(),
@@ -739,6 +749,17 @@ impl EnclaveApp {
         self.page_icon.clear();
         self.page_cover.clear();
         self.meta_open = false;
+        self.templates.clear();
+        self.new_note_user_template = None;
+        self.save_template_open = false;
+        self.save_template_name.clear();
+        self.save_template_json = None;
+        self.find_open = false;
+        self.find_query.clear();
+        self.find_replace.clear();
+        self.find_case_sensitive = false;
+        self.find_index = 0;
+        self.find_focus_pending = false;
         self.whiteboard_mode = false;
         self.whiteboard.clear();
         self.whiteboard_dirty = false;
@@ -807,6 +828,8 @@ impl EnclaveApp {
         }
         self.graph_open = false;
         self.markdown_open = false;
+        self.find_open = false;
+        self.find_index = 0;
         self.markdown_error = None;
         self.markdown_copied = false;
         self.bookmark_modal = None;
@@ -1143,7 +1166,7 @@ impl EnclaveApp {
         let actions = [
             (PaletteItem::NewNote, "New page"),
             (PaletteItem::NewFolder, "New folder"),
-            (PaletteItem::Search, "Search pages"),
+            (PaletteItem::FindInPage, "Find in page"),
             (PaletteItem::Graph, "Graph view"),
             (PaletteItem::SyncDevices, "Sync devices"),
             (PaletteItem::ToggleArchive, archive_label),
@@ -1172,7 +1195,7 @@ impl EnclaveApp {
                 self.new_folder_open = true;
                 self.new_folder_name.clear();
             }
-            PaletteItem::Search => self.search_focus_pending = true,
+            PaletteItem::FindInPage => self.open_find(),
             PaletteItem::Graph => self.open_graph(),
             PaletteItem::SyncDevices => self.open_sync(),
             PaletteItem::ToggleArchive => {
@@ -2889,7 +2912,7 @@ impl EnclaveApp {
                         &[
                             ("Ctrl/Cmd+K", "Command palette and search"),
                             ("Ctrl/Cmd+N", "Create a page"),
-                            ("Ctrl/Cmd+F", "Focus search"),
+                            ("Ctrl/Cmd+F", "Find and replace in the open page"),
                             ("Ctrl/Cmd+B", "Collapse or expand the sidebar"),
                         ],
                     ),
@@ -2944,6 +2967,251 @@ impl EnclaveApp {
             });
         if close || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.shortcuts_open = false;
+        }
+    }
+
+    fn open_find(&mut self) {
+        if self.whiteboard_mode || self.editor.is_none() {
+            return;
+        }
+        self.find_open = true;
+        self.find_focus_pending = true;
+        self.find_index = 0;
+        self.focus_find_match();
+    }
+
+    fn find_matches(&self) -> Vec<FindMatch> {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.find_matches(&self.find_query, self.find_case_sensitive))
+            .unwrap_or_default()
+    }
+
+    fn find_match_snippet(&self, found: &FindMatch) -> Option<String> {
+        let editor = self.editor.as_ref()?;
+        let node = editor.doc().node(&found.path)?;
+        let chars: Vec<char> = node.inline_text().chars().collect();
+        let start = found.start.min(chars.len());
+        let end = found.end.min(chars.len());
+        let from = start.saturating_sub(18);
+        let to = (end + 24).min(chars.len());
+        let mut snippet = String::new();
+        if from > 0 {
+            snippet.push('…');
+        }
+        snippet.extend(&chars[from..start]);
+        snippet.push('[');
+        snippet.extend(&chars[start..end]);
+        snippet.push(']');
+        snippet.extend(&chars[end..to]);
+        if to < chars.len() {
+            snippet.push('…');
+        }
+        Some(snippet)
+    }
+
+    fn focus_find_match(&mut self) {
+        let matches = self.find_matches();
+        if matches.is_empty() {
+            return;
+        }
+        let index = self.find_index.min(matches.len() - 1);
+        self.find_index = index;
+        let found = matches[index].clone();
+        if let Some(editor) = self.editor.as_mut() {
+            editor.set_selection(Selection::range(found.path.clone(), found.start, found.end));
+        }
+        self.pending_focus = Some(found.path);
+    }
+
+    fn find_step(&mut self, forward: bool) {
+        let count = self.find_matches().len();
+        if count == 0 {
+            self.find_index = 0;
+            return;
+        }
+        self.find_index = if forward {
+            (self.find_index + 1) % count
+        } else {
+            (self.find_index + count - 1) % count
+        };
+        self.focus_find_match();
+    }
+
+    fn replace_current_match(&mut self) {
+        let matches = self.find_matches();
+        if matches.is_empty() {
+            return;
+        }
+        let index = self.find_index.min(matches.len() - 1);
+        let found = matches[index].clone();
+        let replacement = self.find_replace.clone();
+        let changed = if let Some(editor) = self.editor.as_mut() {
+            editor.set_selection(Selection::range(found.path.clone(), found.start, found.end));
+            editor.replace_range(found.path.clone(), found.start, found.end, &replacement)
+        } else {
+            false
+        };
+        if changed {
+            self.pending_focus = Some(found.path);
+            self.mark_dirty();
+            self.find_index = index;
+            self.focus_find_match();
+        }
+    }
+
+    fn replace_all_matches(&mut self) {
+        let query = self.find_query.clone();
+        let replacement = self.find_replace.clone();
+        let case_sensitive = self.find_case_sensitive;
+        let result = if let Some(editor) = self.editor.as_mut() {
+            let count = editor.replace_all(&query, &replacement, case_sensitive);
+            (count, editor.selection().path.clone())
+        } else {
+            return;
+        };
+        let (count, path) = result;
+        if count > 0 {
+            self.pending_focus = Some(path);
+            self.mark_dirty();
+            self.find_index = 0;
+            self.focus_find_match();
+            self.notice = Some((
+                format!(
+                    "Replaced {count} match{}",
+                    if count == 1 { "" } else { "es" }
+                ),
+                Instant::now(),
+            ));
+        }
+    }
+
+    fn find_ui(&mut self, ctx: &egui::Context) {
+        if !self.find_open {
+            return;
+        }
+        if self.whiteboard_mode || self.editor.is_none() {
+            self.find_open = false;
+            return;
+        }
+        let matches = self.find_matches();
+        if self.find_index >= matches.len() && !matches.is_empty() {
+            self.find_index = 0;
+        }
+        let mut close = false;
+        let mut next = false;
+        let mut previous = false;
+        let mut replace_one = false;
+        let mut replace_all = false;
+        let mut query_changed = false;
+        egui::Window::new("Find & replace")
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 28.0))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(440.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Find");
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.find_query)
+                            .hint_text("Find in page")
+                            .desired_width(240.0),
+                    );
+                    if self.find_focus_pending {
+                        response.request_focus();
+                        self.find_focus_pending = false;
+                    }
+                    if response.changed() {
+                        query_changed = true;
+                    }
+                    if response.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    {
+                        next = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Replace");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.find_replace)
+                            .hint_text("Replace with")
+                            .desired_width(240.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(&mut self.find_case_sensitive, "Case sensitive")
+                        .changed()
+                    {
+                        query_changed = true;
+                    }
+                    let status = if self.find_query.is_empty() {
+                        "Type to search this page.".to_owned()
+                    } else if matches.is_empty() {
+                        "No matches".to_owned()
+                    } else {
+                        format!("{} of {} matches", self.find_index + 1, matches.len())
+                    };
+                    ui.label(egui::RichText::new(status).size(11.0).color(ui.muted()));
+                });
+                if let Some(found) = matches.get(self.find_index) {
+                    if let Some(snippet) = self.find_match_snippet(found) {
+                        ui.label(egui::RichText::new(snippet).size(10.5).color(ui.faint()));
+                    }
+                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!matches.is_empty(), egui::Button::new("Previous"))
+                        .clicked()
+                    {
+                        previous = true;
+                    }
+                    if ui
+                        .add_enabled(!matches.is_empty(), egui::Button::new("Next"))
+                        .clicked()
+                    {
+                        next = true;
+                    }
+                    ui.separator();
+                    if ui
+                        .add_enabled(!matches.is_empty(), egui::Button::new("Replace"))
+                        .clicked()
+                    {
+                        replace_one = true;
+                    }
+                    if ui
+                        .add_enabled(!matches.is_empty(), egui::Button::new("Replace all"))
+                        .clicked()
+                    {
+                        replace_all = true;
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if query_changed {
+            self.find_index = 0;
+            self.focus_find_match();
+        }
+        if previous {
+            self.find_step(false);
+        }
+        if next {
+            self.find_step(true);
+        }
+        if replace_one {
+            self.replace_current_match();
+        }
+        if replace_all {
+            self.replace_all_matches();
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if close {
+            self.find_open = false;
+            self.find_focus_pending = false;
         }
     }
 
@@ -6216,6 +6484,13 @@ impl EnclaveApp {
                     ui.close();
                 }
                 if ui
+                    .add_enabled(!self.whiteboard_mode, egui::Button::new("Find & replace…"))
+                    .clicked()
+                {
+                    self.open_find();
+                    ui.close();
+                }
+                if ui
                     .button(if self.split_open {
                         "Close split view"
                     } else {
@@ -7938,6 +8213,7 @@ impl EnclaveApp {
         self.sync_ui(ui.ctx());
         self.restore_ui(ui.ctx());
         self.save_template_ui(ui.ctx());
+        self.find_ui(ui.ctx());
         self.shortcuts_ui(ui.ctx());
 
         if let Some(id) = self.pending_delete.clone() {
@@ -8068,7 +8344,7 @@ impl eframe::App for EnclaveApp {
                     self.open_composer();
                 }
                 if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::F)) {
-                    self.search_focus_pending = true;
+                    self.open_find();
                 }
                 if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::L)) {
                     self.lock_now();
@@ -8450,7 +8726,7 @@ impl NoteSort {
 enum PaletteItem {
     NewNote,
     NewFolder,
-    Search,
+    FindInPage,
     Graph,
     SyncDevices,
     ToggleArchive,
@@ -8931,7 +9207,7 @@ fn home_empty_ui(ui: &mut egui::Ui) {
                 for tip in [
                     "Ctrl/Cmd+K   Command palette & search",
                     "Ctrl/Cmd+N   New page",
-                    "Ctrl/Cmd+F   Focus search",
+                    "Ctrl/Cmd+F   Find & replace in page",
                     "Ctrl/Cmd+S   Save now",
                 ] {
                     ui.label(

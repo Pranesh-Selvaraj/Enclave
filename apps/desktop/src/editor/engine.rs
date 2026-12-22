@@ -11,6 +11,15 @@ use crate::editor::selection::Selection;
 
 const MAX_HISTORY: usize = 100;
 
+/// One text match in the document, addressed by block path and char offsets in
+/// the block's flattened inline text (the same coordinates editing commands use).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindMatch {
+    pub path: NodePath,
+    pub start: usize,
+    pub end: usize,
+}
+
 #[derive(Debug, Clone)]
 struct Snapshot {
     doc: ProseMirrorDoc,
@@ -112,6 +121,49 @@ impl Editor {
         } else {
             false
         }
+    }
+
+    /// Every non-overlapping match of `query` in document order. Matching runs
+    /// against each text block's flattened inline text so the returned char
+    /// offsets can be passed straight to `set_selection`/`replace_range`.
+    pub fn find_matches(&self, query: &str, case_sensitive: bool) -> Vec<FindMatch> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let needle: Vec<char> = query.chars().collect();
+        let mut matches = Vec::new();
+        let mut path = Vec::new();
+        for (index, node) in self.doc.content.iter().enumerate() {
+            path.push(index);
+            collect_find_matches(node, &mut path, &needle, case_sensitive, &mut matches);
+            path.pop();
+        }
+        matches
+    }
+
+    /// Replace every match in one undoable step. Edits are applied back to
+    /// front so earlier offsets in the same block stay valid.
+    pub fn replace_all(&mut self, query: &str, replacement: &str, case_sensitive: bool) -> usize {
+        let matches = self.find_matches(query, case_sensitive);
+        if matches.is_empty() {
+            return 0;
+        }
+        let before = self.snapshot();
+        let previous_selection = self.selection.clone();
+        let mut replaced = 0;
+        for found in matches.into_iter().rev() {
+            self.selection = Selection::range(found.path, found.start, found.end);
+            if self.insert_text_inner(replacement) {
+                replaced += 1;
+            }
+        }
+        self.selection = previous_selection;
+        if replaced == 0 {
+            self.clamp_selection();
+            return 0;
+        }
+        self.finish_edit(before);
+        replaced
     }
 
     pub fn delete_backward(&mut self) -> bool {
@@ -1752,6 +1804,61 @@ enum InlinePiece {
     Atom(ProseMirrorNode),
 }
 
+fn searchable_chars(block: &ProseMirrorNode) -> Vec<char> {
+    let mut chars = Vec::new();
+    for piece in flatten_inline(block) {
+        match piece {
+            InlinePiece::Text { text, .. } => chars.extend(text.chars()),
+            InlinePiece::Atom(node) => chars.push(if node.node_type == "hardBreak" {
+                '\n'
+            } else {
+                '\u{fffc}'
+            }),
+        }
+    }
+    chars
+}
+
+fn collect_find_matches(
+    node: &ProseMirrorNode,
+    path: &mut NodePath,
+    needle: &[char],
+    case_sensitive: bool,
+    out: &mut Vec<FindMatch>,
+) {
+    if node.is_text_block() {
+        let haystack = searchable_chars(node);
+        let mut index = 0;
+        while index + needle.len() <= haystack.len() {
+            let matched = (0..needle.len()).all(|offset| {
+                let left = haystack[index + offset];
+                let right = needle[offset];
+                if case_sensitive {
+                    left == right
+                } else {
+                    left.to_lowercase().eq(right.to_lowercase())
+                }
+            });
+            if matched {
+                out.push(FindMatch {
+                    path: path.clone(),
+                    start: index,
+                    end: index + needle.len(),
+                });
+                index += needle.len();
+            } else {
+                index += 1;
+            }
+        }
+        return;
+    }
+    for (child_index, child) in node.children().iter().enumerate() {
+        path.push(child_index);
+        collect_find_matches(child, path, needle, case_sensitive, out);
+        path.pop();
+    }
+}
+
 fn flatten_inline(block: &ProseMirrorNode) -> Vec<InlinePiece> {
     if let Some(text) = &block.text {
         return if text.is_empty() {
@@ -2874,6 +2981,57 @@ mod tests {
             per_edit < std::time::Duration::from_millis(20),
             "2,000-block edit took {per_edit:?}"
         );
+    }
+
+    #[test]
+    fn finds_matches_across_blocks_and_replaces_all_in_one_undo_step() {
+        let mut editor = Editor::from_json_str(
+            r#"{"type":"doc","content":[
+                {"type":"paragraph","content":[{"type":"text","text":"Hello world, hello you."}]},
+                {"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"Say hello again"}]}]}]},
+                {"type":"paragraph","content":[{"type":"text","text":"HELLO there"}]}
+            ]}"#,
+        )
+        .expect("doc");
+        let matches = editor.find_matches("hello", false);
+        assert_eq!(matches.len(), 4);
+        assert_eq!(matches[0].path, vec![0]);
+        assert_eq!((matches[0].start, matches[0].end), (0, 5));
+        assert_eq!(matches[1].path, vec![0]);
+        assert_eq!((matches[1].start, matches[1].end), (13, 18));
+        assert_eq!(matches[2].path, vec![1, 0, 0]);
+        assert_eq!(matches[3].path, vec![2]);
+
+        assert_eq!(editor.find_matches("hello", true).len(), 2);
+        assert!(editor.find_matches("", false).is_empty());
+        assert!(editor.find_matches("missing", false).is_empty());
+
+        let original = editor.to_json_string();
+        assert_eq!(editor.replace_all("hello", "hi", false), 4);
+        let text: Vec<String> = editor
+            .doc()
+            .content
+            .iter()
+            .map(|node| match node.node_type.as_str() {
+                "paragraph" => node.inline_text(),
+                "bulletList" => node
+                    .children()
+                    .first()
+                    .and_then(|item| item.children().first())
+                    .map(|paragraph| paragraph.inline_text())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            })
+            .collect();
+        assert_eq!(text[0], "hi world, hi you.");
+        assert_eq!(text[1], "Say hi again");
+        assert_eq!(text[2], "hi there");
+
+        assert!(editor.undo(), "replace-all is one undo step");
+        assert_eq!(editor.to_json_string(), original);
+        assert!(editor.redo());
+        assert_eq!(editor.find_matches("hello", false).len(), 0);
+        assert_eq!(editor.find_matches("hi", false).len(), 4);
     }
 
     #[test]
