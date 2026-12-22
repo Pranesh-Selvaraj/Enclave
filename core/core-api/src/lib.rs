@@ -48,13 +48,21 @@ pub mod ffi;
 const DB_FILENAME: &str = "enclave.db";
 const KEY_FILENAME: &str = "vault.key";
 
-/// Self-contained backup container (issue #185): magic line, u32-le key-file
-/// length, the password-wrapped `vault.key` bytes, then the raw SQLCipher
-/// database. Legacy DB-only backups (no magic) remain readable with the
-/// recovery phrase.
+/// Self-contained backup containers: v2 (issue #185) carries magic, u32-le
+/// key-file length, the password-wrapped `vault.key` bytes, then the raw
+/// SQLCipher database. v3 (ADR 0017 amendment) adds an encrypted attachment
+/// pack so file attachments travel with the backup without exposing their
+/// names or bytes. Legacy DB-only backups (no magic) and v2 containers remain
+/// readable with the password or recovery phrase.
 const BACKUP_MAGIC: &[u8] = b"ENCLAVEBK2\n";
+const BACKUP_MAGIC_V3: &[u8] = b"ENCLAVEBK3\n";
 const BACKUP_PREFIX_LEN: usize = BACKUP_MAGIC.len() + 4;
 const MAX_BACKUP_KEY_BYTES: usize = 1024 * 1024;
+const MAX_BACKUP_ATTACHMENT_FILES: usize = 10_000;
+const BACKUP_ATTACHMENT_NONCE_LEN: usize = 24;
+const BACKUP_ATTACHMENT_TAG_LEN: usize = 16;
+const BACKUP_ATTACHMENTS_SALT: &[u8] = b"enclave-backup-attachments-v1";
+const BACKUP_ATTACHMENTS_INFO: &[u8] = b"backup-attachments-key-v1";
 /// Total bytes allowed across all local attachment files for one vault.
 const MAX_ATTACHMENTS_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -960,8 +968,17 @@ impl EnclaveCore {
             }
         };
         let _ = std::fs::remove_file(&snapshot);
+        let sync_key = self
+            .sync_key
+            .lock()
+            .map_err(|_| poisoned())?
+            .ok_or(CoreError::VaultLocked)?;
+        let pack_key = backup_attachments_key(&sync_key);
+        let files = collect_attachment_files(&self.app_dir.join("attachments"))?;
+        let plain_pack = encode_attachment_pack(&files);
+        let encrypted_pack = encrypt_attachment_pack(&pack_key, &plain_pack)?;
         let key_blob = self.load_vault_key().unwrap_or_default();
-        let container = encode_backup(&key_blob, &db_bytes);
+        let container = encode_backup(&key_blob, &db_bytes, &encrypted_pack);
         let dest = exports_dir.join(format!("enclave-backup-{stamp}.enclave"));
         std::fs::write(&dest, container).map_err(io_err)?;
         Ok(dest.to_string_lossy().to_string())
@@ -997,22 +1014,61 @@ impl EnclaveCore {
     /// validated on a temp copy first with the derived key, then the live
     /// vault is locked and its files are replaced; the core ends locked.
     pub async fn restore_vault(&self, secret: &str, backup: &[u8]) -> CoreResult<()> {
-        let (key_blob, db_bytes) = parse_backup(backup)?;
-        let key = if let Some(key_blob) = key_blob {
+        let parsed = parse_backup(backup)?;
+        let key = if let Some(key_blob) = parsed.key_blob {
             key_from_backup_secret(secret, key_blob)?
         } else {
             self.key_from_secret(secret)?
         };
 
         let restore_dir = self.app_dir.join("restore");
+        let _ = std::fs::remove_dir_all(&restore_dir);
         std::fs::create_dir_all(&restore_dir).map_err(io_err)?;
         let staged = restore_dir.join("restore.db");
-        std::fs::write(&staged, db_bytes).map_err(io_err)?;
+        std::fs::write(&staged, parsed.db_bytes).map_err(io_err)?;
+
+        // A v3 container carries the backup's attachment pack. Decrypt and
+        // stage it (or an empty attachments directory) before touching the
+        // live vault, so corruption fails closed.
+        let staged_attachments = if let Some(pack) = parsed.attachment_pack {
+            let pack_key = backup_attachments_key(&core_network::crypto::derive_sync_key(&key));
+            let plain = match decrypt_attachment_pack(&pack_key, pack) {
+                Ok(plain) => plain,
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&restore_dir);
+                    return Err(error);
+                }
+            };
+            let entries = match parse_attachment_pack(&plain) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&restore_dir);
+                    return Err(error);
+                }
+            };
+            let dir = restore_dir.join("attachments");
+            let staged = (|| -> CoreResult<()> {
+                std::fs::create_dir_all(&dir).map_err(io_err)?;
+                for entry in &entries {
+                    let doc_dir = dir.join(entry.document_id);
+                    std::fs::create_dir_all(&doc_dir).map_err(io_err)?;
+                    std::fs::write(doc_dir.join(entry.filename), entry.bytes).map_err(io_err)?;
+                }
+                Ok(())
+            })();
+            if let Err(error) = staged {
+                let _ = std::fs::remove_dir_all(&restore_dir);
+                return Err(error);
+            }
+            Some(dir)
+        } else {
+            None
+        };
 
         let check = match core_db::open_vault(&staged, &key) {
             Ok(conn) => conn,
             Err(_) => {
-                let _ = std::fs::remove_file(&staged);
+                let _ = std::fs::remove_dir_all(&restore_dir);
                 return Err(CoreError::InvalidInput(
                     "That backup does not open with that password or recovery phrase — it belongs to a different vault".into(),
                 ));
@@ -1023,7 +1079,7 @@ impl EnclaveCore {
             .map_err(db_err)?;
         if version > core_db::SCHEMA_VERSION {
             drop(check);
-            let _ = std::fs::remove_file(&staged);
+            let _ = std::fs::remove_dir_all(&restore_dir);
             return Err(CoreError::InvalidInput(format!(
                 "That backup is from a newer Enclave (vault schema v{version}) — update the app first"
             )));
@@ -1038,11 +1094,33 @@ impl EnclaveCore {
         // database; SQLCipher would refuse the mismatched WAL.
         let _ = std::fs::remove_file(self.app_dir.join(format!("{DB_FILENAME}-wal")));
         let _ = std::fs::remove_file(self.app_dir.join(format!("{DB_FILENAME}-shm")));
-        let _ = std::fs::remove_dir(&restore_dir);
+        // A v3 backup replaces the local attachment folder with its pack;
+        // v2 and legacy DB-only backups leave existing attachments untouched.
+        if let Some(staged_attachments) = staged_attachments {
+            let live = self.app_dir.join("attachments");
+            let previous = self.app_dir.join("attachments.restore-old");
+            let _ = std::fs::remove_dir_all(&previous);
+            let had_live = live.exists();
+            if had_live {
+                if let Err(error) = std::fs::rename(&live, &previous) {
+                    let _ = std::fs::remove_dir_all(&restore_dir);
+                    return Err(io_err(error));
+                }
+            }
+            if let Err(error) = std::fs::rename(&staged_attachments, &live) {
+                if had_live {
+                    let _ = std::fs::rename(&previous, &live);
+                }
+                let _ = std::fs::remove_dir_all(&restore_dir);
+                return Err(io_err(error));
+            }
+            let _ = std::fs::remove_dir_all(&previous);
+        }
+        let _ = std::fs::remove_dir_all(&restore_dir);
         // A container carries the backup's password-wrapped key file; write it
         // so the restored vault can be unlocked with that password. Legacy
         // DB-only backups leave the existing key file untouched.
-        if let Some(key_blob) = key_blob {
+        if let Some(key_blob) = parsed.key_blob {
             if !key_blob.is_empty() {
                 self.store_vault_key(key_blob)?;
             }
@@ -1364,25 +1442,109 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
-/// Build the self-contained backup container: magic, u32-le key length,
-/// wrapped key-file bytes, then the raw database.
-fn encode_backup(key_blob: &[u8], db_bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(BACKUP_PREFIX_LEN + key_blob.len() + db_bytes.len());
-    out.extend_from_slice(BACKUP_MAGIC);
+/// Build the v3 self-contained backup container: magic, u32-le key length,
+/// wrapped key-file bytes, u64-le database length, raw database, then a
+/// u64-le length-prefixed encrypted attachment pack.
+fn encode_backup(key_blob: &[u8], db_bytes: &[u8], attachment_pack: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        BACKUP_PREFIX_LEN + key_blob.len() + 8 + db_bytes.len() + 8 + attachment_pack.len(),
+    );
+    out.extend_from_slice(BACKUP_MAGIC_V3);
     out.extend_from_slice(&(key_blob.len() as u32).to_le_bytes());
     out.extend_from_slice(key_blob);
+    out.extend_from_slice(&(db_bytes.len() as u64).to_le_bytes());
     out.extend_from_slice(db_bytes);
+    out.extend_from_slice(&(attachment_pack.len() as u64).to_le_bytes());
+    out.extend_from_slice(attachment_pack);
     out
 }
 
-/// Split a backup into `(key_blob, db_bytes)`. A legacy DB-only file returns
-/// `(None, file)` unchanged; a container must be structurally valid.
-fn parse_backup(backup: &[u8]) -> CoreResult<(Option<&[u8]>, &[u8])> {
+struct ParsedBackup<'a> {
+    key_blob: Option<&'a [u8]>,
+    db_bytes: &'a [u8],
+    attachment_pack: Option<&'a [u8]>,
+}
+
+fn take_backup_bytes<'a>(
+    data: &'a [u8],
+    pos: &mut usize,
+    len: usize,
+    error: &str,
+) -> CoreResult<&'a [u8]> {
+    let end = pos
+        .checked_add(len)
+        .filter(|end| *end <= data.len())
+        .ok_or_else(|| CoreError::InvalidInput(error.to_owned()))?;
+    let slice = &data[*pos..end];
+    *pos = end;
+    Ok(slice)
+}
+
+fn parse_backup_v3(data: &[u8]) -> CoreResult<ParsedBackup<'_>> {
+    let malformed = || CoreError::InvalidInput("The backup container is malformed".into());
+    let mut pos = 0;
+    let key_len_bytes = take_backup_bytes(data, &mut pos, 4, "The backup container is truncated")?;
+    let key_len = u32::from_le_bytes(key_len_bytes.try_into().expect("4 bytes")) as usize;
+    if key_len > MAX_BACKUP_KEY_BYTES {
+        return Err(malformed());
+    }
+    let key_blob = take_backup_bytes(data, &mut pos, key_len, "The backup container is malformed")?;
+    let db_len_bytes = take_backup_bytes(data, &mut pos, 8, "The backup container is truncated")?;
+    let db_len = u64::from_le_bytes(db_len_bytes.try_into().expect("8 bytes"));
+    let db_len = usize::try_from(db_len).map_err(|_| malformed())?;
+    if db_len == 0 {
+        return Err(CoreError::InvalidInput(
+            "The backup container contains no vault database".into(),
+        ));
+    }
+    let db_bytes = take_backup_bytes(data, &mut pos, db_len, "The backup container is truncated")?;
+    let pack_len_bytes = take_backup_bytes(data, &mut pos, 8, "The backup container is truncated")?;
+    let pack_len = u64::from_le_bytes(pack_len_bytes.try_into().expect("8 bytes"));
+    let pack_len = usize::try_from(pack_len).map_err(|_| malformed())?;
+    // Four-byte file count, then up to 399 bytes of lengths/ids/names per
+    // file, plus the attachment limit, nonce and AEAD tag.
+    let max_pack_len = MAX_ATTACHMENTS_TOTAL_BYTES
+        .saturating_add(MAX_BACKUP_ATTACHMENT_FILES as u64 * 400)
+        .saturating_add((4 + BACKUP_ATTACHMENT_NONCE_LEN + BACKUP_ATTACHMENT_TAG_LEN) as u64);
+    if pack_len < BACKUP_ATTACHMENT_NONCE_LEN + BACKUP_ATTACHMENT_TAG_LEN + 4
+        || u64::try_from(pack_len).unwrap_or(u64::MAX) > max_pack_len
+    {
+        return Err(malformed());
+    }
+    let attachment_pack = take_backup_bytes(
+        data,
+        &mut pos,
+        pack_len,
+        "The backup container is truncated",
+    )?;
+    if pos != data.len() {
+        return Err(CoreError::InvalidInput(
+            "The backup container has trailing bytes".into(),
+        ));
+    }
+    Ok(ParsedBackup {
+        key_blob: Some(key_blob),
+        db_bytes,
+        attachment_pack: Some(attachment_pack),
+    })
+}
+
+/// Split a backup into its key file, database bytes and optional encrypted
+/// attachment pack. A legacy DB-only file returns no key and no attachment
+/// pack; v2 containers return a key and database only.
+fn parse_backup(backup: &[u8]) -> CoreResult<ParsedBackup<'_>> {
     if backup.is_empty() {
         return Err(CoreError::InvalidInput("The backup file is empty".into()));
     }
+    if let Some(data) = backup.strip_prefix(BACKUP_MAGIC_V3) {
+        return parse_backup_v3(data);
+    }
     let Some(rest) = backup.strip_prefix(BACKUP_MAGIC) else {
-        return Ok((None, backup));
+        return Ok(ParsedBackup {
+            key_blob: None,
+            db_bytes: backup,
+            attachment_pack: None,
+        });
     };
     if rest.len() < 4 {
         return Err(CoreError::InvalidInput(
@@ -1402,7 +1564,221 @@ fn parse_backup(backup: &[u8]) -> CoreResult<(Option<&[u8]>, &[u8])> {
             "The backup container contains no vault database".into(),
         ));
     }
-    Ok((Some(key_blob), db_bytes))
+    Ok(ParsedBackup {
+        key_blob: Some(key_blob),
+        db_bytes,
+        attachment_pack: None,
+    })
+}
+
+fn backup_attachments_key(sync_key: &[u8; 32]) -> [u8; 32] {
+    core_network::crypto::derive_key(sync_key, BACKUP_ATTACHMENTS_SALT, BACKUP_ATTACHMENTS_INFO)
+}
+
+struct OwnedBackupAttachment {
+    document_id: String,
+    filename: String,
+    bytes: Vec<u8>,
+}
+
+fn is_safe_attachment_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
+}
+
+fn collect_attachment_files(root: &Path) -> CoreResult<Vec<OwnedBackupAttachment>> {
+    let mut files = Vec::new();
+    if !root.exists() {
+        return Ok(files);
+    }
+    let mut doc_entries: Vec<_> = std::fs::read_dir(root)
+        .map_err(io_err)?
+        .flatten()
+        .filter_map(|entry| {
+            let file_type = entry.file_type().ok()?;
+            file_type.is_dir().then(|| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    entry.path(),
+                )
+            })
+        })
+        .collect();
+    doc_entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut total = 0u64;
+    for (document_id, doc_dir) in doc_entries {
+        if !is_safe_storage_id(&document_id) {
+            continue;
+        }
+        let mut file_entries: Vec<_> = std::fs::read_dir(&doc_dir)
+            .map_err(io_err)?
+            .flatten()
+            .filter_map(|entry| {
+                let file_type = entry.file_type().ok()?;
+                file_type.is_file().then(|| {
+                    (
+                        entry.file_name().to_string_lossy().into_owned(),
+                        entry.path(),
+                    )
+                })
+            })
+            .collect();
+        file_entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (filename, path) in file_entries {
+            if !is_safe_attachment_filename(&filename) {
+                continue;
+            }
+            let meta = std::fs::symlink_metadata(&path).map_err(io_err)?;
+            total = total.saturating_add(meta.len());
+            if total > MAX_ATTACHMENTS_TOTAL_BYTES {
+                return Err(CoreError::InvalidInput(
+                    "Vault attachments exceed the 512 MiB backup limit".into(),
+                ));
+            }
+            if files.len() >= MAX_BACKUP_ATTACHMENT_FILES {
+                return Err(CoreError::InvalidInput(
+                    "Vault attachments exceed the backup file-count limit".into(),
+                ));
+            }
+            let bytes = std::fs::read(&path).map_err(io_err)?;
+            files.push(OwnedBackupAttachment {
+                document_id: document_id.clone(),
+                filename,
+                bytes,
+            });
+        }
+    }
+    Ok(files)
+}
+
+fn encode_attachment_pack(files: &[OwnedBackupAttachment]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    for file in files {
+        out.extend_from_slice(&(file.document_id.len() as u32).to_le_bytes());
+        out.extend_from_slice(file.document_id.as_bytes());
+        out.extend_from_slice(&(file.filename.len() as u32).to_le_bytes());
+        out.extend_from_slice(file.filename.as_bytes());
+        out.extend_from_slice(&(file.bytes.len() as u64).to_le_bytes());
+        out.extend_from_slice(&file.bytes);
+    }
+    out
+}
+
+struct AttachmentPackEntry<'a> {
+    document_id: &'a str,
+    filename: &'a str,
+    bytes: &'a [u8],
+}
+
+fn parse_attachment_pack(pack: &[u8]) -> CoreResult<Vec<AttachmentPackEntry<'_>>> {
+    let malformed = || CoreError::InvalidInput("The backup attachment pack is malformed".into());
+    let mut pos = 0;
+    let count_bytes =
+        take_backup_bytes(pack, &mut pos, 4, "The backup attachment pack is truncated")?;
+    let count = u32::from_le_bytes(count_bytes.try_into().expect("4 bytes")) as usize;
+    if count > MAX_BACKUP_ATTACHMENT_FILES {
+        return Err(malformed());
+    }
+    let mut entries = Vec::with_capacity(count);
+    let mut total = 0u64;
+    for _ in 0..count {
+        let doc_len = u32::from_le_bytes(
+            take_backup_bytes(pack, &mut pos, 4, "The backup attachment pack is truncated")?
+                .try_into()
+                .expect("4 bytes"),
+        ) as usize;
+        if doc_len == 0 || doc_len > 128 {
+            return Err(malformed());
+        }
+        let doc_bytes = take_backup_bytes(
+            pack,
+            &mut pos,
+            doc_len,
+            "The backup attachment pack is truncated",
+        )?;
+        let document_id = std::str::from_utf8(doc_bytes).map_err(|_| malformed())?;
+        if !is_safe_storage_id(document_id) {
+            return Err(malformed());
+        }
+        let name_len = u32::from_le_bytes(
+            take_backup_bytes(pack, &mut pos, 4, "The backup attachment pack is truncated")?
+                .try_into()
+                .expect("4 bytes"),
+        ) as usize;
+        if name_len == 0 || name_len > 255 {
+            return Err(malformed());
+        }
+        let name_bytes = take_backup_bytes(
+            pack,
+            &mut pos,
+            name_len,
+            "The backup attachment pack is truncated",
+        )?;
+        let filename = std::str::from_utf8(name_bytes).map_err(|_| malformed())?;
+        if !is_safe_attachment_filename(filename) {
+            return Err(malformed());
+        }
+        let len_bytes =
+            take_backup_bytes(pack, &mut pos, 8, "The backup attachment pack is truncated")?;
+        let data_len = u64::from_le_bytes(len_bytes.try_into().expect("8 bytes"));
+        total = total.saturating_add(data_len);
+        if total > MAX_ATTACHMENTS_TOTAL_BYTES {
+            return Err(CoreError::InvalidInput(
+                "The backup attachment pack exceeds the 512 MiB limit".into(),
+            ));
+        }
+        let data_len = usize::try_from(data_len).map_err(|_| malformed())?;
+        let bytes = take_backup_bytes(
+            pack,
+            &mut pos,
+            data_len,
+            "The backup attachment pack is truncated",
+        )?;
+        entries.push(AttachmentPackEntry {
+            document_id,
+            filename,
+            bytes,
+        });
+    }
+    if pos != pack.len() {
+        return Err(malformed());
+    }
+    Ok(entries)
+}
+
+fn encrypt_attachment_pack(pack_key: &[u8; 32], plaintext: &[u8]) -> CoreResult<Vec<u8>> {
+    let mut nonce = [0u8; BACKUP_ATTACHMENT_NONCE_LEN];
+    {
+        use rand::RngCore as _;
+        rand::rng().fill_bytes(&mut nonce);
+    }
+    let encrypted = core_network::crypto::encrypt(pack_key, &nonce, plaintext)
+        .map_err(CoreError::InvalidInput)?;
+    let mut out = Vec::with_capacity(BACKUP_ATTACHMENT_NONCE_LEN + encrypted.len());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&encrypted);
+    Ok(out)
+}
+
+fn decrypt_attachment_pack(pack_key: &[u8; 32], blob: &[u8]) -> CoreResult<Vec<u8>> {
+    if blob.len() < BACKUP_ATTACHMENT_NONCE_LEN + BACKUP_ATTACHMENT_TAG_LEN {
+        return Err(CoreError::InvalidInput(
+            "The backup attachment pack is truncated".into(),
+        ));
+    }
+    let (nonce_bytes, ciphertext) = blob.split_at(BACKUP_ATTACHMENT_NONCE_LEN);
+    let nonce: [u8; BACKUP_ATTACHMENT_NONCE_LEN] = nonce_bytes.try_into().expect("24 bytes");
+    core_network::crypto::decrypt(pack_key, &nonce, ciphertext).map_err(|_| {
+        CoreError::InvalidInput(
+            "The backup's attachments could not be decrypted — the file is corrupt or tampered"
+                .into(),
+        )
+    })
 }
 
 /// Derive the database key for a self-contained backup: a recovery phrase
@@ -1939,7 +2315,7 @@ mod tests {
             "backup names carry the container extension: {backup_path}"
         );
         let backup = std::fs::read(&backup_path).unwrap();
-        assert!(backup.starts_with(b"ENCLAVEBK2\n"), "container magic");
+        assert!(backup.starts_with(b"ENCLAVEBK3\n"), "container magic");
         // Sanity: a container is not a raw SQLCipher file.
         assert!(!backup.starts_with(b"SQLite format 3\0"));
 
@@ -1988,10 +2364,14 @@ mod tests {
         let other_db = {
             let other_backup_path = other.backup_vault().unwrap();
             let bytes = std::fs::read(&other_backup_path).unwrap();
-            let (_, db) = parse_backup(&bytes).unwrap();
-            db.to_vec()
+            parse_backup(&bytes).unwrap().db_bytes.to_vec()
         };
-        let mixed = encode_backup(parse_backup(&backup).unwrap().0.unwrap(), &other_db);
+        let source_parsed = parse_backup(&backup).unwrap();
+        let mixed = encode_backup(
+            source_parsed.key_blob.unwrap(),
+            &other_db,
+            source_parsed.attachment_pack.unwrap(),
+        );
         let mixed_dir = tempfile::tempdir().unwrap();
         let mixed_core = EnclaveCore::new(mixed_dir.path());
         let mixed_err = mixed_core
@@ -2001,7 +2381,7 @@ mod tests {
         assert!(matches!(mixed_err, CoreError::InvalidInput(_)));
 
         // A legacy DB-only backup still restores with the recovery phrase.
-        let legacy_db = parse_backup(&backup).unwrap().1.to_vec();
+        let legacy_db = parse_backup(&backup).unwrap().db_bytes.to_vec();
         let legacy_dir = tempfile::tempdir().unwrap();
         let legacy = EnclaveCore::new(legacy_dir.path());
         legacy
@@ -2029,19 +2409,101 @@ mod tests {
         let _ = other_mnemonic;
     }
 
+    #[tokio::test]
+    async fn v3_backup_carries_encrypted_attachments_through_restore() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = EnclaveCore::new(source_dir.path());
+        source.create_vault("correct horse").unwrap();
+        let doc = source.create_document("With file").unwrap();
+        let saved = source
+            .save_attachment(&doc.id, "secret.txt", b"top secret attachment bytes")
+            .unwrap();
+        assert!(Path::new(&saved).exists());
+
+        let backup = std::fs::read(source.backup_vault().unwrap()).unwrap();
+        assert!(backup.starts_with(b"ENCLAVEBK3\n"), "v3 container magic");
+        assert!(
+            !backup
+                .windows(b"top secret attachment bytes".len())
+                .any(|window| window == b"top secret attachment bytes"),
+            "attachment bytes are encrypted in the backup"
+        );
+        assert!(
+            !backup
+                .windows(b"secret.txt".len())
+                .any(|window| window == b"secret.txt"),
+            "attachment names are encrypted in the backup"
+        );
+        assert!(parse_backup(&backup).unwrap().attachment_pack.is_some());
+
+        let fresh_dir = tempfile::tempdir().unwrap();
+        let fresh = EnclaveCore::new(fresh_dir.path());
+        fresh.restore_vault("correct horse", &backup).await.unwrap();
+        fresh.unlock_with_password("correct horse").unwrap();
+        let restored = fresh_dir.path().join("attachments").join(&doc.id);
+        assert_eq!(
+            std::fs::read(restored.join("secret.txt")).unwrap(),
+            b"top secret attachment bytes"
+        );
+
+        // Tampering with the encrypted pack fails closed before any swap.
+        let mut tampered = backup.clone();
+        *tampered.last_mut().unwrap() ^= 0xff;
+        let error = fresh
+            .restore_vault("correct horse", &tampered)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("could not be decrypted"));
+        assert!(
+            fresh.is_unlocked(),
+            "a refused restore leaves the live vault"
+        );
+        assert!(fresh.list_documents().is_ok());
+
+        // Restoring a v3 backup with no attachments clears stale files.
+        let empty_dir = tempfile::tempdir().unwrap();
+        let empty = EnclaveCore::new(empty_dir.path());
+        empty.create_vault("empty vault").unwrap();
+        let empty_backup = std::fs::read(empty.backup_vault().unwrap()).unwrap();
+        fresh
+            .restore_vault("empty vault", &empty_backup)
+            .await
+            .unwrap();
+        assert!(!restored.exists(), "stale attachment folders are replaced");
+    }
+
     #[test]
     fn backup_container_parsing_is_strict() {
         assert!(parse_backup(&[]).is_err());
         assert!(parse_backup(b"ENCLAVEBK2\n").is_err());
         assert!(parse_backup(b"ENCLAVEBK2\n\x05\x00\x00\x00abc").is_err());
         assert!(parse_backup(b"ENCLAVEBK2\n\x00\x00\x00\x00").is_err());
-        let ok = encode_backup(b"key", b"db");
-        let (key, db) = parse_backup(&ok).unwrap();
-        assert_eq!(key, Some(b"key".as_slice()));
-        assert_eq!(db, b"db");
+        assert!(parse_backup(b"ENCLAVEBK3\n").is_err());
+        assert!(parse_backup(b"ENCLAVEBK3\n\x03\x00\x00\x00key").is_err());
+        // A v2 container still parses, with no attachment pack.
+        let mut v2 = Vec::new();
+        v2.extend_from_slice(b"ENCLAVEBK2\n");
+        v2.extend_from_slice(&3u32.to_le_bytes());
+        v2.extend_from_slice(b"key");
+        v2.extend_from_slice(b"db");
+        let old = parse_backup(&v2).unwrap();
+        assert_eq!(old.key_blob, Some(b"key".as_slice()));
+        assert_eq!(old.db_bytes, b"db");
+        assert!(old.attachment_pack.is_none());
+
+        let pack = vec![0u8; 44];
+        let ok = encode_backup(b"key", b"db", &pack);
+        let parsed = parse_backup(&ok).unwrap();
+        assert_eq!(parsed.key_blob, Some(b"key".as_slice()));
+        assert_eq!(parsed.db_bytes, b"db");
+        assert_eq!(parsed.attachment_pack, Some(pack.as_slice()));
+        let mut trailing = ok.clone();
+        trailing.push(0);
+        assert!(parse_backup(&trailing).is_err());
         // Legacy DB-only files pass through unchanged.
-        let (key, db) = parse_backup(b"legacy encrypted database").unwrap();
-        assert!(key.is_none());
-        assert_eq!(db, b"legacy encrypted database");
+        let legacy = parse_backup(b"legacy encrypted database").unwrap();
+        assert!(legacy.key_blob.is_none());
+        assert!(legacy.attachment_pack.is_none());
+        assert_eq!(legacy.db_bytes, b"legacy encrypted database");
     }
 }
