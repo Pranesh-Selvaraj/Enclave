@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -109,6 +110,7 @@ private enum class PinStage { ENTER, CONFIRM, CONFIRMED }
 fun VaultScreen(notice: String? = null, onUnlocked: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val reduceMotion = Motion.reduceMotion(context)
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
 
@@ -321,7 +323,7 @@ fun VaultScreen(notice: String? = null, onUnlocked: () -> Unit) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Crossfade(
             targetState = mnemonic != null,
-            animationSpec = tween(durationMillis = 350),
+            animationSpec = tween(durationMillis = motionDuration(reduceMotion, 350)),
             label = "vault-content",
         ) { hasWords ->
             if (hasWords) {
@@ -678,13 +680,14 @@ private fun VaultGate(
     onForgot: () -> Unit,
     onAction: () -> Unit,
 ) {
+    val reduceMotion = Motion.reduceMotion(LocalContext.current)
     val density = LocalDensity.current
     val imePx = WindowInsets.ime.getBottom(density)
     val navPx = WindowInsets.navigationBars.getBottom(density)
     val imeExtraPx = (imePx - navPx).coerceAtLeast(0)
     val imeExtra by animateDpAsState(
         targetValue = with(density) { imeExtraPx.toDp() },
-        animationSpec = tween(durationMillis = 240),
+        animationSpec = tween(durationMillis = motionDuration(reduceMotion, 240)),
         label = "ime",
     )
     val imeVisible = imePx > 0
@@ -693,17 +696,17 @@ private fun VaultGate(
     LaunchedEffect(Unit) { appeared = true }
     val appear by animateFloatAsState(
         targetValue = if (appeared) 1f else 0f,
-        animationSpec = tween(durationMillis = 600),
+        animationSpec = tween(durationMillis = motionDuration(reduceMotion, 600)),
         label = "appear",
     )
     val formProgress by animateFloatAsState(
         targetValue = if (formVisible) 1f else 0f,
-        animationSpec = tween(durationMillis = 650),
+        animationSpec = tween(durationMillis = motionDuration(reduceMotion, 650)),
         label = "form-progress",
     )
     val logoWidth by animateDpAsState(
         targetValue = if (formVisible) 190.dp else 300.dp,
-        animationSpec = tween(durationMillis = 650),
+        animationSpec = tween(durationMillis = motionDuration(reduceMotion, 650)),
         label = "logo-width",
     )
     val primary = MaterialTheme.colorScheme.primary
@@ -713,7 +716,7 @@ private fun VaultGate(
 
     val keypadHeight by animateDpAsState(
         targetValue = if (keypadOpen) KEYPAD_HEIGHT else 0.dp,
-        animationSpec = tween(durationMillis = 300),
+        animationSpec = tween(durationMillis = motionDuration(reduceMotion, 300)),
         label = "keypad",
     )
 
@@ -810,14 +813,22 @@ private fun VaultGate(
                 }
                 AnimatedVisibility(
                     visible = formVisible,
-                    enter = fadeIn(tween(420, delayMillis = 80)) +
+                    enter = fadeIn(
+                        tween(
+                            motionDuration(reduceMotion, 420),
+                            delayMillis = if (reduceMotion) 0 else 80,
+                        ),
+                    ) +
                         expandVertically(
-                            animationSpec = tween(560, easing = FastOutSlowInEasing),
+                            animationSpec = tween(
+                                motionDuration(reduceMotion, 560),
+                                easing = FastOutSlowInEasing,
+                            ),
                             expandFrom = Alignment.Top,
                         ),
-                    exit = fadeOut(tween(150)) +
+                    exit = fadeOut(tween(motionDuration(reduceMotion, 150))) +
                         shrinkVertically(
-                            animationSpec = tween(300),
+                            animationSpec = tween(motionDuration(reduceMotion, 300)),
                             shrinkTowards = Alignment.Top,
                         ),
                 ) {
@@ -943,8 +954,8 @@ private fun VaultGate(
             ) {
                 AnimatedVisibility(
                     visible = note != null && formVisible && !keypadOpen && !imeVisible,
-                    enter = fadeIn(tween(300)),
-                    exit = fadeOut(tween(150)),
+                    enter = fadeIn(tween(motionDuration(reduceMotion, 300))),
+                    exit = fadeOut(tween(motionDuration(reduceMotion, 150))),
                 ) {
                     note?.let {
                         Text(
@@ -983,6 +994,7 @@ private fun VaultGate(
 @Composable
 private fun AuthSwitch(mode: AuthMode, onMode: (AuthMode) -> Unit) {
     val options = AuthMode.entries
+    val reduceMotion = Motion.reduceMotion(LocalContext.current)
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = CircleShape,
@@ -992,7 +1004,11 @@ private fun AuthSwitch(mode: AuthMode, onMode: (AuthMode) -> Unit) {
             val itemWidth = maxWidth / options.size
             val offset by animateDpAsState(
                 targetValue = itemWidth * mode.ordinal,
-                animationSpec = spring(dampingRatio = 0.82f, stiffness = 520f),
+                animationSpec = if (reduceMotion) {
+                    tween(durationMillis = 0)
+                } else {
+                    spring(dampingRatio = 0.82f, stiffness = 520f)
+                },
                 label = "auth-mode",
             )
             Box(
@@ -1102,6 +1118,7 @@ private fun KeypadKey(
     description: String? = null,
     onClick: () -> Unit,
 ) {
+    val view = LocalView.current
     Box(
         modifier = Modifier
             .size(72.dp)
@@ -1113,7 +1130,15 @@ private fun KeypadKey(
                     Modifier.semantics { contentDescription = description }
                 },
             )
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled) {
+                if (enabled) {
+                    Motion.tick(
+                        view,
+                        if (description == "Confirm PIN") HapticKind.Confirm else HapticKind.Key,
+                    )
+                    onClick()
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Text(

@@ -1131,11 +1131,12 @@ private fun HomeSurface(pressed: androidx.compose.runtime.State<Boolean>, conten
     // the scrim, which is one persistent layer and pure GPU interpolation.
     //
     // Set this to true for the old blurred look; it is the one line to change.
+    val reduceMotion = Motion.reduceMotion(LocalContext.current)
     val useBlur = false
     val blurred = pressed.value
     val scale by animateFloatAsState(
         targetValue = if (blurred) 0.98f else 1f,
-        animationSpec = tween(170, easing = FastOutSlowInEasing),
+        animationSpec = tween(motionDuration(reduceMotion, 170), easing = FastOutSlowInEasing),
         label = "home-scale",
     )
     Box(
@@ -1159,10 +1160,11 @@ private fun HomeSurface(pressed: androidx.compose.runtime.State<Boolean>, conten
 @Composable
 private fun Scrim(visible: androidx.compose.runtime.State<Boolean>, onDismiss: () -> Unit) {
     val open = visible.value
+    val reduceMotion = Motion.reduceMotion(LocalContext.current)
     BackHandler(enabled = open) { onDismiss() }
     val alpha by animateFloatAsState(
         targetValue = if (open) 0.6f else 0f,
-        animationSpec = tween(110),
+        animationSpec = tween(motionDuration(reduceMotion, 110)),
         label = "create-scrim",
     )
     // The pointer handler is attached only while the stack is open. A
@@ -1318,6 +1320,7 @@ private fun CreateStack(
 ) {
     val isOpen = open.value
     val defaultKind = default.kind
+    val reduceMotion = Motion.reduceMotion(LocalContext.current)
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.End,
@@ -1331,13 +1334,19 @@ private fun CreateStack(
             enter = scaleIn(
                 initialScale = 0.45f,
                 transformOrigin = TransformOrigin(1f, 1f),
-                animationSpec = tween(120, easing = FastOutSlowInEasing),
-            ) + fadeIn(tween(70)),
+                animationSpec = tween(
+                    motionDuration(reduceMotion, 120),
+                    easing = FastOutSlowInEasing,
+                ),
+            ) + fadeIn(tween(motionDuration(reduceMotion, 70))),
             exit = scaleOut(
                 targetScale = 0.45f,
                 transformOrigin = TransformOrigin(1f, 1f),
-                animationSpec = tween(90, easing = FastOutLinearInEasing),
-            ) + fadeOut(tween(70)),
+                animationSpec = tween(
+                    motionDuration(reduceMotion, 90),
+                    easing = FastOutLinearInEasing,
+                ),
+            ) + fadeOut(tween(motionDuration(reduceMotion, 70))),
         ) {
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             CreateKind.entries.forEach { kind ->
@@ -1401,7 +1410,8 @@ private fun CreateStack(
                 AnimatedContent(
                     targetState = isOpen,
                     transitionSpec = {
-                        fadeIn(tween(90)) togetherWith fadeOut(tween(70))
+                        fadeIn(tween(motionDuration(reduceMotion, 90))) togetherWith
+                            fadeOut(tween(motionDuration(reduceMotion, 70)))
                     },
                     label = "create-glyph",
                 ) { isOpen ->

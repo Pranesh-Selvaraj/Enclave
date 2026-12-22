@@ -238,6 +238,22 @@ fun SettingsScreen(
                     sheet = SettingsSheet.PAGE_WIDTH
                 }
             }
+            item {
+                SettingsToggle(
+                    title = "Haptic feedback",
+                    subtitle = "Ticks on PIN keypad keys and task toggles.",
+                    checked = AppPrefs.hapticsEnabled,
+                    onCheckedChange = { AppPrefs.setHapticsEnabled(context, it) },
+                )
+            }
+            item {
+                SettingsToggle(
+                    title = "Reduce motion",
+                    subtitle = "Skips gate, home and editor transitions. Also follows the system animation setting.",
+                    checked = AppPrefs.reduceMotion,
+                    onCheckedChange = { AppPrefs.setReduceMotion(context, it) },
+                )
+            }
 
             item { SectionTitle("Notes") }
             item {
@@ -849,6 +865,32 @@ private fun parseHexColor(value: String): Color? {
 }
 
 private fun Color.toHex(): String = String.format(Locale.US, "#%06X", 0xFFFFFF and toArgb())
+
+@Composable
+private fun SettingsToggle(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = checked, onCheckedChange = onCheckedChange)
+        }
+    }
+}
 
 @Composable
 private fun SectionTitle(text: String) {
