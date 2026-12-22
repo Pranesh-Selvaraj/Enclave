@@ -376,6 +376,11 @@ engine. The canonical document shape is
   survives HTML export. PDFs, arbitrary files, other image formats and
   external attachment storage are not implemented; remote/path sources render
   as a placeholder with their alt text.
+- **Markdown paste:** pasting multi-line Markdown (headings, lists, tasks,
+  tables, quotes, code fences, marks, images) into a top-level paragraph
+  converts it into blocks as one undoable edit; the split view uses the same
+  path. A single line pasted inline (for example `**bold**`) stays literal
+  text; use the Markdown source dialog for single-line syntax.
 - **Find & replace:** press **Ctrl/Cmd+F** or choose **Find & replace…** from
   the page ⋯ menu. Matching is non-overlapping across every text block
   (headings, paragraphs, code, callouts, lists, quotes and table cells), with a

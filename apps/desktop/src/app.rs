@@ -1570,7 +1570,7 @@ impl EnclaveApp {
         for action in actions {
             changed |= match action {
                 EditorAction::Replace { path, text } => {
-                    let changed = replace_text(editor, &path, &text);
+                    let changed = replace_text_or_markdown_paste(editor, &path, &text);
                     self.slash = slash_state(editor, &path);
                     // An input rule can wrap the paragraph in a list, which
                     // moves the text widget to a nested path; follow it so the
@@ -6638,7 +6638,7 @@ impl EnclaveApp {
         for action in actions {
             changed |= match action {
                 EditorAction::Replace { path, text } => {
-                    let changed = replace_text(editor, &path, &text);
+                    let changed = replace_text_or_markdown_paste(editor, &path, &text);
                     if changed
                         && editor.doc().node(&path).is_some_and(|node| {
                             matches!(
@@ -11860,6 +11860,24 @@ fn input_rule(text: &str) -> Option<InputRule> {
 /// The view reports a whole new string; replace only the changed span so marks
 /// outside it survive. Newlines are not valid inside a paragraph, so they are
 /// folded to spaces; code blocks keep them.
+/// Replace a block's text, converting a multi-line paste into blocks when the
+/// caret is in a top-level paragraph. Input rules still run on plain typing.
+fn replace_text_or_markdown_paste(editor: &mut Editor, path: &NodePath, next: &str) -> bool {
+    if path.len() == 1
+        && next.contains('\n')
+        && editor
+            .doc()
+            .node(path)
+            .is_some_and(|node| node.node_type == "paragraph")
+    {
+        let parsed = crate::markdown::from_markdown(next);
+        if editor.replace_block_with_blocks(path[0], parsed.content) {
+            return true;
+        }
+    }
+    replace_text(editor, path, next)
+}
+
 fn replace_text(editor: &mut Editor, path: &NodePath, next: &str) -> bool {
     let Some(node) = editor.doc().node(path) else {
         return false;
@@ -13740,6 +13758,36 @@ mod tests {
             .expect("paragraph")
             .inline_text()
             .contains('\n'));
+    }
+
+    #[test]
+    fn markdown_paste_converts_a_paragraph_into_blocks_and_undoes_once() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("before", None),
+            ])],
+        });
+        let pasted = "# Heading\n\n- [x] done\n\nSome **bold** text";
+        assert!(replace_text_or_markdown_paste(
+            &mut editor,
+            &vec![0],
+            pasted
+        ));
+        let doc = editor.doc();
+        assert_eq!(doc.content.len(), 3);
+        assert_eq!(doc.content[0].node_type, "heading");
+        assert_eq!(doc.content[1].node_type, "taskList");
+        assert_eq!(doc.content[2].node_type, "paragraph");
+        assert!(doc.content[2].children().iter().any(|child| child
+            .marks
+            .as_ref()
+            .is_some_and(|marks| marks.iter().any(|mark| mark.mark_type == "bold"))));
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content.len(), 1);
+        assert_eq!(editor.doc().content[0].inline_text(), "before");
+        assert!(editor.redo());
+        assert_eq!(editor.doc().content.len(), 3);
     }
 
     #[test]

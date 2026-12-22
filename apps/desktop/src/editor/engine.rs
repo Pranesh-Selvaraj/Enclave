@@ -1081,6 +1081,37 @@ impl Editor {
         true
     }
 
+    /// Replace one top-level block with a sequence of blocks in a single undo
+    /// step. Used by Markdown paste, where a paragraph becomes headings,
+    /// lists or multiple paragraphs.
+    pub fn replace_block_with_blocks(&mut self, index: usize, nodes: Vec<ProseMirrorNode>) -> bool {
+        if index >= self.doc.content.len() || nodes.is_empty() {
+            return false;
+        }
+        let candidate = ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: nodes.clone(),
+        };
+        if candidate.validate().is_err() {
+            return false;
+        }
+        let before = self.snapshot();
+        self.doc
+            .content
+            .splice(index..=index, nodes.iter().cloned());
+        let selection_path = first_text_block_path(&nodes)
+            .map(|relative| {
+                let mut path = vec![index];
+                path.extend(relative);
+                path
+            })
+            .or_else(|| first_text_block_path(&self.doc.content))
+            .unwrap_or_else(|| vec![index.min(self.doc.content.len().saturating_sub(1))]);
+        self.selection = Selection::caret(selection_path, 0);
+        self.finish_edit(before);
+        true
+    }
+
     /// Move the top-level block containing the caret one position up or down.
     pub fn move_block(&mut self, up: bool) -> bool {
         let Some(index) = self.selection.path.first().copied() else {
