@@ -1,0 +1,186 @@
+name: Desktop release
+
+# Builds, signs and attaches the native Rust desktop installers for Linux,
+# Windows and macOS (#241). The asset names follow the suffixes the updater in
+# core-api selects per platform: .AppImage (Linux), .exe (Windows NSIS) and
+# .dmg (macOS). Signing uses the same Ed25519 release key as Android.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update || true
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libssl-dev
+
+      - name: Core tests
+        run: cargo test --locked --manifest-path core/Cargo.toml
+
+      - name: Desktop tests
+        run: cargo test --locked --manifest-path apps/desktop/Cargo.toml
+
+      - name: Desktop lint and format
+        run: |
+          cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
+          cargo fmt --manifest-path apps/desktop/Cargo.toml --check
+
+      - name: Release pre-flight (tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: bash scripts/release-check.sh "${GITHUB_REF_NAME}"
+
+  build:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            artifact: desktop-linux
+          - os: windows-2022
+            artifact: desktop-windows
+          - os: macos-14
+            artifact: desktop-macos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install Linux system deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update || true
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libssl-dev
+
+      - name: Build release binary
+        run: cargo build --locked --release --manifest-path apps/desktop/Cargo.toml
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            version=$(grep -m1 '^version' apps/desktop/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+            echo "VERSION=${version}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Package Linux AppImage + .deb
+        if: runner.os == 'Linux'
+        run: bash scripts/package-desktop-linux.sh
+        env:
+          OUT_DIR: dist/desktop-linux
+
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        run: choco install nsis -y --no-progress
+
+      - name: Package Windows installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist/desktop-windows
+          cd apps/desktop
+          makensis \
+            "/DVERSION=${VERSION}" \
+            "/DBIN=$(cygpath -w target/release/enclave-desktop.exe)" \
+            "/DOUTFILE=$(cygpath -w ../../dist/desktop-windows/Enclave-${VERSION}-windows-x86_64-setup.exe)" \
+            installer/enclave.nsi
+
+      - name: Package macOS .app + .dmg
+        if: runner.os == 'macOS'
+        run: bash scripts/package-desktop-macos.sh
+        env:
+          OUT_DIR: dist/desktop-macos
+          VERSION: ${{ env.VERSION }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: desktop-*
+          path: dist
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh dist
+
+      - name: Sign artifacts for the updater
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error::UPDATE_SIGNING_KEY is not set — refusing to publish unsigned assets"
+            exit 1
+          fi
+          mapfile -d '' files < <(find dist -maxdepth 1 -type f -print0 | sort -z)
+          test "${#files[@]}" -gt 0
+          node scripts/sign-release.mjs --sums dist/SHA256SUMS "${files[@]}"
+
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v ver="$version" '
+            $0 ~ "^## \\[" ver "\\]" { found=1; next }
+            found && /^## \\[/ { exit }
+            found { print }
+          ' CHANGELOG.md | sed '/./,$!d' > release-notes.md
+          test -s release-notes.md
+
+      - name: Attach desktop installers + signatures to the release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: |
+            dist/*.AppImage
+            dist/*.AppImage.sig
+            dist/*.deb
+            dist/*.deb.sig
+            dist/*.exe
+            dist/*.exe.sig
+            dist/*.dmg
+            dist/*.dmg.sig
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sig
+          body_path: release-notes.md
