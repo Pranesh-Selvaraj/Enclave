@@ -39,7 +39,7 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **84 core tests · 128 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
+| **85 core tests · 128 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
@@ -103,7 +103,7 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 
 - One encrypted vault per install, created with a password and a 12-word recovery phrase shown once.
 - Unlock with the password or, if it is forgotten, reset it from the gate using the 12-word recovery phrase; a self-contained backup carries the password-wrapped key file so a fresh install restores with the backup's password, and the 12-word recovery phrase always works; legacy database-only backups still restore with the recovery phrase.
-- Auto-lock and manual lock on both apps; encrypted self-contained backup (`enclave-backup-*.enclave`: SQLCipher snapshot + password-wrapped key file) and restore are in both apps (desktop takes a backup path or the OS-native Open dialog in Settings → Vault).
+- Auto-lock and manual lock on both apps; encrypted self-contained backup (`enclave-backup-*.enclave`: SQLCipher snapshot + password-wrapped key file + encrypted attachment pack) and restore are in both apps (desktop takes a backup path or the OS-native Open dialog in Settings → Vault).
 - No account, no Enclave server, no telemetry. The app works fully offline.
 
 ### Notes and knowledge
@@ -123,7 +123,7 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 - Tables with headers, cell editing, row/column operations and configurable column widths (Wider/Narrower/Reset in the Table menu, stored as Tiptap `colwidth` on cells).
 - Code blocks with a language picker; the language round-trips through Markdown fences and HTML export.
 - Embedded PNG, JPEG, GIF and WebP images on desktop (up to 2 MB, chosen via slash/insert **Image**, page ⋯ **Insert image…**, page ⋯ **Paste image from clipboard**, or dropped onto the window) stored inline in the encrypted page block so they render offline and sync with the document; unsupported formats drop as attachments.
-- File attachments on desktop (any file up to 25 MB, via slash/insert **File attachment**, page ⋯ **Attach file…**, or dropped onto the window) copied into the vault's per-page attachments folder and opened with the system app. Total attachment storage is capped at 512 MiB per vault, permanent page deletion removes its attachment folder (trash/archive keeps it), and exports rewrite vault paths relative to `attachments/<page id>/<name>`; attachment bytes are local to the device until sync v4.
+- File attachments on desktop (any file up to 25 MB, via slash/insert **File attachment**, page ⋯ **Attach file…**, or dropped onto the window) copied into the vault's per-page attachments folder and opened with the system app. Total attachment storage is capped at 512 MiB per vault, permanent page deletion removes its attachment folder (trash/archive keeps it), and exports rewrite vault paths relative to `attachments/<page id>/<name>`; backups carry attachment names and bytes in an encrypted pack, while cross-device transfer waits on sync v4.
 - Slash commands, bubble formatting menu, block drag handles and block menu (desktop).
 - Markdown source toggle, Markdown and self-contained HTML export (clipboard, `.md`/`.html` or **Save .md/.html as…**), Markdown drop-import, and OS-native Open/Save dialogs on desktop (XDG desktop portal on Linux, native dialogs on Windows/macOS) for Markdown import, images, attachments, restore and Save-as, with a built-in in-app browser as fallback; encrypted whole-vault backup and restore on both apps (Android SAF picker, desktop Settings → Vault with both native and in-app pickers). OS-native menus are still planned.
 - Find and replace in the open page on desktop (case-sensitive toggle, match count/snippet, previous/next, replace and one-step replace all).
@@ -221,7 +221,7 @@ Every page toggles between **Paper** (documents) and **Whiteboard** (infinite ca
 | Database and linked database | Typed rows with table/kanban/list/gallery/timeline views |
 | Template | Start from a checklist, meeting notes, project plan, journal, book notes or a saved user template (desktop and Android) |
 
-Embedded PNG, JPEG, GIF and WebP images render inline on desktop; file attachments and video links show cards with **Open**, and unsupported image formats (such as SVG) attach as files. Cross-device attachment transfer and backup inclusion remain part of sync v4 ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239), [#258](https://github.com/Pranesh-Selvaraj/Enclave/issues/258)), and inline video playback remains planned ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
+Embedded PNG, JPEG, GIF and WebP images render inline on desktop; file attachments and video links show cards with **Open**, and unsupported image formats (such as SVG) attach as files. Attachments travel inside encrypted backups; cross-device attachment transfer remains part of sync v4 ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239), [#258](https://github.com/Pranesh-Selvaraj/Enclave/issues/258)), and inline video playback remains planned ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
 
 Formatting lives on the selection: bold, italic, strike, inline code and links. The block handle duplicates, removes, cuts and copies blocks. Page links and backlinks connect the vault; typing `[[` completes `[[Title]]` inline links, and the outline panel tracks the current heading. `@` mentions are planned.
 

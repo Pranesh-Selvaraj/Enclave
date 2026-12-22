@@ -130,18 +130,22 @@ restored after unlock:
 - **Editor font:** Small, Default, Large or Extra large — scales body, heading,
   code and table text without resizing the surrounding chrome.
 - **Vault:** **Back up vault** writes an encrypted SQLCipher snapshot to
-  `exports/enclave-backup-<timestamp>.enclave`, a self-contained container: the
-  SQLCipher `VACUUM INTO` snapshot plus the password-wrapped `vault.key` (the
-  export folder is plaintext for Markdown/PNG exports, but both files inside the
-  backup stay encrypted). **Restore from backup…** takes a backup file path (or
-  **Browse…** opens the in-app `.enclave`/`.db`/`.sqlite` file browser), your
-  password or 12-word recovery phrase and a confirmation box; it validates the
-  snapshot on a staging copy, locks the app, swaps the database atomically,
-  writes the container's key file after a successful swap (so a fresh install
-  can log in with the backup's password) and returns to the unlock gate. Legacy
-  database-only backups still restore with the recovery phrase. Backups are
-  capped at 512 MiB. **Browse…** opens the OS-native file dialog and
-  **In-app…** the built-in browser. See
+  `exports/enclave-backup-<timestamp>.enclave`, a self-contained v3 container:
+  the SQLCipher `VACUUM INTO` snapshot, the password-wrapped `vault.key`, and an
+  encrypted attachment pack (document ids, file names and bytes under a key
+  derived from the vault sync key), so nothing inside the backup is readable
+  without the password or recovery phrase. **Restore from backup…** takes a
+  backup file path (or **Browse…** opens the in-app `.enclave`/`.db`/`.sqlite`
+  file browser), your password or 12-word recovery phrase and a confirmation
+  box; it validates the snapshot (and decrypts/validates the attachment pack)
+  on a staging copy, locks the app, swaps the database atomically, replaces
+  the local attachments folder from the pack, writes the container's key file
+  after a successful swap (so a fresh install can log in with the backup's
+  password) and returns to the unlock gate. Legacy database-only and v2
+  backups still restore with the recovery phrase and leave existing
+  attachments untouched. Backups are capped at 512 MiB; attachments are bounded
+  by the 512 MiB / 10,000-file pack limits. **Browse…** opens the OS-native
+  file dialog and **In-app…** the built-in browser. See
   [ADR 0017](decisions/0017-self-contained-vault-backups.md).
 - **About:** product line, version, **Update channel** (**Stable** or **Beta
   (pre-releases)**), and **Check for updates**. The check is opt-in and
@@ -448,8 +452,8 @@ engine. The canonical document shape is
   absolute paths degrade to their basename) so host directories are not
   leaked. Total attachment storage is capped at 512 MiB per vault, and
   permanently deleting a page from Trash removes its attachment folder
-  (archiving keeps it so restore works). Attachment bytes stay on this device
-  until sync v4.
+  (archiving keeps it so restore works). Backups carry the attachments in an
+  encrypted pack; attachment bytes stay on this device until sync v4.
 - **Page links:** typing `[[` inside a paragraph opens a floating page picker
   filtered by page title. **Up/Down** choose, **Enter** or a click inserts
   `[[Title]] ` as one undoable edit with the caret after the link, and **Esc**
@@ -519,9 +523,9 @@ required before desktop can leave the preview state.
 
 The desktop is still missing the native editing-bar gate (real IME coverage,
 screen-reader and keyboard-only acceptance, and a real-UI 2,000-block latency
-pass — automated engine and headless-frame budgets exist), attachment sync
-and backup inclusion, OS-native menus, background sync notifications, bundled
-local AI inference and table merged cells.
+pass — automated engine and headless-frame budgets exist), attachment sync,
+OS-native menus, background sync notifications, bundled local AI inference and
+table merged cells.
 List-item mouse hit-testing needs a manual pass
 (#249). The release workflow builds and signs installers, but the tag cut is
 paused until versions, signing secrets and the Apple notarisation setup are in
