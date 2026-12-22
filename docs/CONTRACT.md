@@ -6,7 +6,7 @@ The **golden fixtures** are the executable half of this document. They are check
 
 | Surface | Owner | Version | Canonical fixture / guard |
 | --- | --- | --- | --- |
-| Vault / SQLite schema | `core-db` | **v1** | `vault_stamps_and_migrates_schema_version`, `vault_schema_contract_is_stable` |
+| Vault / SQLite schema | `core-db` | **v3** | `vault_stamps_and_migrates_schema_version`, `vault_schema_contract_is_stable` |
 | Block / document JSON | `core-db` / `core-api` | **v1** | `core-db/tests/fixtures/block-schema-v1.json` |
 | Sync protocol | `core-network` / `core-api` | **v3** | `core-network/tests/fixtures/*-v3.json`, `core-api/tests/fixtures/*-v3.json` |
 | App boundary | `core-api` | core semver | `core-api/src/ffi.rs`, generated Kotlin bindings; direct Rust dependency for desktop |
@@ -18,17 +18,17 @@ Operating rules, from ADR 0006:
 - **No per-app schemas.** An app must not invent document shapes, protocol frames or storage layouts; it consumes and produces what the core validates.
 - **Never silently reinterpret.** A version mismatch is refused with user-actionable guidance, not read as best-effort.
 
-## 1. Vault schema — v1
+## 1. Vault schema — v3
 
-`core-db::SCHEMA_VERSION` (currently `2`) is stored in SQLite's `PRAGMA user_version`, inside the encrypted database file, so any build can tell exactly how old a vault is.
+`core-db::SCHEMA_VERSION` (currently `3`) is stored in SQLite's `PRAGMA user_version`, inside the encrypted database file, so any build can tell exactly how old a vault is.
 
-Tables introduced in v1: `documents`, `blocks`, `folders`, `embeddings`, `blocks_fts` (FTS5) and `settings`. The `documents` columns are `id`, `title`, `created_at`, `updated_at`, `is_favorite`, `is_archived`, `rev`, `deleted_at`, `folder_id`; `rev` is the LWW clock for sync, `deleted_at` is a tombstone, `folder_id` is the parent folder (`NULL` = root). Schema v2 keeps these tables and columns unchanged; it rebuilds the derived FTS projection with spaces between adjacent block nodes so search tokenization and snippets respect paragraph boundaries ([ADR 0016](decisions/0016-search-index-is-a-rebuildable-projection.md)).
+Tables introduced in v1: `documents`, `blocks`, `folders`, `embeddings`, `blocks_fts` (FTS5) and `settings`. The `documents` columns are `id`, `title`, `created_at`, `updated_at`, `is_favorite`, `is_archived`, `rev`, `deleted_at`, `folder_id`; `rev` is the LWW clock for sync, `deleted_at` is a tombstone, `folder_id` is the parent folder (`NULL` = root). Schema v2 keeps those tables and columns unchanged and rebuilds the derived FTS projection with spaces between adjacent block nodes so search tokenization and snippets respect paragraph boundaries ([ADR 0016](decisions/0016-search-index-is-a-rebuildable-projection.md)). Schema v3 adds one nullable self-reference, `folders.parent_id` (`NULL` = top-level folder); older sync payloads without `parent_id` still parse, and deleting a parent promotes child folders to its parent instead of deleting them.
 
 Rules:
 
 - Opening a vault runs `migrate`: every step is guarded by its version and idempotent, ordered, and only ever moves forward. Existing migrations are never rewritten or renumbered.
-- A fresh vault is stamped with `SCHEMA_VERSION`; a vault from before versioning (`user_version = 0`) is migrated through v1 and v2 on open. A v1 vault receives the FTS rebuild on its first v2 open.
-- A vault written by a **newer** build is refused with `vault schema vN is newer than this build supports (v2) — update Enclave` — never half-read.
+- A fresh vault is stamped with `SCHEMA_VERSION`; a vault from before versioning (`user_version = 0`) is migrated through v1, v2 and v3 on open. A v1 vault receives the FTS rebuild on its first v2 open, and a v2 vault gains `folders.parent_id` on its first v3 open.
+- A vault written by a **newer** build is refused with `vault schema vN is newer than this build supports (v3) — update Enclave` — never half-read.
 - Columns are append-only within a version. Removing or renaming one requires a version bump and a migration.
 
 ## 2. Block / document JSON — v1
@@ -38,7 +38,7 @@ An editor document is ProseMirror/TipTap JSON stored in `blocks.content` (a JSON
 Rules:
 
 - Additive changes (a new node or mark that older builds can ignore) are compatible within v1; a breaking change needs a migration and a schema bump.
-- The version is declared by the fixture name and this document, not by a field inside each document. If a future change needs per-document versioning, it becomes part of vault schema v2.
+- The version is declared by the fixture name and this document, not by a field inside each document. If a future change needs per-document versioning, it becomes part of a future vault schema version.
 - Apps must produce and consume exactly this shape — the editors on desktop and Android are separate implementations of one document model.
 
 ## 3. Sync protocol — v3
@@ -122,11 +122,11 @@ The boundary is versioned with the core's semver: **additive changes within a co
 | --- | --- | --- | --- | --- |
 | Tauri app v1.15.0 (desktop + Android) | core 1.x | v3 | v1 | **Retired historical release.** Code and installers remain at the tag; not built from `main`. Vaults and fixtures remain the migration baseline. |
 | Tauri app v1.13.0–v1.14.0 | core 1.x | v3 | v1 | Historical releases; same schema/protocol. Kept for vault migration and compatibility evidence. |
-| Native Android `0.2.0-native` (`main`) | core 1.x | v3 | v2 (migrates v1) | In development, not released. Must open Tauri-created vaults; sync must be exercised against the Rust desktop and historical fixtures. |
-| Rust desktop (`main`, in development) | core 1.x | v3 now; v4 planned | v2 (migrates v1) | Direct Rust dependency on `core-api`; must pass the fixture, IME and accessibility gate before it ships. |
-| Anything released before v1.9.0 | — | no `v` field | unversioned, migrated through v1 and v2 on open | Cannot sync with current builds; refused with update guidance. |
+| Native Android `0.2.0-native` (`main`) | core 1.x | v3 | v3 (migrates v1/v2) | In development, not released. Must open Tauri-created vaults; sync must be exercised against the Rust desktop and historical fixtures. |
+| Rust desktop (`main`, in development) | core 1.x | v3 now; v4 planned | v3 (migrates v1/v2) | Direct Rust dependency on `core-api`; must pass the fixture, IME and accessibility gate before it ships. |
+| Anything released before v1.9.0 | — | no `v` field | unversioned, migrated through v1, v2 and v3 on open | Cannot sync with current builds; refused with update guidance. |
 
-The matrix is about **interoperation**, not feature parity. `main` builds only the two native apps; a Tauri v1.15.0 vault must still open in both. The v2 migration changes only the derived FTS projection and `user_version`; document tables/columns, block JSON v1 and sync protocol v3 are unchanged. The Tauri source is history, not a third build target.
+The matrix is about **interoperation**, not feature parity. `main` builds only the two native apps; a Tauri v1.15.0 vault must still open in both. The v2 migration changes only the derived FTS projection and `user_version`; the v3 migration adds `folders.parent_id` (optional on the wire). Document tables/columns, block JSON v1 and sync protocol v3 are otherwise unchanged. The Tauri source is history, not a third build target.
 
 ## Verifying the contract
 

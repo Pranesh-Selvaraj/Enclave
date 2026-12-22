@@ -88,6 +88,9 @@ pub struct Folder {
     pub id: String,
     pub name: String,
     pub created_at: String,
+    /// Parent folder id; None = top-level folder. Older sync payloads omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,7 +140,7 @@ fn set_cipher_pragmas(conn: &Connection, key: &[u8]) -> rusqlite::Result<()> {
 /// changes. The value lives in SQLite's `user_version`, so it travels with the
 /// encrypted database file and any build can tell exactly how old a vault is.
 /// Versions are never renumbered.
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -163,7 +166,8 @@ fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS folders (
             id           TEXT PRIMARY KEY,
             name         TEXT NOT NULL,
-            created_at   TEXT NOT NULL
+            created_at   TEXT NOT NULL,
+            parent_id    TEXT
         );
         CREATE TABLE IF NOT EXISTS embeddings (
             block_id    TEXT PRIMARY KEY,
@@ -250,6 +254,21 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         set_schema_version(conn, 2)
             .map_err(|e| format!("Failed to record vault schema v2: {e}"))?;
         version = 2;
+    }
+
+    // v3 adds nested folders: folders.parent_id references another folder id
+    // (NULL for top-level). Existing folders stay at the root.
+    if version < 3 {
+        ensure_column(
+            conn,
+            "folders",
+            "parent_id",
+            "ALTER TABLE folders ADD COLUMN parent_id TEXT",
+        )
+        .map_err(|e| format!("Failed to apply vault schema v3: {e}"))?;
+        set_schema_version(conn, 3)
+            .map_err(|e| format!("Failed to record vault schema v3: {e}"))?;
+        version = 3;
     }
 
     let _ = version;
@@ -860,13 +879,15 @@ pub fn insert_document(db: &Connection, doc: &Document) -> rusqlite::Result<()> 
 // whose folder_id it doesn't know simply shows it at the root.
 
 pub fn query_folders(db: &Connection) -> rusqlite::Result<Vec<Folder>> {
-    let mut stmt =
-        db.prepare("SELECT id, name, created_at FROM folders ORDER BY name COLLATE NOCASE")?;
+    let mut stmt = db.prepare(
+        "SELECT id, name, created_at, parent_id FROM folders ORDER BY name COLLATE NOCASE",
+    )?;
     let rows = stmt.query_map([], |r| {
         Ok(Folder {
             id: r.get(0)?,
             name: r.get(1)?,
             created_at: r.get(2)?,
+            parent_id: r.get(3)?,
         })
     })?;
     rows.collect()
@@ -874,10 +895,20 @@ pub fn query_folders(db: &Connection) -> rusqlite::Result<Vec<Folder>> {
 
 pub fn insert_folder(db: &Connection, folder: &Folder) -> rusqlite::Result<()> {
     db.execute(
-        "INSERT INTO folders (id, name, created_at) VALUES (?1, ?2, ?3)",
-        rusqlite::params![folder.id, folder.name, folder.created_at],
+        "INSERT INTO folders (id, name, created_at, parent_id) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![folder.id, folder.name, folder.created_at, folder.parent_id],
     )
     .map(|_| ())
+}
+
+/// Move a folder under another folder (`parent_id` None = top level). Returns
+/// false when the folder does not exist. Cycle checks live in the core API.
+pub fn move_folder(db: &Connection, id: &str, parent_id: Option<&str>) -> rusqlite::Result<bool> {
+    let updated = db.execute(
+        "UPDATE folders SET parent_id = ?1 WHERE id = ?2",
+        rusqlite::params![parent_id, id],
+    )?;
+    Ok(updated > 0)
 }
 
 pub fn rename_folder(db: &Connection, id: &str, name: &str) -> rusqlite::Result<()> {
@@ -888,9 +919,22 @@ pub fn rename_folder(db: &Connection, id: &str, name: &str) -> rusqlite::Result<
     .map(|_| ())
 }
 
-/// Delete a folder: its pages fall back to the root (folder_id cleared) —
-/// deleting a folder must never delete pages.
+/// Delete a folder: its pages fall back to the root (folder_id cleared) and
+/// child folders are promoted to the deleted folder's parent — deleting a
+/// folder must never delete pages or subfolders.
 pub fn delete_folder(db: &Connection, id: &str) -> rusqlite::Result<()> {
+    let parent: Option<String> = db
+        .query_row(
+            "SELECT parent_id FROM folders WHERE id = ?1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )
+        .ok()
+        .flatten();
+    db.execute(
+        "UPDATE folders SET parent_id = ?1 WHERE parent_id = ?2",
+        rusqlite::params![parent, id],
+    )?;
     db.execute(
         "UPDATE documents SET folder_id = NULL, rev = rev + 1 WHERE folder_id = ?1",
         rusqlite::params![id],
@@ -1536,12 +1580,13 @@ pub fn query_sync_data_for(
 
 /// All folders. The list is small enough to travel with every snapshot.
 pub fn query_sync_folders(db: &Connection) -> rusqlite::Result<Vec<Folder>> {
-    let mut stmt = db.prepare("SELECT id, name, created_at FROM folders ORDER BY id")?;
+    let mut stmt = db.prepare("SELECT id, name, created_at, parent_id FROM folders ORDER BY id")?;
     let rows = stmt.query_map([], |row| {
         Ok(Folder {
             id: row.get(0)?,
             name: row.get(1)?,
             created_at: row.get(2)?,
+            parent_id: row.get(3)?,
         })
     })?;
     rows.collect()
@@ -1555,8 +1600,8 @@ pub fn merge_folders(db: &Connection, folders: &[Folder]) -> rusqlite::Result<us
     let mut added = 0;
     for f in folders {
         added += db.execute(
-            "INSERT OR IGNORE INTO folders (id, name, created_at) VALUES (?1, ?2, ?3)",
-            rusqlite::params![f.id, f.name, f.created_at],
+            "INSERT OR IGNORE INTO folders (id, name, created_at, parent_id) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![f.id, f.name, f.created_at, f.parent_id],
         )?;
     }
     Ok(added)
@@ -1664,6 +1709,7 @@ mod tests {
             id: "f1".into(),
             name: "Work".into(),
             created_at: "c".into(),
+            parent_id: None,
         };
         insert_folder(&conn, &f).unwrap();
         assert_eq!(query_folders(&conn).unwrap().len(), 1);
@@ -1701,12 +1747,69 @@ mod tests {
         assert_eq!(docs.iter().filter(|d| d.folder_id.is_some()).count(), 1);
         assert!(docs.iter().any(|d| d.id == "d1" && d.folder_id.is_none()));
 
-        // Deleting a folder clears its pages' folder_id; pages survive.
+        // Nested folders: create a child, move it, and confirm deleting the
+        // parent promotes the child to the parent's parent while pages survive.
+        insert_folder(
+            &conn,
+            &Folder {
+                id: "f2".into(),
+                name: "Child".into(),
+                created_at: "c2".into(),
+                parent_id: Some("f1".into()),
+            },
+        )
+        .unwrap();
+        insert_folder(
+            &conn,
+            &Folder {
+                id: "f3".into(),
+                name: "Grandchild".into(),
+                created_at: "c3".into(),
+                parent_id: Some("f2".into()),
+            },
+        )
+        .unwrap();
+        assert!(move_folder(&conn, "f3", None).unwrap());
+        assert!(!move_folder(&conn, "missing", None).unwrap());
+        let folders = query_folders(&conn).unwrap();
+        assert_eq!(
+            folders
+                .iter()
+                .find(|f| f.id == "f2")
+                .unwrap()
+                .parent_id
+                .as_deref(),
+            Some("f1")
+        );
+        assert_eq!(
+            folders.iter().find(|f| f.id == "f3").unwrap().parent_id,
+            None
+        );
+        move_folder(&conn, "f3", Some("f2")).unwrap();
+
+        // Deleting a folder clears its pages' folder_id and promotes children;
+        // pages survive and subfolders are not deleted.
         delete_folder(&conn, "f1").unwrap();
-        assert!(query_folders(&conn).unwrap().is_empty());
+        let folders = query_folders(&conn).unwrap();
+        assert_eq!(folders.len(), 2);
+        assert_eq!(
+            folders.iter().find(|f| f.id == "f2").unwrap().parent_id,
+            None
+        );
+        assert_eq!(
+            folders
+                .iter()
+                .find(|f| f.id == "f3")
+                .unwrap()
+                .parent_id
+                .as_deref(),
+            Some("f2")
+        );
         let docs = query_documents(&conn).unwrap();
         assert_eq!(docs.len(), 2);
         assert!(docs.iter().all(|d| d.folder_id.is_none()));
+        delete_folder(&conn, "f2").unwrap();
+        assert_eq!(query_folders(&conn).unwrap().len(), 1);
     }
 
     #[test]
@@ -2025,7 +2128,7 @@ mod tests {
         assert!(search_all(&conn, "second").unwrap().is_empty());
 
         migrate(&conn).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 2);
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
         let results = search_all(&conn, "second").unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].block_content, "first second");
@@ -2299,6 +2402,7 @@ mod tests {
                 id: "f1".into(),
                 name: "Work".into(),
                 created_at: "c".into(),
+                parent_id: None,
             },
         )
         .unwrap();
@@ -2314,11 +2418,13 @@ mod tests {
                 id: "f1".into(),
                 name: "Renamed remotely".into(),
                 created_at: "c2".into(),
+                parent_id: None,
             },
             Folder {
                 id: "f2".into(),
                 name: "Personal".into(),
                 created_at: "c3".into(),
+                parent_id: Some("f1".into()),
             },
         ];
         let added = merge_folders(&conn, &incoming).unwrap();
@@ -2329,6 +2435,15 @@ mod tests {
         assert_eq!(
             after.iter().find(|f| f.id == "f2").unwrap().name,
             "Personal"
+        );
+        assert_eq!(
+            after
+                .iter()
+                .find(|f| f.id == "f2")
+                .unwrap()
+                .parent_id
+                .as_deref(),
+            Some("f1")
         );
     }
 
@@ -2482,6 +2597,22 @@ mod tests {
         // Idempotent: a second open leaves the version unchanged.
         let conn = open_vault(&db_path, &key).unwrap();
         assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+
+        // Simulate a v2 vault without nested folders: opening migrates it to v3.
+        conn.execute_batch("ALTER TABLE folders DROP COLUMN parent_id;")
+            .unwrap();
+        set_schema_version(&conn, 2).unwrap();
+        drop(conn);
+        let conn = open_vault(&db_path, &key).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 3);
+        let has_parent: bool = conn
+            .prepare("PRAGMA table_info(folders)")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|name| name == "parent_id");
+        assert!(has_parent, "v2 vault gains folders.parent_id");
     }
 
     #[test]

@@ -54,6 +54,7 @@ pub struct NoteSummary {
 pub struct FolderSummary {
     pub id: String,
     pub name: String,
+    pub parent_id: Option<String>,
 }
 
 /// One vault-local tag and the number of live pages using it.
@@ -187,9 +188,17 @@ pub enum Command {
     RestoreNote(String),
     ListFolders,
     CreateFolder(String),
+    CreateSubfolder {
+        name: String,
+        parent_id: String,
+    },
     RenameFolder {
         id: String,
         name: String,
+    },
+    MoveFolder {
+        id: String,
+        parent_id: Option<String>,
     },
     DeleteFolder(String),
     MoveNote {
@@ -906,8 +915,28 @@ impl CoreWorker {
                                 let _ = event_tx.send(Event::Error(error.to_string()));
                             }
                         },
+                        Command::CreateSubfolder { name, parent_id } => {
+                            match core.create_folder_in(&name, Some(&parent_id)) {
+                                Ok(_) => {
+                                    let _ = event_tx.send(folders_event(&core));
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
                         Command::RenameFolder { id, name } => {
                             match core.rename_folder(&id, &name) {
+                                Ok(()) => {
+                                    let _ = event_tx.send(folders_event(&core));
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
+                        Command::MoveFolder { id, parent_id } => {
+                            match core.move_folder(&id, parent_id.as_deref()) {
                                 Ok(()) => {
                                     let _ = event_tx.send(folders_event(&core));
                                 }
@@ -1713,6 +1742,7 @@ fn folders_event(core: &EnclaveCore) -> Event {
                 .map(|folder| FolderSummary {
                     id: folder.id,
                     name: folder.name,
+                    parent_id: folder.parent_id,
                 })
                 .collect(),
         ),
@@ -2651,12 +2681,66 @@ mod tests {
         };
         assert_eq!(folders[0].name, "Work");
 
+        // Nested folders: create a child, move it to the top level and back.
+        worker.send(Command::CreateSubfolder {
+            name: "2026".to_owned(),
+            parent_id: folder_id.clone(),
+        });
+        let Event::Folders(folders) = wait_for(&worker, |event| matches!(event, Event::Folders(_)))
+        else {
+            unreachable!()
+        };
+        let child = folders
+            .iter()
+            .find(|folder| folder.name == "2026")
+            .expect("subfolder");
+        assert_eq!(child.parent_id.as_deref(), Some(folder_id.as_str()));
+        let child_id = child.id.clone();
+        worker.send(Command::MoveFolder {
+            id: child_id.clone(),
+            parent_id: None,
+        });
+        let Event::Folders(folders) = wait_for(&worker, |event| matches!(event, Event::Folders(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            folders
+                .iter()
+                .find(|folder| folder.id == child_id)
+                .unwrap()
+                .parent_id,
+            None
+        );
+        worker.send(Command::MoveFolder {
+            id: child_id.clone(),
+            parent_id: Some(folder_id.clone()),
+        });
+        let Event::Folders(folders) = wait_for(&worker, |event| matches!(event, Event::Folders(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            folders
+                .iter()
+                .find(|folder| folder.id == child_id)
+                .unwrap()
+                .parent_id
+                .as_deref(),
+            Some(folder_id.as_str())
+        );
+        assert!(folders.iter().all(|folder| folder.name != "2026"
+            || folder.parent_id.as_deref() == Some(folder_id.as_str())));
+
         worker.send(Command::DeleteFolder(folder_id.clone()));
         let Event::Folders(folders) = wait_for(&worker, |event| matches!(event, Event::Folders(_)))
         else {
             unreachable!()
         };
-        assert!(folders.is_empty());
+        // Deleting the parent promotes its child folder to the top level.
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].id, child_id);
+        assert_eq!(folders[0].parent_id, None);
         let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
         else {
             unreachable!()

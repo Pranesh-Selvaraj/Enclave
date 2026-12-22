@@ -21,7 +21,7 @@ Ship a native Rust desktop and a native Android app that share no UI code, both 
 - The Rust core (`core-db`, `core-network`, `core-api`) is the only implementation of crypto, storage, the block schema and sync.
 - The contract in ADR 0006 is versioned and tested; desktop and Android must interoperate.
 - No cloud, accounts or telemetry.
-- A Tauri-created vault (historically schema v1 / protocol v3) must still open in both native apps; the current core migrates the encrypted database to schema v2 on open, while block JSON v1 and protocol v3 remain unchanged. The Tauri app is a historical peer, not a build target.
+- A Tauri-created vault (historically schema v1 / protocol v3) must still open in both native apps; the current core migrates the encrypted database to schema v3 on open, while block JSON v1 and protocol v3 remain unchanged. The Tauri app is a historical peer, not a build target.
 - No C ABI on desktop; Android keeps UniFFI.
 - No webview or shared UI framework.
 
@@ -64,7 +64,7 @@ graph LR
 
 - Core in `core/` per ADR 0003.
 - UniFFI for Android and a direct Rust crate for desktop; no C ABI.
-- Vault schema v2 (migrating v1 vaults), block JSON v1, sync protocol v3 and golden fixtures.
+- Vault schema v3 (migrating v1/v2 vaults), block JSON v1, sync protocol v3 and golden fixtures.
 - Compatibility matrix and [`docs/CONTRACT.md`](../CONTRACT.md).
 
 **Remaining**

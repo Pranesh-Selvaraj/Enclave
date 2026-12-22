@@ -58,9 +58,12 @@ a matte sidebar on the left and the current view on the right.
 - **Brand header** with the keyhole mark and a **‹** collapse control. **Ctrl/Cmd+B**
   collapses the sidebar and a floating **☰** button restores it.
 - **Home** opens the dashboard. **Search** opens the command palette.
-- **Pages** holds **Favorites**, folders, root pages and the pages of the
-  selected folder. The **+** button creates a folder. Right-click a folder for
-  Rename/Delete; deleting a folder returns its pages to the root.
+- **Pages** holds **Favorites**, nested folders, root pages and the pages of
+  the selected folder. The **+** button creates a top-level folder. Right-click
+  a folder for **New subfolder…**, **Move to** (top level or another folder,
+  with descendants excluded), **Rename…** and **Delete**; a nested tree is
+  indented under its parent. Deleting a folder returns its pages to the root
+  and promotes child folders one level up, so nothing is lost.
 - **Tags** lists `#label` with live page counts; click a tag to filter Home and
   the palette, or click it again to clear the filter.
 - **Trash** opens archived pages with **Restore** and **Delete permanently**
