@@ -4147,12 +4147,47 @@ impl EnclaveApp {
                 .map(|element| element.id.clone())
         });
 
+        let handle_at = |point: egui::Pos2| -> Option<ResizeHandle> {
+            if !rect.contains(point) {
+                return None;
+            }
+            let selected_id = self.whiteboard_selected.as_deref()?;
+            let element = self
+                .whiteboard
+                .iter()
+                .find(|element| element.id == selected_id)?;
+            whiteboard_handle_at(
+                element,
+                point,
+                rect.min,
+                self.whiteboard_pan,
+                self.whiteboard_zoom,
+            )
+        };
+        let handle_hit = pointer.and_then(handle_at);
+        let press_origin = ui.input(|input| input.pointer.press_origin());
+        let drag_handle_hit = press_origin.or(pointer).and_then(handle_at);
+        if let Some(handle) = handle_hit {
+            ui.ctx().set_cursor_icon(handle.cursor());
+        }
+
         if response.clicked() || response.drag_started() {
             response.request_focus();
         }
         if response.drag_started() {
             if let Some(point) = pointer {
-                if let Some(id) = hit.clone() {
+                let resize_target = drag_handle_hit.and_then(|handle| {
+                    let id = self.whiteboard_selected.clone()?;
+                    let origin = self
+                        .whiteboard
+                        .iter()
+                        .find(|element| element.id == id)?
+                        .clone();
+                    Some((id, handle, origin))
+                });
+                if let Some((id, handle, origin)) = resize_target {
+                    self.whiteboard_drag = Some(WhiteboardDrag::Resize { id, handle, origin });
+                } else if let Some(id) = hit.clone() {
                     self.whiteboard_selected = Some(id.clone());
                     let captured = self
                         .whiteboard
@@ -4219,6 +4254,28 @@ impl EnclaveApp {
                             self.whiteboard_dirty = true;
                             self.whiteboard_last_edit = Some(Instant::now());
                         }
+                        WhiteboardDrag::Resize { id, handle, origin } => {
+                            let world =
+                                (point - rect.min - self.whiteboard_pan) / self.whiteboard_zoom;
+                            let world = egui::pos2(world.x, world.y);
+                            let (x, y, w, h) = apply_whiteboard_resize(origin, *handle, world);
+                            if let Some(element) =
+                                self.whiteboard.iter_mut().find(|element| &element.id == id)
+                            {
+                                if (element.x - x).abs() > f32::EPSILON
+                                    || (element.y - y).abs() > f32::EPSILON
+                                    || (element.w - w).abs() > f32::EPSILON
+                                    || (element.h - h).abs() > f32::EPSILON
+                                {
+                                    element.x = x;
+                                    element.y = y;
+                                    element.w = w;
+                                    element.h = h;
+                                    self.whiteboard_dirty = true;
+                                    self.whiteboard_last_edit = Some(Instant::now());
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -4232,7 +4289,7 @@ impl EnclaveApp {
                     .pointer
                     .button_double_clicked(egui::PointerButton::Primary)
             });
-        if double_clicked {
+        if double_clicked && handle_hit.is_none() {
             if let Some(point) = pointer.filter(|point| rect.contains(*point)) {
                 if let Some(id) = hit.clone() {
                     if let Some(element) = self.whiteboard.iter().find(|element| element.id == id) {
@@ -4284,7 +4341,7 @@ impl EnclaveApp {
                     self.whiteboard_last_edit = Some(Instant::now());
                 }
             }
-        } else if response.clicked() {
+        } else if response.clicked() && handle_hit.is_none() {
             self.whiteboard_selected = hit.clone();
         }
         if response.hovered() {
@@ -4453,15 +4510,26 @@ impl EnclaveApp {
             self.whiteboard_last_edit = Some(Instant::now());
         }
 
+        let paint_pan = self.whiteboard_pan;
+        let paint_zoom = self.whiteboard_zoom;
         paint_whiteboard_scene(
             ui,
             &painter,
             &self.whiteboard,
             rect.min,
-            pan,
-            zoom,
+            paint_pan,
+            paint_zoom,
             self.whiteboard_selected.as_deref(),
         );
+        if let Some(selected_id) = self.whiteboard_selected.as_deref() {
+            if let Some(element) = self
+                .whiteboard
+                .iter()
+                .find(|element| element.id == selected_id)
+            {
+                paint_whiteboard_handles(ui, &painter, element, rect.min, paint_pan, paint_zoom);
+            }
+        }
 
         if self.whiteboard.is_empty() {
             painter.text(
@@ -8559,6 +8627,32 @@ struct WhiteboardExport {
     crop: Option<egui::Rect>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResizeHandle {
+    North,
+    NorthEast,
+    East,
+    SouthEast,
+    South,
+    SouthWest,
+    West,
+    NorthWest,
+    Start,
+    End,
+}
+
+impl ResizeHandle {
+    fn cursor(self) -> egui::CursorIcon {
+        match self {
+            ResizeHandle::North | ResizeHandle::South => egui::CursorIcon::ResizeVertical,
+            ResizeHandle::East | ResizeHandle::West => egui::CursorIcon::ResizeHorizontal,
+            ResizeHandle::NorthWest | ResizeHandle::SouthEast => egui::CursorIcon::ResizeNwSe,
+            ResizeHandle::NorthEast | ResizeHandle::SouthWest => egui::CursorIcon::ResizeNeSw,
+            ResizeHandle::Start | ResizeHandle::End => egui::CursorIcon::Crosshair,
+        }
+    }
+}
+
 enum WhiteboardDrag {
     Pan {
         last: egui::Pos2,
@@ -8567,6 +8661,11 @@ enum WhiteboardDrag {
         id: String,
         last: egui::Pos2,
         captured: Vec<(String, f32, f32)>,
+    },
+    Resize {
+        id: String,
+        handle: ResizeHandle,
+        origin: WhiteboardElement,
     },
 }
 
@@ -8625,6 +8724,122 @@ fn whiteboard_hit(
             delta.x * delta.x + delta.y * delta.y <= 1.0
         }
         _ => rect.contains(point),
+    }
+}
+
+fn whiteboard_handle_positions(
+    element: &WhiteboardElement,
+    origin: egui::Pos2,
+    pan: egui::Vec2,
+    zoom: f32,
+) -> Vec<(ResizeHandle, egui::Pos2)> {
+    let rect = whiteboard_rect(element, origin, pan, zoom);
+    if element.kind == "arrow" {
+        return vec![
+            (ResizeHandle::Start, rect.min),
+            (ResizeHandle::End, rect.min + rect.size()),
+        ];
+    }
+    let center = rect.center();
+    vec![
+        (ResizeHandle::NorthWest, rect.left_top()),
+        (ResizeHandle::North, egui::pos2(center.x, rect.top())),
+        (ResizeHandle::NorthEast, rect.right_top()),
+        (ResizeHandle::East, rect.right_center()),
+        (ResizeHandle::SouthEast, rect.right_bottom()),
+        (ResizeHandle::South, egui::pos2(center.x, rect.bottom())),
+        (ResizeHandle::SouthWest, rect.left_bottom()),
+        (ResizeHandle::West, rect.left_center()),
+    ]
+}
+
+fn whiteboard_handle_at(
+    element: &WhiteboardElement,
+    point: egui::Pos2,
+    origin: egui::Pos2,
+    pan: egui::Vec2,
+    zoom: f32,
+) -> Option<ResizeHandle> {
+    whiteboard_handle_positions(element, origin, pan, zoom)
+        .into_iter()
+        .filter(|(_, handle_point)| handle_point.distance(point) <= 9.0)
+        .min_by(|left, right| left.1.distance(point).total_cmp(&right.1.distance(point)))
+        .map(|(handle, _)| handle)
+}
+
+fn apply_whiteboard_resize(
+    origin: &WhiteboardElement,
+    handle: ResizeHandle,
+    pointer: egui::Pos2,
+) -> (f32, f32, f32, f32) {
+    let left = origin.x;
+    let top = origin.y;
+    let right = origin.x + origin.w;
+    let bottom = origin.y + origin.h;
+    if origin.kind == "arrow" {
+        let start = egui::pos2(left, top);
+        let end = egui::pos2(right, bottom);
+        let (a, b) = match handle {
+            ResizeHandle::Start => (pointer, end),
+            ResizeHandle::End => (start, pointer),
+            _ => (start, end),
+        };
+        return (
+            a.x.min(b.x),
+            a.y.min(b.y),
+            (a.x - b.x).abs(),
+            (a.y - b.y).abs(),
+        );
+    }
+    const MIN: f32 = 24.0;
+    let mut x = left;
+    let mut y = top;
+    let mut w = origin.w;
+    let mut h = origin.h;
+    if matches!(
+        handle,
+        ResizeHandle::NorthWest | ResizeHandle::West | ResizeHandle::SouthWest
+    ) {
+        x = pointer.x.min(right - MIN);
+        w = right - x;
+    } else if matches!(
+        handle,
+        ResizeHandle::NorthEast | ResizeHandle::East | ResizeHandle::SouthEast
+    ) {
+        w = (pointer.x - left).max(MIN);
+    }
+    if matches!(
+        handle,
+        ResizeHandle::NorthWest | ResizeHandle::North | ResizeHandle::NorthEast
+    ) {
+        y = pointer.y.min(bottom - MIN);
+        h = bottom - y;
+    } else if matches!(
+        handle,
+        ResizeHandle::SouthWest | ResizeHandle::South | ResizeHandle::SouthEast
+    ) {
+        h = (pointer.y - top).max(MIN);
+    }
+    (x, y, w, h)
+}
+
+fn paint_whiteboard_handles(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    element: &WhiteboardElement,
+    origin: egui::Pos2,
+    pan: egui::Vec2,
+    zoom: f32,
+) {
+    for (_, position) in whiteboard_handle_positions(element, origin, pan, zoom) {
+        let rect = egui::Rect::from_center_size(position, egui::vec2(9.0, 9.0));
+        painter.rect_filled(rect, ui_corner(ui, 2), ui.surface());
+        painter.rect_stroke(
+            rect,
+            ui_corner(ui, 2),
+            egui::Stroke::new(1.5, ui.accent()),
+            egui::StrokeKind::Inside,
+        );
     }
 }
 
@@ -11533,6 +11748,93 @@ mod tests {
         assert_eq!(
             whiteboard_export_filename(" ... "),
             "whiteboard-whiteboard.png"
+        );
+    }
+
+    #[test]
+    fn whiteboard_resize_handles_clamp_and_move_endpoints() {
+        let rect = WhiteboardElement {
+            id: "rect".to_owned(),
+            kind: "rect".to_owned(),
+            x: 100.0,
+            y: 50.0,
+            w: 200.0,
+            h: 100.0,
+            text: String::new(),
+            extra: serde_json::Map::new(),
+        };
+        assert_eq!(
+            apply_whiteboard_resize(&rect, ResizeHandle::SouthEast, egui::pos2(350.0, 200.0)),
+            (100.0, 50.0, 250.0, 150.0)
+        );
+        assert_eq!(
+            apply_whiteboard_resize(&rect, ResizeHandle::NorthWest, egui::pos2(80.0, 20.0)),
+            (80.0, 20.0, 220.0, 130.0)
+        );
+        assert_eq!(
+            apply_whiteboard_resize(&rect, ResizeHandle::West, egui::pos2(500.0, 0.0)),
+            (276.0, 50.0, 24.0, 100.0)
+        );
+        assert_eq!(
+            apply_whiteboard_resize(&rect, ResizeHandle::North, egui::pos2(0.0, 140.0)),
+            (100.0, 126.0, 200.0, 24.0)
+        );
+        assert_eq!(
+            apply_whiteboard_resize(&rect, ResizeHandle::East, egui::pos2(50.0, 0.0)),
+            (100.0, 50.0, 24.0, 100.0)
+        );
+
+        let arrow = WhiteboardElement {
+            id: "arrow".to_owned(),
+            kind: "arrow".to_owned(),
+            x: 10.0,
+            y: 20.0,
+            w: 100.0,
+            h: 0.0,
+            text: String::new(),
+            extra: serde_json::Map::new(),
+        };
+        assert_eq!(
+            apply_whiteboard_resize(&arrow, ResizeHandle::End, egui::pos2(200.0, 100.0)),
+            (10.0, 20.0, 190.0, 80.0)
+        );
+        assert_eq!(
+            apply_whiteboard_resize(&arrow, ResizeHandle::Start, egui::pos2(210.0, -5.0)),
+            (110.0, -5.0, 100.0, 25.0)
+        );
+
+        let origin = egui::pos2(0.0, 0.0);
+        let positions = whiteboard_handle_positions(&rect, origin, egui::Vec2::ZERO, 1.0);
+        assert_eq!(positions.len(), 8);
+        assert!(positions.contains(&(ResizeHandle::NorthWest, egui::pos2(100.0, 50.0))));
+        assert!(positions.contains(&(ResizeHandle::SouthEast, egui::pos2(300.0, 150.0))));
+        assert_eq!(
+            whiteboard_handle_at(
+                &rect,
+                egui::pos2(302.0, 148.0),
+                origin,
+                egui::Vec2::ZERO,
+                1.0
+            ),
+            Some(ResizeHandle::SouthEast)
+        );
+        assert_eq!(
+            whiteboard_handle_at(
+                &rect,
+                egui::pos2(200.0, 100.0),
+                origin,
+                egui::Vec2::ZERO,
+                1.0
+            ),
+            None
+        );
+        let arrow_positions = whiteboard_handle_positions(&arrow, origin, egui::Vec2::ZERO, 1.0);
+        assert_eq!(
+            arrow_positions,
+            vec![
+                (ResizeHandle::Start, egui::pos2(10.0, 20.0)),
+                (ResizeHandle::End, egui::pos2(110.0, 20.0)),
+            ]
         );
     }
 

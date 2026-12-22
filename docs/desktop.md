@@ -130,6 +130,11 @@ same as the retired app's.
   move. Dragging a frame also moves every element whose centre lies inside it.
   Drag the empty canvas to pan. Scroll over the canvas to zoom around the
   pointer; **Fit** frames all elements.
+- **Resize:** a selected element shows eight resize handles (corners and edge
+  midpoints) with directional cursors. Drag any handle to resize; the opposite
+  edge stays anchored, elements keep a 24-unit minimum size, and arrows show two
+  endpoint handles instead so they can be lengthened, shortened or re-angled.
+  Handles are not shown while presenting or exporting.
 - **Additional elements:** **+ Arrow** draws an arrow between its two corners;
   **+ Frame** creates a titled frame for grouping/presentation order;
   **+ Page** creates an embed card and opens a page picker (double-click the
@@ -158,8 +163,8 @@ same as the retired app's.
   close. The canvas starts on **Paper** for each page; the whiteboard content is
   retained.
 
-Elements use fixed default sizes and are placed from the toolbar; drag-to-create,
-resize handles and mind-map child dragging/alignment are not implemented yet
+Elements use fixed default sizes and are placed from the toolbar; drag-to-create
+and mind-map child dragging/alignment are not implemented yet
 ([#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238)).
 
 ## Split view
