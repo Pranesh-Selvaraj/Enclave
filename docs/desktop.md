@@ -356,7 +356,8 @@ engine. The canonical document shape is
   the menu adds a **Block** group: move block up/down, duplicate block, delete
   block and **Turn into** (paragraph, headings 1–3, bullet/numbered/task list,
   code block).
-- **Page icon & cover:** click the page icon to choose from 16 preset emoji and
+- **Page icon & cover:** click the page icon to choose from a searchable
+  emoji picker (~120 emojis with keywords; the sixteen presets come first) or
   six gradient covers; **Remove icon/cover** clears them. They are stored as the
   existing `icon`/`meta` blocks, so the sidebar icon updates immediately.
 - **Tags:** the strip under the header shows `#tag ×` chips; click a chip to
