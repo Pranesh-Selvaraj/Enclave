@@ -109,7 +109,7 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 ### Notes and knowledge
 
 - Notes with headings, rich text, lists, tasks, quotes, callouts, toggles, code, tables, bookmarks, page embeds, PNG images and links.
-- Folders, tags, favourites, search, trash and archive. (The desktop has folders, tags, favourites, sidebar views, a command palette and a trash view with restore; Android is a feature slice with its own layouts, templates and trash work still in progress.)
+- Folders, tags, favourites, search, trash and archive. (The desktop has folders, tags, favourites, sidebar views, a command palette and a trash view with restore; Android has its own layouts, templates and a Trash screen with restore and confirmed permanent delete.)
 - Page links, backlinks and a table of contents. A **Page link** picker (slash menu and Insert block grid) inserts `[[Title]]` links that resolve in the backlinks rail; typing `[[` in a paragraph opens an inline page picker that completes the link. `@` mentions are planned.
 - Android layouts (List, Gallery, Cards, Icons), sorting and one-handed search; user-created templates on both apps (stored device-locally in the vault).
 - Desktop sidebar, split view, graph view and command palette.

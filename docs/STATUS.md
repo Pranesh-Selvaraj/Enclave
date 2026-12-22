@@ -82,7 +82,7 @@ Last updated: 2026-12-22 — `main` is **native-only**. The Tauri/Svelte desktop
 
 - Vault gate: create, recovery phrase acknowledgement, unlock, lock; recovery-phrase restore and forgotten-PIN flow.
 - Branded gate, no length policy (ADR 0011), four-dot placeholder, unlock throttling, `FLAG_SECURE` in release builds.
-- Notes home: search, four layouts, sort (remembered per folder), folder chips, create stack, default new-note type, user templates, long-press actions with a one-time discoverability tip, emoji icons, Keep-inspired drawer.
+- Notes home: search, four layouts, sort (remembered per folder), folder chips, create stack, default new-note type, user templates, long-press actions with a one-time discoverability tip, emoji icons, Trash screen with restore and confirmed permanent delete, Keep-inspired drawer.
 - Editable block editor over the ProseMirror contract, task toggles, debounced saves, golden-fixture round-trip.
 - Sync controller, foreground service, mDNS/manual peer, encrypted frames; widgets (following the selected accent preset or custom colour), Quick Settings tile, launcher shortcuts and share target over the Keystore-wrapped cache.
 - Settings, theme/accent, editor size/width, haptic feedback and reduce motion (also follows the system animator setting), auto-lock, backup/restore with a 7-day local backup reminder, update check, About; one-call `home_notes()` and core-side previews.
@@ -115,7 +115,7 @@ Last updated: 2026-12-22 — `main` is **native-only**. The Tauri/Svelte desktop
 - **Desktop feature parity is explicit:** see [`plans/desktop-feature-parity.md`](plans/desktop-feature-parity.md). Advanced whiteboard elements, databases, AI, widgets, import/export, accessibility and packaging are planned, not silently dropped.
 - **Android is not yet the signed release build:** the native APK/AAB is built in CI for tags but the release-signing/update path needs the device/release pass.
 - **Templates do not sync between devices** (vault settings are local); sync v4 is the place to change that.
-- **Deletes are permanent in practice**; the document row is tombstoned for sync but blocks/embeddings/search rows are removed. Trash is #204.
+- **Trash keeps archived pages until they are permanently deleted.** Moving a page to Trash sets the archived flag; restoring clears it; permanent deletion removes blocks/embeddings/search rows and leaves the document row tombstoned (`deleted_at`, bumped `rev`) so sync deletes it on other devices.
 - **Multiple vaults** (ADR 0012) are planned, not implemented.
 - **Tauri/Svelte code is not in `main`:** use the `v1.15.0` tag or earlier history as the feature reference. Do not merge old branches that reintroduce it.
 
