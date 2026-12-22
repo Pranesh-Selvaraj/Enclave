@@ -296,7 +296,11 @@ fn safe_html_url(url: &str) -> Option<String> {
         || lower.starts_with("http://")
         || lower.starts_with("mailto:")
         || lower.starts_with('#')
-        || (!lower.contains(':') && !lower.starts_with("//"));
+        || (!lower.contains(':') && !lower.starts_with("//"))
+        || (lower.starts_with("data:image/png;base64,")
+            && trimmed[22..]
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '/' | '=')));
     safe.then(|| html_escape(trimmed))
 }
 

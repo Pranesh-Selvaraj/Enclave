@@ -1203,6 +1203,7 @@ dependencies = [
  "ahash",
  "egui",
  "enum-map",
+ "image",
  "itertools",
  "log",
  "mime_guess2",
@@ -1258,10 +1259,12 @@ dependencies = [
 name = "enclave-desktop"
 version = "0.2.0"
 dependencies = [
+ "base64",
  "chrono",
  "core-api",
  "eframe",
  "egui_extras",
+ "image",
  "png 0.18.1",
  "serde",
  "serde_json",

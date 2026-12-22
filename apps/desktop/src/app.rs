@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use eframe::egui;
 use zeroize::Zeroize;
 
@@ -3568,6 +3569,82 @@ impl EnclaveApp {
         self.file_picker = Some(picker);
     }
 
+    fn insert_png_image(&mut self, after: usize, path: &Path) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "image.png".to_owned());
+        let alt = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| !stem.trim().is_empty())
+            .unwrap_or_else(|| "image".to_owned());
+        let metadata = match std::fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                self.notice = Some((format!("Could not read {name}: {error}"), Instant::now()));
+                return;
+            }
+        };
+        if !metadata.is_file() {
+            self.notice = Some((format!("{name} is not a regular file"), Instant::now()));
+            return;
+        }
+        if metadata.len() > MAX_EMBEDDED_IMAGE_BYTES as u64 {
+            self.notice = Some((
+                format!("{name} is larger than 2 MB and cannot be embedded"),
+                Instant::now(),
+            ));
+            return;
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.notice = Some((format!("Could not read {name}: {error}"), Instant::now()));
+                return;
+            }
+        };
+        if bytes.len() > MAX_EMBEDDED_IMAGE_BYTES {
+            self.notice = Some((
+                format!("{name} is larger than 2 MB and cannot be embedded"),
+                Instant::now(),
+            ));
+            return;
+        }
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            self.notice = Some((format!("{name} is not a PNG image"), Instant::now()));
+            return;
+        }
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let node = ProseMirrorNode {
+            node_type: "image".to_owned(),
+            attrs: Some(serde_json::json!({
+                "src": format!("data:image/png;base64,{encoded}"),
+                "alt": alt,
+                "title": null
+            })),
+            content: None,
+            marks: None,
+            text: None,
+        };
+        let result = if let Some(editor) = self.editor.as_mut() {
+            let inserted = editor.insert_block_after(after, node);
+            (inserted, editor.selection().path.clone())
+        } else {
+            (false, Vec::new())
+        };
+        if result.0 {
+            self.pending_focus = Some(result.1);
+            self.mark_dirty();
+            self.notice = Some((format!("Inserted image {name}"), Instant::now()));
+        } else {
+            self.notice = Some((
+                "The image could not be inserted at that position.".to_owned(),
+                Instant::now(),
+            ));
+        }
+    }
+
     fn import_markdown_path(&mut self, path: &Path) {
         let name = path
             .file_name()
@@ -3646,6 +3723,11 @@ impl EnclaveApp {
                 "Import a Markdown file",
                 "Import",
                 "Only .md, .markdown and .txt files are shown (UTF-8, up to 2 MB).",
+            ),
+            FilePickerPurpose::InsertImage { .. } => (
+                "Insert a PNG image",
+                "Insert image",
+                "PNG images up to 2 MB are embedded in the encrypted page and travel with it.",
             ),
         };
         egui::Window::new(title)
@@ -3773,6 +3855,7 @@ impl EnclaveApp {
                         self.restore_focus_pending = false;
                     }
                     FilePickerPurpose::ImportMarkdown => self.import_markdown_path(&path),
+                    FilePickerPurpose::InsertImage { after } => self.insert_png_image(after, &path),
                 }
                 close = true;
             }
@@ -4879,6 +4962,9 @@ impl EnclaveApp {
             .then(|| state.path.first().copied())
             .flatten();
         let page_link_path = (command == SlashCommand::PageLink).then(|| state.path.clone());
+        let image_after = (command == SlashCommand::Image)
+            .then(|| state.path.first().copied())
+            .flatten();
         let focus = match command {
             SlashCommand::Paragraph => {
                 editor.set_block_type("paragraph");
@@ -4919,6 +5005,7 @@ impl EnclaveApp {
             SlashCommand::Bookmark => None,
             SlashCommand::PageEmbed => None,
             SlashCommand::PageLink => Some(state.path.clone()),
+            SlashCommand::Image => None,
             SlashCommand::Database => {
                 let data = crate::database::default_json();
                 editor.set_database(&data);
@@ -4943,6 +5030,9 @@ impl EnclaveApp {
         }
         if let Some(path) = page_link_path {
             self.open_page_link(path);
+        }
+        if let Some(after) = image_after {
+            self.open_file_picker(FilePickerPurpose::InsertImage { after });
         }
     }
 
@@ -7232,6 +7322,10 @@ impl EnclaveApp {
     }
 
     fn insert_block_after(&mut self, index: usize, command: SlashCommand) {
+        if command == SlashCommand::Image {
+            self.open_file_picker(FilePickerPurpose::InsertImage { after: index });
+            return;
+        }
         if command == SlashCommand::Database {
             let data = crate::database::default_json();
             let Some(editor) = self.editor.as_mut() else {
@@ -8113,7 +8207,7 @@ impl EnclaveApp {
         let mut keep = true;
         let mut pos = menu.pos;
         let content = ctx.content_rect();
-        let menu_size = egui::vec2(270.0, 315.0);
+        let menu_size = egui::vec2(270.0, 345.0);
         if pos.y + menu_size.y > content.bottom() {
             pos.y = (pos.y - menu_size.y - 8.0).max(content.top() + 8.0);
         }
@@ -10359,10 +10453,27 @@ enum PageEmbedTarget {
     Link { path: NodePath },
 }
 
+const MAX_EMBEDDED_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+
+fn decode_embedded_png(src: &str) -> Option<Vec<u8>> {
+    let encoded = src.strip_prefix("data:image/png;base64,")?;
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()
+}
+
+fn embedded_png_uri(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    });
+    format!("bytes://enclave-image-{}-{hash:016x}", bytes.len())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FilePickerPurpose {
     RestoreBackup,
     ImportMarkdown,
+    InsertImage { after: usize },
 }
 
 #[derive(Clone)]
@@ -11379,11 +11490,12 @@ enum SlashCommand {
     ToggleBlock,
     PageEmbed,
     PageLink,
+    Image,
     Database,
 }
 
 impl SlashCommand {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Paragraph,
         Self::Heading1,
         Self::Heading2,
@@ -11398,6 +11510,7 @@ impl SlashCommand {
         Self::ToggleBlock,
         Self::PageEmbed,
         Self::PageLink,
+        Self::Image,
         Self::Database,
     ];
 
@@ -11417,6 +11530,7 @@ impl SlashCommand {
             Self::ToggleBlock => "Toggle",
             Self::PageEmbed => "Page embed",
             Self::PageLink => "Page link",
+            Self::Image => "Image",
             Self::Database => "Database",
         }
     }
@@ -11461,6 +11575,7 @@ fn picker_extension_allowed(purpose: FilePickerPurpose, path: &Path) -> bool {
         FilePickerPurpose::ImportMarkdown => {
             matches!(extension.as_str(), "md" | "markdown" | "txt")
         }
+        FilePickerPurpose::InsertImage { .. } => extension == "png",
     }
 }
 
@@ -12956,7 +13071,22 @@ fn render_block(
         "table" => render_table(ui, node, depth, path, actions, input, focus, focus_request),
         "image" => {
             let alt = attr_str(node, "alt").unwrap_or("image");
-            ui.label(format!("🖼 {alt}"));
+            let src = attr_str(node, "src").unwrap_or("");
+            if let Some(bytes) = decode_embedded_png(src) {
+                let uri = embedded_png_uri(&bytes);
+                let width = ui.available_width().clamp(80.0, 720.0);
+                ui.add(
+                    egui::Image::from_bytes(uri, bytes)
+                        .max_width(width)
+                        .corner_radius(6)
+                        .alt_text(format!("Image: {alt}")),
+                );
+                if !alt.trim().is_empty() && alt != "image" {
+                    ui.label(egui::RichText::new(alt).size(11.0).color(ui.muted()));
+                }
+            } else {
+                ui.label(format!("🖼 {alt}"));
+            }
         }
         "listItem" | "taskItem" | "tableRow" | "tableCell" | "tableHeader" => {
             for (index, child) in node.children().iter().enumerate() {
@@ -14242,6 +14372,7 @@ mod tests {
         assert!(empty_block_node(SlashCommand::Table).is_none());
         assert!(empty_block_node(SlashCommand::PageEmbed).is_none());
         assert!(empty_block_node(SlashCommand::PageLink).is_some());
+        assert!(empty_block_node(SlashCommand::Image).is_none());
         assert!(empty_block_node(SlashCommand::Database).is_none());
     }
 
@@ -14461,5 +14592,17 @@ mod tests {
         let names: Vec<&str> = backups.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["sub", "backup.db"]);
         assert!(!names.contains(&".hidden.db"));
+
+        let images = read_picker_entries(dir.path(), FilePickerPurpose::InsertImage { after: 0 })
+            .expect("entries");
+        let names: Vec<&str> = images.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["sub", "image.png"]);
+        assert_eq!(
+            decode_embedded_png("data:image/png;base64,cG5n"),
+            Some(b"png".to_vec())
+        );
+        assert!(decode_embedded_png("data:image/jpeg;base64,AAAA").is_none());
+        assert_eq!(embedded_png_uri(b"same"), embedded_png_uri(b"same"));
+        assert_ne!(embedded_png_uri(b"a"), embedded_png_uri(b"b"));
     }
 }

@@ -359,17 +359,23 @@ engine. The canonical document shape is
   Keep typing to filter (for example `/hea`), use **Up/Down** to choose and
   **Enter** to insert; **Esc** closes it. Commands cover headings 1–3, bullet,
   numbered and task lists, code blocks, callouts, tables, bookmarks, toggles,
-  page embeds, page links and a 2 × 2 table. **Page link** opens a searchable
-  page picker and inserts a plain `[[Title]]` wikilink into the block, which
-  the backlinks rail resolves.
+  page embeds, page links, images and a 2 × 2 table. **Page link** opens a
+  searchable page picker and inserts a plain `[[Title]]` wikilink into the
+  block, which the backlinks rail resolves; **Image** opens the PNG file
+  picker.
 - **Tables:** click a cell and edit it. **Tab** moves to the next cell and
   **Shift+Tab** to the previous cell, wrapping at the table edges. Cell
   navigation does not mark the note dirty or create undo history. The
   **Table** toolbar menu inserts a 2 × 2 table, adds rows/columns below or to
   the right, and deletes the current row/column while keeping at least one of
   each.
-- **Images** currently render as placeholders; attachment storage and upload
-  are not implemented.
+- **Images** embed locally: choose **Image** from the slash menu or Insert block
+  grid to pick a **PNG** file (up to 2 MB). It is stored as a
+  `data:image/png;base64,...` source inside the encrypted `image` block, so it
+  renders inline, travels with the document in backups and LAN sync, and
+  survives HTML export. PDFs, arbitrary files, other image formats and
+  external attachment storage are not implemented; remote/path sources render
+  as a placeholder with their alt text.
 - **Find & replace:** press **Ctrl/Cmd+F** or choose **Find & replace…** from
   the page ⋯ menu. Matching is non-overlapping across every text block
   (headings, paragraphs, code, callouts, lists, quotes and table cells), with a
@@ -428,12 +434,12 @@ required before desktop can leave the preview state.
 
 The desktop is still missing the native editing-bar gate (real IME coverage,
 screen-reader and keyboard-only acceptance, and a real-UI 2,000-block latency
-pass — automated engine and headless-frame budgets exist), attachments,
-native file dialogs/menus, background sync notifications, the AI panel,
-table merged cells and configurable column widths. List-item mouse hit-testing
-needs a manual pass (#249). The release workflow builds and signs installers,
-but the tag cut is paused until versions, signing secrets and the Apple
-notarisation setup are in place.
+pass — automated engine and headless-frame budgets exist), PDF/file and
+non-PNG attachments, OS-native file dialogs/menus, background sync
+notifications, the AI panel, table merged cells and configurable column widths.
+List-item mouse hit-testing needs a manual pass (#249). The release workflow
+builds and signs installers, but the tag cut is paused until versions, signing
+secrets and the Apple notarisation setup are in place.
 
 Do not treat this preview as a replacement for the historical Tauri desktop for
 daily data. The vault and block formats are shared, but the surrounding

@@ -108,7 +108,7 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 
 ### Notes and knowledge
 
-- Notes with headings, rich text, lists, tasks, quotes, callouts, toggles, code, tables, bookmarks, page embeds and links.
+- Notes with headings, rich text, lists, tasks, quotes, callouts, toggles, code, tables, bookmarks, page embeds, PNG images and links.
 - Folders, tags, favourites, search, trash and archive. (The desktop has folders, tags, favourites, sidebar views, a command palette and a trash view with restore; Android is a feature slice with its own layouts, templates and trash work still in progress.)
 - Page links, backlinks and a table of contents. A **Page link** picker (slash menu and Insert block grid) inserts `[[Title]]` links that resolve in the backlinks rail. Inline `[[` autocomplete and mentions are planned.
 - Android layouts (List, Gallery, Cards, Icons), sorting and one-handed search; user-created templates on both apps (stored device-locally in the vault).
@@ -121,6 +121,7 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 - Marks: bold, italic, strike, inline code and links.
 - Nested lists, tasks, quotes, callouts, toggles, dividers and fenced code.
 - Tables with headers, cell editing and row/column operations.
+- Embedded PNG images on desktop (up to 2 MB, chosen via slash/insert **Image**) stored inline in the encrypted page block so they render offline and sync with the document; PDFs, arbitrary files and other formats are planned.
 - Slash commands, bubble formatting menu, block drag handles and block menu (desktop).
 - Markdown source toggle, Markdown and self-contained HTML export (clipboard, `.md` or `.html` in the exports folder), Markdown drop-import and a built-in file picker for Markdown import on desktop; encrypted whole-vault backup and restore on both apps (Android SAF picker, desktop Settings → Vault with an in-app backup browser). Rich attachment blocks and OS-native file dialogs are planned.
 - Find and replace in the open page on desktop (case-sensitive toggle, match count/snippet, previous/next, replace and one-step replace all).
@@ -215,7 +216,7 @@ Every page toggles between **Paper** (documents) and **Whiteboard** (infinite ca
 | Database and linked database | Typed rows with table/kanban/list/gallery/timeline views |
 | Template | Start from a checklist, meeting notes, project plan, journal, book notes or a saved user template (desktop and Android) |
 
-Image attachment blocks currently render as placeholders on desktop; attachment storage, PDFs and arbitrary file blocks are planned ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
+Embedded PNG images render inline on desktop; PDFs, arbitrary file attachments and other image formats are planned ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
 
 Formatting lives on the selection: bold, italic, strike, inline code and links. The block handle duplicates, removes, cuts and copies blocks. Page links and backlinks connect the vault; the outline panel tracks the current heading. Inline link autocomplete and mentions are planned.
 
