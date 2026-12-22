@@ -1893,6 +1893,21 @@ impl EnclaveApp {
             Event::Exported { path } => {
                 self.notice = Some((format!("Exported to {path}"), Instant::now()));
             }
+            Event::AttachmentSaved {
+                document_id,
+                after,
+                name,
+                path,
+            } => {
+                if self.selected.as_deref() == Some(document_id.as_str()) {
+                    self.insert_attachment_node(after, &name, &path);
+                } else {
+                    self.notice = Some((format!("Saved attachment {name}"), Instant::now()));
+                }
+            }
+            Event::AttachmentFailed { message } => {
+                self.notice = Some((message, Instant::now()));
+            }
             Event::Backlinks { title, links } => {
                 if title == self.title_edit.trim() || title == self.backlinks_title {
                     self.backlinks = links;
@@ -2932,10 +2947,16 @@ impl EnclaveApp {
                 continue;
             }
             if !matches!(extension.as_str(), "md" | "markdown" | "txt") {
-                self.notice = Some((
-                    format!("Only Markdown and PNG files can be dropped ({name})"),
-                    Instant::now(),
-                ));
+                // Anything else that is dropped becomes a file attachment on
+                // the open page (PDFs, images in other formats, archives, …).
+                if let Some(after) = self.insertion_index_for_current_page() {
+                    self.insert_attachment(after, &path);
+                } else {
+                    self.notice = Some((
+                        format!("Open a page to attach the file ({name})"),
+                        Instant::now(),
+                    ));
+                }
                 continue;
             }
             let metadata = match std::fs::metadata(&path) {
@@ -3711,6 +3732,81 @@ impl EnclaveApp {
         self.insert_png_image_bytes(after, &bytes, &alt);
     }
 
+    /// Copy a file into the vault's per-page attachments folder and register
+    /// it as a block. The worker owns the file I/O and reports back with
+    /// `AttachmentSaved`, which inserts the node at the same index.
+    fn insert_attachment(&mut self, after: usize, path: &Path) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".to_owned());
+        let Some(document_id) = self.selected.clone() else {
+            self.notice = Some((
+                format!("Open a page to attach the file ({name})"),
+                Instant::now(),
+            ));
+            return;
+        };
+        let metadata = match std::fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                self.notice = Some((format!("Could not read {name}: {error}"), Instant::now()));
+                return;
+            }
+        };
+        if !metadata.is_file() {
+            self.notice = Some((format!("{name} is not a regular file"), Instant::now()));
+            return;
+        }
+        if metadata.len() > MAX_ATTACHMENT_BYTES as u64 {
+            self.notice = Some((
+                format!("{name} is larger than 25 MB and cannot be attached"),
+                Instant::now(),
+            ));
+            return;
+        }
+        let data = match std::fs::read(path) {
+            Ok(data) => data,
+            Err(error) => {
+                self.notice = Some((format!("Could not read {name}: {error}"), Instant::now()));
+                return;
+            }
+        };
+        if data.len() > MAX_ATTACHMENT_BYTES {
+            self.notice = Some((
+                format!("{name} is larger than 25 MB and cannot be attached"),
+                Instant::now(),
+            ));
+            return;
+        }
+        self.worker.send(Command::SaveAttachment {
+            document_id,
+            filename: name,
+            data,
+            after,
+        });
+    }
+
+    fn insert_attachment_node(&mut self, after: usize, name: &str, path: &str) {
+        let node = attachment_node(name, path);
+        let result = if let Some(editor) = self.editor.as_mut() {
+            let inserted = editor.insert_block_after(after, node);
+            (inserted, editor.selection().path.clone())
+        } else {
+            (false, Vec::new())
+        };
+        if result.0 {
+            self.pending_focus = Some(result.1);
+            self.mark_dirty();
+            self.notice = Some((format!("Attached {name}"), Instant::now()));
+        } else {
+            self.notice = Some((
+                format!("Could not attach {name} on this page."),
+                Instant::now(),
+            ));
+        }
+    }
+
     fn import_markdown_path(&mut self, path: &Path) {
         let name = path
             .file_name()
@@ -3794,6 +3890,11 @@ impl EnclaveApp {
                 "Insert a PNG image",
                 "Insert image",
                 "PNG images up to 2 MB are embedded in the encrypted page and travel with it.",
+            ),
+            FilePickerPurpose::InsertAttachment { .. } => (
+                "Attach a file",
+                "Attach file",
+                "Any file up to 25 MB is copied into this device's vault attachments folder.",
             ),
         };
         egui::Window::new(title)
@@ -3922,6 +4023,9 @@ impl EnclaveApp {
                     }
                     FilePickerPurpose::ImportMarkdown => self.import_markdown_path(&path),
                     FilePickerPurpose::InsertImage { after } => self.insert_png_image(after, &path),
+                    FilePickerPurpose::InsertAttachment { after } => {
+                        self.insert_attachment(after, &path)
+                    }
                 }
                 close = true;
             }
@@ -5033,6 +5137,9 @@ impl EnclaveApp {
         let image_after = (command == SlashCommand::Image)
             .then(|| state.path.first().copied())
             .flatten();
+        let file_after = (command == SlashCommand::File)
+            .then(|| state.path.first().copied())
+            .flatten();
         let focus = match command {
             SlashCommand::Paragraph => {
                 editor.set_block_type("paragraph");
@@ -5074,6 +5181,7 @@ impl EnclaveApp {
             SlashCommand::PageEmbed => None,
             SlashCommand::PageLink => Some(state.path.clone()),
             SlashCommand::Image => None,
+            SlashCommand::File => None,
             SlashCommand::Database => {
                 let data = crate::database::default_json();
                 editor.set_database(&data);
@@ -5101,6 +5209,9 @@ impl EnclaveApp {
         }
         if let Some(after) = image_after {
             self.open_file_picker(FilePickerPurpose::InsertImage { after });
+        }
+        if let Some(after) = file_after {
+            self.open_file_picker(FilePickerPurpose::InsertAttachment { after });
         }
     }
 
@@ -7004,6 +7115,18 @@ impl EnclaveApp {
                 if ui
                     .add_enabled(
                         !self.whiteboard_mode && self.editor.is_some(),
+                        egui::Button::new("Attach file…"),
+                    )
+                    .clicked()
+                {
+                    if let Some(after) = self.insertion_index_for_current_page() {
+                        self.open_file_picker(FilePickerPurpose::InsertAttachment { after });
+                    }
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        !self.whiteboard_mode && self.editor.is_some(),
                         egui::Button::new("Paste image from clipboard"),
                     )
                     .clicked()
@@ -7416,6 +7539,10 @@ impl EnclaveApp {
     fn insert_block_after(&mut self, index: usize, command: SlashCommand) {
         if command == SlashCommand::Image {
             self.open_file_picker(FilePickerPurpose::InsertImage { after: index });
+            return;
+        }
+        if command == SlashCommand::File {
+            self.open_file_picker(FilePickerPurpose::InsertAttachment { after: index });
             return;
         }
         if command == SlashCommand::Database {
@@ -8299,7 +8426,7 @@ impl EnclaveApp {
         let mut keep = true;
         let mut pos = menu.pos;
         let content = ctx.content_rect();
-        let menu_size = egui::vec2(270.0, 345.0);
+        let menu_size = egui::vec2(270.0, 370.0);
         if pos.y + menu_size.y > content.bottom() {
             pos.y = (pos.y - menu_size.y - 8.0).max(content.top() + 8.0);
         }
@@ -10575,6 +10702,7 @@ fn rgb_image_to_png(width: usize, height: usize, rgb: &[u8]) -> Result<Vec<u8>, 
 }
 
 const MAX_EMBEDDED_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 
 fn decode_embedded_png(src: &str) -> Option<Vec<u8>> {
     let encoded = src.strip_prefix("data:image/png;base64,")?;
@@ -10595,6 +10723,7 @@ enum FilePickerPurpose {
     RestoreBackup,
     ImportMarkdown,
     InsertImage { after: usize },
+    InsertAttachment { after: usize },
 }
 
 #[derive(Clone)]
@@ -11538,6 +11667,7 @@ fn block_drag_preview(node: &ProseMirrorNode) -> (String, String) {
         "table" => "Table".to_owned(),
         "horizontalRule" => "Divider".to_owned(),
         "image" => "Image".to_owned(),
+        "file" => "File attachment".to_owned(),
         "bookmark" => "Bookmark".to_owned(),
         "toggleBlock" => "Toggle".to_owned(),
         "pageEmbed" => "Page embed".to_owned(),
@@ -11558,6 +11688,13 @@ fn block_drag_preview(node: &ProseMirrorNode) -> (String, String) {
         }
     } else if node.node_type == "pageEmbed" {
         text.push_str(attr_str(node, "title").unwrap_or(""));
+    } else if node.node_type == "file" {
+        text.push_str(attr_str(node, "name").unwrap_or(""));
+        let path = attr_str(node, "path").unwrap_or("");
+        if !path.trim().is_empty() {
+            text.push_str(" · ");
+            text.push_str(path);
+        }
     } else if node.node_type == "database" {
         if let Some(database) = attr_str(node, "data").and_then(crate::database::parse) {
             text.push_str(&format!(
@@ -11602,11 +11739,12 @@ enum SlashCommand {
     PageEmbed,
     PageLink,
     Image,
+    File,
     Database,
 }
 
 impl SlashCommand {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Paragraph,
         Self::Heading1,
         Self::Heading2,
@@ -11622,6 +11760,7 @@ impl SlashCommand {
         Self::PageEmbed,
         Self::PageLink,
         Self::Image,
+        Self::File,
         Self::Database,
     ];
 
@@ -11642,9 +11781,41 @@ impl SlashCommand {
             Self::PageEmbed => "Page embed",
             Self::PageLink => "Page link",
             Self::Image => "Image",
+            Self::File => "File attachment",
             Self::Database => "Database",
         }
     }
+}
+
+fn attachment_node(name: &str, path: &str) -> ProseMirrorNode {
+    ProseMirrorNode {
+        node_type: "file".to_owned(),
+        attrs: Some(serde_json::json!({ "path": path, "name": name })),
+        content: None,
+        marks: None,
+        text: None,
+    }
+}
+
+/// Absolute `file://` URL for a local path, percent-encoded so spaces and
+/// non-ASCII characters survive the OS opener.
+fn local_file_url(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let mut out = String::from("file://");
+    if !normalized.starts_with('/') {
+        out.push('/');
+    }
+    for (index, byte) in normalized.bytes().enumerate() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~')
+            || (byte == b':' && index == 1)
+        {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 fn imported_note_title(path: &std::path::Path) -> String {
@@ -11687,6 +11858,8 @@ fn picker_extension_allowed(purpose: FilePickerPurpose, path: &Path) -> bool {
             matches!(extension.as_str(), "md" | "markdown" | "txt")
         }
         FilePickerPurpose::InsertImage { .. } => extension == "png",
+        // Any regular file can be attached (PDFs, documents, archives, …).
+        FilePickerPurpose::InsertAttachment { .. } => true,
     }
 }
 
@@ -13198,6 +13371,34 @@ fn render_block(
             ui.separator();
         }
         "table" => render_table(ui, node, depth, path, actions, input, focus, focus_request),
+        "file" => {
+            let name = attr_str(node, "name").unwrap_or("Attached file");
+            let path = attr_str(node, "path").unwrap_or("");
+            egui::Frame::new()
+                .fill(ui.surface())
+                .stroke(egui::Stroke::new(1.0, ui.outline()))
+                .corner_radius(ui_corner(ui, 8))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("📎");
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(clip_text(name, 48)).size(13.0).strong());
+                            ui.label(egui::RichText::new(path).size(10.5).color(ui.muted()));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let response = ui
+                                .button("Open")
+                                .on_hover_text("Open with the default application");
+                            if response.clicked() && !path.trim().is_empty() {
+                                ui.ctx()
+                                    .open_url(egui::OpenUrl::new_tab(local_file_url(path)));
+                            }
+                        });
+                    });
+                });
+            ui.add_space(6.0);
+        }
         "image" => {
             let alt = attr_str(node, "alt").unwrap_or("image");
             let src = attr_str(node, "src").unwrap_or("");
@@ -14532,6 +14733,7 @@ mod tests {
         assert!(empty_block_node(SlashCommand::PageEmbed).is_none());
         assert!(empty_block_node(SlashCommand::PageLink).is_some());
         assert!(empty_block_node(SlashCommand::Image).is_none());
+        assert!(empty_block_node(SlashCommand::File).is_none());
         assert!(empty_block_node(SlashCommand::Database).is_none());
     }
 
@@ -14756,6 +14958,20 @@ mod tests {
             .expect("entries");
         let names: Vec<&str> = images.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["sub", "image.png"]);
+
+        std::fs::write(dir.path().join("report.pdf"), b"%PDF-1.4").expect("write pdf");
+        let attachments =
+            read_picker_entries(dir.path(), FilePickerPurpose::InsertAttachment { after: 0 })
+                .expect("entries");
+        let names: Vec<&str> = attachments
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["sub", "backup.db", "image.png", "note.md", "report.pdf"],
+            "the attachment picker shows every regular file"
+        );
         assert_eq!(
             decode_embedded_png("data:image/png;base64,cG5n"),
             Some(b"png".to_vec())
@@ -14778,5 +14994,27 @@ mod tests {
         assert_eq!(decoded, png);
         assert!(rgb_image_to_png(2, 2, &rgb[..6]).is_err());
         assert!(encode_rgba_png(0, 2, &[]).is_err());
+    }
+
+    #[test]
+    fn attachment_nodes_and_local_file_urls_are_well_formed() {
+        assert_eq!(
+            local_file_url("/tmp/a b/report.pdf"),
+            "file:///tmp/a%20b/report.pdf"
+        );
+        assert_eq!(
+            local_file_url(r"C:\Users\me\My Docs\a.pdf"),
+            "file:///C:/Users/me/My%20Docs/a.pdf"
+        );
+        let node = attachment_node("report.pdf", "/data/attachments/d1/report.pdf");
+        assert_eq!(node.node_type, "file");
+        assert_eq!(attr_str(&node, "name"), Some("report.pdf"));
+        assert_eq!(
+            attr_str(&node, "path"),
+            Some("/data/attachments/d1/report.pdf")
+        );
+        let preview = block_drag_preview(&node);
+        assert_eq!(preview.0, "File attachment");
+        assert!(preview.1.contains("report.pdf"));
     }
 }
