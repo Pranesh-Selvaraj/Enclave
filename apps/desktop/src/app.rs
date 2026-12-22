@@ -41,7 +41,9 @@ trait Palette {
         self.ui().visuals().widgets.noninteractive.bg_stroke.color
     }
     fn outline_strong(&self) -> egui::Color32 {
-        if self.ui().visuals().dark_mode {
+        if crate::brand::is_monochrome(self.ui().ctx()) {
+            crate::brand::MONO_OUTLINE_STRONG
+        } else if self.ui().visuals().dark_mode {
             crate::brand::OUTLINE_STRONG
         } else {
             crate::brand::LIGHT_OUTLINE_STRONG
@@ -51,6 +53,9 @@ trait Palette {
         self.ui().visuals().hyperlink_color
     }
     fn on_accent(&self) -> egui::Color32 {
+        if crate::brand::is_monochrome(self.ui().ctx()) {
+            return crate::brand::MONO_ON_ACCENT;
+        }
         fn channel(value: u8) -> f32 {
             let value = value as f32 / 255.0;
             if value <= 0.03928 {
@@ -75,7 +80,9 @@ trait Palette {
         self.ui().visuals().warn_fg_color
     }
     fn success(&self) -> egui::Color32 {
-        if self.ui().visuals().dark_mode {
+        if crate::brand::is_monochrome(self.ui().ctx()) {
+            crate::brand::MONO_SUCCESS
+        } else if self.ui().visuals().dark_mode {
             crate::brand::SUCCESS
         } else {
             crate::brand::LIGHT_SUCCESS
@@ -89,6 +96,14 @@ trait Palette {
 impl Palette for egui::Ui {
     fn ui(&self) -> &egui::Ui {
         self
+    }
+}
+
+fn mono_color(ui: &egui::Ui, color: egui::Color32) -> egui::Color32 {
+    if crate::brand::is_monochrome(ui.ctx()) {
+        crate::brand::grayscale(color)
+    } else {
+        color
     }
 }
 
@@ -2483,12 +2498,15 @@ impl EnclaveApp {
                 } else {
                     node.title.trim().to_owned()
                 };
-                let emoji = self
-                    .notes
-                    .iter()
-                    .find(|note| note.id == node.id)
-                    .and_then(|note| note.emoji.as_deref())
-                    .unwrap_or("");
+                let emoji = if crate::brand::is_monochrome(ui.ctx()) {
+                    ""
+                } else {
+                    self.notes
+                        .iter()
+                        .find(|note| note.id == node.id)
+                        .and_then(|note| note.emoji.as_deref())
+                        .unwrap_or("")
+                };
                 let label = if hovered {
                     format!("{emoji}{} · {} links", clip_text(&title, 24), node.degree)
                 } else {
@@ -2721,7 +2739,12 @@ impl EnclaveApp {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label("Theme");
-                    for (id, label) in [("auto", "Auto"), ("dark", "Dark"), ("light", "Light")] {
+                    for (id, label) in [
+                        ("auto", "Auto"),
+                        ("dark", "Dark"),
+                        ("light", "Light"),
+                        ("monochrome", "Mono"),
+                    ] {
                         if ui.selectable_label(self.theme_mode == id, label).clicked() {
                             self.theme_mode = id.to_owned();
                             self.appearance_dirty = true;
@@ -2745,52 +2768,63 @@ impl EnclaveApp {
                         }
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Accent");
-                    for (id, label, color) in crate::brand::ACCENT_PRESETS {
-                        let selected = self.accent == id;
-                        let (rect, response) =
-                            ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
-                        ui.painter().circle_filled(rect.center(), 9.0, color);
-                        if selected {
-                            ui.painter().circle_stroke(
-                                rect.center(),
-                                11.0,
-                                egui::Stroke::new(2.0, ui.paper()),
-                            );
+                if self.theme_mode == "monochrome" {
+                    ui.horizontal(|ui| {
+                        ui.label("Accent");
+                        ui.label(
+                            egui::RichText::new("Grayscale only in Monochrome")
+                                .size(10.5)
+                                .color(ui.faint()),
+                        );
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label("Accent");
+                        for (id, label, color) in crate::brand::ACCENT_PRESETS {
+                            let selected = self.accent == id;
+                            let (rect, response) = ui
+                                .allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+                            ui.painter().circle_filled(rect.center(), 9.0, color);
+                            if selected {
+                                ui.painter().circle_stroke(
+                                    rect.center(),
+                                    11.0,
+                                    egui::Stroke::new(2.0, ui.paper()),
+                                );
+                            }
+                            let response = response.on_hover_text(label);
+                            if response.clicked() {
+                                self.accent = id.to_owned();
+                                self.accent_pending = None;
+                                self.appearance_dirty = true;
+                                self.worker.send(Command::SetAppearance {
+                                    key: "desktop_accent".to_owned(),
+                                    value: id.to_owned(),
+                                });
+                            }
                         }
-                        let response = response.on_hover_text(label);
-                        if response.clicked() {
-                            self.accent = id.to_owned();
-                            self.accent_pending = None;
+                        ui.add_space(4.0);
+                        let current = crate::brand::accent_color(&self.accent);
+                        let mut rgb = [current.r(), current.g(), current.b()];
+                        let response = ui
+                            .scope(|ui| {
+                                // The global compact style sets interact width to
+                                // zero; a color well needs a real square.
+                                ui.spacing_mut().interact_size = egui::vec2(24.0, 24.0);
+                                egui::color_picker::color_edit_button_srgb(ui, &mut rgb)
+                                    .on_hover_text("Custom accent")
+                            })
+                            .inner;
+                        if response.changed() {
+                            let value = crate::brand::accent_hex(egui::Color32::from_rgb(
+                                rgb[0], rgb[1], rgb[2],
+                            ));
+                            self.accent = value.clone();
                             self.appearance_dirty = true;
-                            self.worker.send(Command::SetAppearance {
-                                key: "desktop_accent".to_owned(),
-                                value: id.to_owned(),
-                            });
+                            self.accent_pending = Some(value);
                         }
-                    }
-                    ui.add_space(4.0);
-                    let current = crate::brand::accent_color(&self.accent);
-                    let mut rgb = [current.r(), current.g(), current.b()];
-                    let response = ui
-                        .scope(|ui| {
-                            // The global compact style sets interact width to
-                            // zero; a color well needs a real square.
-                            ui.spacing_mut().interact_size = egui::vec2(24.0, 24.0);
-                            egui::color_picker::color_edit_button_srgb(ui, &mut rgb)
-                                .on_hover_text("Custom accent")
-                        })
-                        .inner;
-                    if response.changed() {
-                        let value = crate::brand::accent_hex(egui::Color32::from_rgb(
-                            rgb[0], rgb[1], rgb[2],
-                        ));
-                        self.accent = value.clone();
-                        self.appearance_dirty = true;
-                        self.accent_pending = Some(value);
-                    }
-                });
+                    });
+                }
                 if let Some(value) = self.accent_pending.clone() {
                     if ui.input(|input| !input.pointer.primary_down()) {
                         self.accent_pending = None;
@@ -2823,21 +2857,27 @@ impl EnclaveApp {
                     }
                 });
                 ui.horizontal(|ui| {
-                    if ui
-                        .checkbox(&mut self.true_black, "True black (OLED)")
-                        .on_hover_text("Pure black surfaces in dark mode")
-                        .changed()
-                    {
-                        self.appearance_dirty = true;
-                        self.worker.send(Command::SetAppearance {
-                            key: "desktop_oled".to_owned(),
-                            value: if self.true_black { "true" } else { "false" }.to_owned(),
-                        });
-                    }
+                    ui.add_enabled_ui(self.theme_mode != "monochrome", |ui| {
+                        if ui
+                            .checkbox(&mut self.true_black, "True black (OLED)")
+                            .on_hover_text("Pure black surfaces in dark mode")
+                            .changed()
+                        {
+                            self.appearance_dirty = true;
+                            self.worker.send(Command::SetAppearance {
+                                key: "desktop_oled".to_owned(),
+                                value: if self.true_black { "true" } else { "false" }.to_owned(),
+                            });
+                        }
+                    });
                     ui.label(
-                        egui::RichText::new("Dark mode only")
-                            .size(10.5)
-                            .color(ui.faint()),
+                        egui::RichText::new(if self.theme_mode == "monochrome" {
+                            "Fixed grayscale palette"
+                        } else {
+                            "Dark mode only"
+                        })
+                        .size(10.5)
+                        .color(ui.faint()),
                     );
                 });
                 ui.horizontal(|ui| {
@@ -3717,24 +3757,34 @@ impl EnclaveApp {
             .default_width(430.0)
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new("ICON").size(10.0).color(ui.faint()));
-                ui.horizontal_wrapped(|ui| {
-                    for icon in PAGE_ICONS {
-                        if ui
-                            .selectable_label(
-                                self.page_icon == icon,
-                                egui::RichText::new(icon).size(18.0),
-                            )
-                            .clicked()
-                        {
-                            let cover = if self.page_cover.is_empty() {
-                                None
-                            } else {
-                                Some(self.page_cover.clone())
-                            };
-                            self.set_page_meta(&id, Some(icon.to_owned()), cover);
+                if crate::brand::is_monochrome(ui.ctx()) {
+                    ui.label(
+                        egui::RichText::new(
+                            "Page icons are hidden in Monochrome; covers render in grayscale.",
+                        )
+                        .size(11.0)
+                        .color(ui.muted()),
+                    );
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        for icon in PAGE_ICONS {
+                            if ui
+                                .selectable_label(
+                                    self.page_icon == icon,
+                                    egui::RichText::new(icon).size(18.0),
+                                )
+                                .clicked()
+                            {
+                                let cover = if self.page_cover.is_empty() {
+                                    None
+                                } else {
+                                    Some(self.page_cover.clone())
+                                };
+                                self.set_page_meta(&id, Some(icon.to_owned()), cover);
+                            }
                         }
-                    }
-                });
+                    });
+                }
                 if !self.page_icon.is_empty() && ui.small_button("Remove icon").clicked() {
                     let cover = if self.page_cover.is_empty() {
                         None
@@ -3750,7 +3800,12 @@ impl EnclaveApp {
                         let selected = self.page_cover == cover;
                         let (rect, response) =
                             ui.allocate_exact_size(egui::vec2(54.0, 32.0), egui::Sense::click());
-                        paint_gradient(ui.painter(), rect, start, end);
+                        paint_gradient(
+                            ui.painter(),
+                            rect,
+                            mono_color(ui, start),
+                            mono_color(ui, end),
+                        );
                         ui.painter().rect_stroke(
                             rect,
                             egui::CornerRadius::ZERO,
@@ -5076,7 +5131,11 @@ impl EnclaveApp {
                         continue;
                     }
                     let active = self.split_note_id.as_deref() == Some(note.id.as_str());
-                    let icon = note.emoji.clone().unwrap_or_else(|| "▤".to_owned());
+                    let icon = if crate::brand::is_monochrome(ui.ctx()) {
+                        "▤".to_owned()
+                    } else {
+                        note.emoji.clone().unwrap_or_else(|| "▤".to_owned())
+                    };
                     if ui
                         .selectable_label(active, format!("{icon}  {}", clip_text(&note.title, 38)))
                         .clicked()
@@ -5381,14 +5440,19 @@ impl EnclaveApp {
                 egui::vec2(ui.available_width(), 120.0),
                 egui::Sense::hover(),
             );
-            paint_gradient(ui.painter(), rect, start, end);
+            paint_gradient(
+                ui.painter(),
+                rect,
+                mono_color(ui, start),
+                mono_color(ui, end),
+            );
             ui.add_space(10.0);
         } else {
             ui.add_space(6.0);
         }
         let mut title = self.title_edit.clone();
         ui.horizontal(|ui| {
-            let icon = if self.page_icon.is_empty() {
+            let icon = if self.page_icon.is_empty() || crate::brand::is_monochrome(ui.ctx()) {
                 "▤".to_owned()
             } else {
                 self.page_icon.clone()
@@ -6297,7 +6361,11 @@ impl EnclaveApp {
                     } else {
                         note.title.clone()
                     },
-                    note.emoji.clone().unwrap_or_else(|| "📄".to_owned()),
+                    if crate::brand::is_monochrome(ctx) {
+                        "▤".to_owned()
+                    } else {
+                        note.emoji.clone().unwrap_or_else(|| "📄".to_owned())
+                    },
                 )
             })
             .collect();
@@ -6906,7 +6974,11 @@ impl EnclaveApp {
                     ui.label(egui::RichText::new("Template").size(11.0).color(ui.faint()));
                     ui.horizontal_wrapped(|ui| {
                         for template in NoteTemplate::ALL {
-                            let label = format!("{}  {}", template.icon(), template.label());
+                            let label = if crate::brand::is_monochrome(ui.ctx()) {
+                                template.label().to_owned()
+                            } else {
+                                format!("{}  {}", template.icon(), template.label())
+                            };
                             if ui
                                 .selectable_label(self.new_note_template == template, label)
                                 .clicked()
@@ -7877,10 +7949,13 @@ fn sidebar_note_row(
     };
     let painter = ui.painter();
     painter.rect_filled(rect, egui::CornerRadius::same(8), fill);
-    let leading = note
-        .emoji
-        .clone()
-        .unwrap_or_else(|| if note.is_favorite { "★" } else { "▤" }.to_owned());
+    let leading = if crate::brand::is_monochrome(ui.ctx()) {
+        if note.is_favorite { "★" } else { "▤" }.to_owned()
+    } else {
+        note.emoji
+            .clone()
+            .unwrap_or_else(|| if note.is_favorite { "★" } else { "▤" }.to_owned())
+    };
     painter.text(
         egui::pos2(rect.left() + 10.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -8371,9 +8446,13 @@ fn note_card(
                 if star_button.clicked() {
                     intent = Some(HomeIntent::ToggleFavorite(note.id.clone()));
                 }
-                let label = match &note.emoji {
-                    Some(emoji) => format!("{emoji}  {}", note.title),
-                    None => note.title.clone(),
+                let label = if crate::brand::is_monochrome(ui.ctx()) {
+                    note.title.clone()
+                } else {
+                    match &note.emoji {
+                        Some(emoji) => format!("{emoji}  {}", note.title),
+                        None => note.title.clone(),
+                    }
                 };
                 let title = ui.add(
                     egui::Label::new(egui::RichText::new(label).strong())
@@ -8427,16 +8506,23 @@ fn note_tile(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let badge = note
-                    .emoji
-                    .clone()
-                    .or_else(|| {
-                        note.title
-                            .chars()
-                            .next()
-                            .map(|c| c.to_uppercase().to_string())
-                    })
-                    .unwrap_or_else(|| "?".to_owned());
+                let badge = if crate::brand::is_monochrome(ui.ctx()) {
+                    note.title
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_else(|| "▤".to_owned())
+                } else {
+                    note.emoji
+                        .clone()
+                        .or_else(|| {
+                            note.title
+                                .chars()
+                                .next()
+                                .map(|c| c.to_uppercase().to_string())
+                        })
+                        .unwrap_or_else(|| "?".to_owned())
+                };
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
                 ui.painter().rect_filled(
@@ -8631,16 +8717,23 @@ fn note_icon_tile(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
-                let badge = note
-                    .emoji
-                    .clone()
-                    .or_else(|| {
-                        note.title
-                            .chars()
-                            .next()
-                            .map(|c| c.to_uppercase().to_string())
-                    })
-                    .unwrap_or_else(|| "▤".to_owned());
+                let badge = if crate::brand::is_monochrome(ui.ctx()) {
+                    note.title
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_else(|| "▤".to_owned())
+                } else {
+                    note.emoji
+                        .clone()
+                        .or_else(|| {
+                            note.title
+                                .chars()
+                                .next()
+                                .map(|c| c.to_uppercase().to_string())
+                        })
+                        .unwrap_or_else(|| "▤".to_owned())
+                };
                 ui.label(egui::RichText::new(badge).size(24.0));
                 let title = ui.add(
                     egui::Label::new(
@@ -9516,11 +9609,24 @@ fn paint_whiteboard_scene(
         let selected = selected_id == Some(element.id.as_str());
         match element.kind.as_str() {
             "sticky" => {
-                painter.rect_filled(element_rect, 8, egui::Color32::from_rgb(255, 224, 138));
+                let (fill, border, ink) = if crate::brand::is_monochrome(ui.ctx()) {
+                    (
+                        egui::Color32::from_gray(0xD0),
+                        egui::Color32::from_gray(0xA0),
+                        egui::Color32::from_gray(0x1A),
+                    )
+                } else {
+                    (
+                        egui::Color32::from_rgb(255, 224, 138),
+                        egui::Color32::from_rgb(232, 199, 102),
+                        egui::Color32::from_rgb(58, 46, 20),
+                    )
+                };
+                painter.rect_filled(element_rect, 8, fill);
                 painter.rect_stroke(
                     element_rect,
                     8,
-                    egui::Stroke::new(1.0, egui::Color32::from_rgb(232, 199, 102)),
+                    egui::Stroke::new(1.0, border),
                     egui::StrokeKind::Inside,
                 );
                 paint_whiteboard_text(
@@ -9529,7 +9635,7 @@ fn paint_whiteboard_scene(
                     &element.text,
                     element_rect.shrink(8.0),
                     13.0 * zoom,
-                    egui::Color32::from_rgb(58, 46, 20),
+                    ink,
                 );
             }
             "rect" => {
@@ -12432,6 +12538,16 @@ mod tests {
         assert!(!root_copy.iter().any(|element| element.id == "root"));
         assert!(!root_copy.iter().any(|element| element.id == "child2"));
         assert!(root_copy.iter().any(|element| element.id == "other"));
+    }
+
+    #[test]
+    fn monochrome_desaturation_is_neutral() {
+        let gray = crate::brand::grayscale(egui::Color32::from_rgb(200, 100, 50));
+        assert_eq!(gray.r(), gray.g());
+        assert_eq!(gray.g(), gray.b());
+        assert!((gray.r() as i32 - 122).abs() <= 2);
+        let accent = crate::brand::grayscale(crate::brand::ACCENT);
+        assert!(accent.r() == accent.g() && accent.g() == accent.b());
     }
 
     #[test]

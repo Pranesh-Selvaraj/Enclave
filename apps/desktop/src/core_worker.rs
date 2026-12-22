@@ -876,7 +876,7 @@ fn settings_event(core: &EnclaveCore) -> Event {
         .filter(|value| matches!(value.as_str(), "updated" | "title" | "created"))
         .unwrap_or_else(|| "updated".to_owned());
     let theme = setting("desktop_theme")
-        .filter(|value| matches!(value.as_str(), "auto" | "dark" | "light"))
+        .filter(|value| matches!(value.as_str(), "auto" | "dark" | "light" | "monochrome"))
         .unwrap_or_else(|| "dark".to_owned());
     let accent = setting("desktop_accent")
         .filter(|value| valid_accent(value))
@@ -929,7 +929,7 @@ fn valid_accent(value: &str) -> bool {
 
 fn valid_appearance(key: &str, value: &str) -> bool {
     match key {
-        "desktop_theme" => matches!(value, "auto" | "dark" | "light"),
+        "desktop_theme" => matches!(value, "auto" | "dark" | "light" | "monochrome"),
         "desktop_accent" => valid_accent(value),
         "desktop_density" => matches!(value, "narrow" | "normal" | "wide"),
         "desktop_page_width" => matches!(value, "compact" | "wide" | "full"),
@@ -1397,6 +1397,7 @@ mod tests {
             ("desktop_background", "glassy"),
             ("desktop_corners", "rounded"),
             ("desktop_reduce_motion", "true"),
+            ("desktop_theme", "monochrome"),
         ] {
             worker.send(Command::SetAppearance {
                 key: key.to_owned(),
@@ -1432,7 +1433,7 @@ mod tests {
         assert_eq!(auto_lock_minutes, 15, "the setting survives a lock/unlock");
         assert_eq!(layout, "gallery");
         assert_eq!(sort, "title");
-        assert_eq!(theme, "light");
+        assert_eq!(theme, "monochrome");
         assert_eq!(accent, "#7A5AF8");
         assert_eq!(density, "wide");
         assert_eq!(page_width, "compact");
@@ -1588,6 +1589,7 @@ mod tests {
     #[test]
     fn appearance_settings_are_allowlisted() {
         assert!(valid_appearance("desktop_theme", "light"));
+        assert!(valid_appearance("desktop_theme", "monochrome"));
         assert!(valid_appearance("desktop_accent", "teal"));
         assert!(valid_appearance("desktop_density", "wide"));
         assert!(valid_appearance("desktop_page_width", "compact"));

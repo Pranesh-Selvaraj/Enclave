@@ -44,6 +44,40 @@ pub const LIGHT_ERROR: Color32 = Color32::from_rgb(0xB6, 0x4A, 0x3F);
 pub const LIGHT_WARNING: Color32 = Color32::from_rgb(0x8E, 0x6C, 0x18);
 pub const LIGHT_SUCCESS: Color32 = Color32::from_rgb(0x39, 0x7D, 0x53);
 
+// Monochrome theme: strictly neutral dark grayscale (mirrors the Android
+// Monochrome palette) with no hue anywhere.
+pub const MONO_BG: Color32 = Color32::from_rgb(0x0E, 0x0E, 0x0E);
+pub const MONO_SURFACE: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
+pub const MONO_VARIANT: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
+pub const MONO_INSET: Color32 = Color32::from_rgb(0x08, 0x08, 0x08);
+pub const MONO_ACTIVE: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
+pub const MONO_TEXT: Color32 = Color32::from_rgb(0xED, 0xED, 0xED);
+pub const MONO_MUTED: Color32 = Color32::from_rgb(0xB5, 0xB5, 0xB5);
+pub const MONO_FAINT: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x8A);
+pub const MONO_ACCENT: Color32 = Color32::from_rgb(0xE8, 0xE8, 0xE8);
+pub const MONO_ON_ACCENT: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
+pub const MONO_OUTLINE: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3A);
+pub const MONO_OUTLINE_STRONG: Color32 = Color32::from_rgb(0x4D, 0x4D, 0x4D);
+pub const MONO_ERROR: Color32 = Color32::from_rgb(0xD0, 0xD0, 0xD0);
+pub const MONO_WARNING: Color32 = Color32::from_rgb(0xC4, 0xC4, 0xC4);
+pub const MONO_SUCCESS: Color32 = Color32::from_rgb(0xB0, 0xB0, 0xB0);
+
+pub fn grayscale(color: Color32) -> Color32 {
+    let gray = (color.r() as f32 * 0.299 + color.g() as f32 * 0.587 + color.b() as f32 * 0.114)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(gray, gray, gray)
+}
+
+const MONO_KEY: &str = "enclave-monochrome";
+
+pub fn is_monochrome(ctx: &egui::Context) -> bool {
+    ctx.data(|data| {
+        data.get_temp::<bool>(egui::Id::unique(MONO_KEY))
+            .unwrap_or(false)
+    })
+}
+
 /// The retired app's accent presets.
 pub const ACCENT_PRESETS: [(&str, &str, Color32); 6] = [
     ("violet", "Violet", Color32::from_rgb(0x8B, 0x7C, 0xF6)),
@@ -92,7 +126,9 @@ pub fn semibold() -> FontFamily {
 pub fn mark(ui: &mut Ui, size: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Enclave"));
-    let (tile, keyhole) = if ui.visuals().dark_mode {
+    let (tile, keyhole) = if is_monochrome(ui.ctx()) {
+        (MONO_TEXT, MONO_BG)
+    } else if ui.visuals().dark_mode {
         (PAPER, BG)
     } else {
         (LIGHT_TEXT, LIGHT_SURFACE)
@@ -404,6 +440,8 @@ pub fn apply_appearance(
     typeface: &str,
 ) {
     set_typeface(ctx, typeface);
+    let monochrome = mode == "monochrome";
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(MONO_KEY), monochrome));
     let accent = accent_color(accent_id);
     let (widget_radius, window_radius, menu_radius) = match corners {
         "rounded" => (12, 18, 16),
@@ -417,9 +455,13 @@ pub fn apply_appearance(
     };
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let mut style = (*ctx.style_of(theme)).clone();
-        style.visuals = match theme {
-            egui::Theme::Dark => dark_visuals(accent, true_black),
-            egui::Theme::Light => light_visuals(accent),
+        style.visuals = if monochrome {
+            monochrome_visuals()
+        } else {
+            match theme {
+                egui::Theme::Dark => dark_visuals(accent, true_black),
+                egui::Theme::Light => light_visuals(accent),
+            }
         };
         if background == "glassy" {
             let fill = style.visuals.window_fill;
@@ -446,9 +488,44 @@ pub fn apply_appearance(
     ctx.set_theme(match mode {
         "light" => egui::ThemePreference::Light,
         "auto" => egui::ThemePreference::System,
+        "monochrome" => egui::ThemePreference::Dark,
         _ => egui::ThemePreference::Dark,
     });
     ctx.request_repaint();
+}
+
+fn monochrome_visuals() -> egui::Visuals {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = MONO_BG;
+    visuals.window_fill = MONO_SURFACE;
+    visuals.extreme_bg_color = MONO_INSET;
+    visuals.faint_bg_color = MONO_VARIANT;
+    visuals.override_text_color = Some(MONO_TEXT);
+    visuals.weak_text_color = Some(MONO_MUTED);
+    visuals.hyperlink_color = MONO_ACCENT;
+    visuals.error_fg_color = MONO_ERROR;
+    visuals.warn_fg_color = MONO_WARNING;
+    visuals.selection.bg_fill = MONO_ACCENT.gamma_multiply(0.14);
+    visuals.selection.stroke = Stroke::new(1.0, MONO_ACCENT);
+    visuals.window_corner_radius = egui::CornerRadius::same(14);
+    visuals.menu_corner_radius = egui::CornerRadius::same(12);
+    visuals.widgets.noninteractive.bg_fill = MONO_BG;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, MONO_OUTLINE);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, MONO_FAINT);
+    visuals.widgets.inactive.bg_fill = MONO_VARIANT;
+    visuals.widgets.inactive.weak_bg_fill = MONO_VARIANT;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, MONO_OUTLINE);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, MONO_TEXT);
+    visuals.widgets.hovered.bg_fill = MONO_VARIANT;
+    visuals.widgets.hovered.weak_bg_fill = MONO_VARIANT;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, MONO_ACCENT.gamma_multiply(0.75));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, MONO_TEXT);
+    visuals.widgets.active.bg_fill = MONO_ACTIVE;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, MONO_ACCENT);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, MONO_TEXT);
+    visuals.widgets.open.bg_fill = MONO_VARIANT;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, MONO_OUTLINE);
+    finish_widgets(&mut visuals)
 }
 
 fn dark_visuals(accent: Color32, true_black: bool) -> egui::Visuals {
@@ -584,19 +661,30 @@ pub fn lockup(
     if glow_alpha > 0.001 {
         let glow_size = Vec2::splat(width * 1.75);
         let glow_rect = egui::Rect::from_center_size(rect.center(), glow_size);
+        let glow = if is_monochrome(ui.ctx()) {
+            MONO_ACCENT
+        } else {
+            ACCENT
+        };
         Image::from_texture(egui::load::SizedTexture::new(glow_texture, glow_size))
             .tint(Color32::from_rgba_unmultiplied(
-                ACCENT.r(),
-                ACCENT.g(),
-                ACCENT.b(),
+                glow.r(),
+                glow.g(),
+                glow.b(),
                 (glow_alpha * 255.0) as u8,
             ))
             .paint_at(ui, glow_rect);
     }
     let image_rect = egui::Rect::from_center_size(rect.center(), Vec2::new(width, height));
-    Image::new(egui::include_image!("../assets/brand/lockup-dark.svg"))
-        .tint(Color32::from_white_alpha((opacity * 255.0) as u8))
-        .paint_at(ui, image_rect);
+    if is_monochrome(ui.ctx()) {
+        Image::new(egui::include_image!("../assets/brand/lockup-mono.svg"))
+            .tint(Color32::from_white_alpha((opacity * 255.0) as u8))
+            .paint_at(ui, image_rect);
+    } else {
+        Image::new(egui::include_image!("../assets/brand/lockup-dark.svg"))
+            .tint(Color32::from_white_alpha((opacity * 255.0) as u8))
+            .paint_at(ui, image_rect);
+    }
 }
 
 /// A labelled, outlined password/text field matching the Android gate.
@@ -607,10 +695,16 @@ pub fn field(
     value: &mut String,
     password: bool,
 ) -> Response {
-    let label = ui.label(RichText::new(label).size(12.5).color(MUTED));
+    let mono = is_monochrome(ui.ctx());
+    let (label_color, field_fill, field_outline, focus_stroke) = if mono {
+        (MONO_MUTED, MONO_VARIANT, MONO_OUTLINE, MONO_ACCENT)
+    } else {
+        (MUTED, SURFACE_VARIANT, OUTLINE, ACCENT)
+    };
+    let label = ui.label(RichText::new(label).size(12.5).color(label_color));
     let frame = Frame::new()
-        .fill(SURFACE_VARIANT)
-        .stroke(Stroke::new(1.0, OUTLINE))
+        .fill(field_fill)
+        .stroke(Stroke::new(1.0, field_outline))
         .corner_radius(10)
         .inner_margin(Margin::symmetric(12, 11));
     let inner = frame.show(ui, |ui| {
@@ -629,7 +723,7 @@ pub fn field(
         ui.painter().rect_stroke(
             inner.response.rect,
             egui::CornerRadius::same(10),
-            Stroke::new(1.0, ACCENT),
+            Stroke::new(1.0, focus_stroke),
             egui::StrokeKind::Outside,
         );
     }
@@ -639,8 +733,29 @@ pub fn field(
 
 /// The full-width violet action button used on the gate and recovery screen.
 pub fn primary_button(ui: &mut Ui, label: &str, enabled: bool, width: f32) -> bool {
-    let fill = if enabled { ACCENT } else { SURFACE_VARIANT };
-    let text = if enabled { ON_ACCENT } else { MUTED };
+    let mono = is_monochrome(ui.ctx());
+    let fill = if enabled {
+        if mono {
+            MONO_ACCENT
+        } else {
+            ACCENT
+        }
+    } else if mono {
+        MONO_VARIANT
+    } else {
+        SURFACE_VARIANT
+    };
+    let text = if enabled {
+        if mono {
+            MONO_ON_ACCENT
+        } else {
+            ON_ACCENT
+        }
+    } else if mono {
+        MONO_MUTED
+    } else {
+        MUTED
+    };
     ui.add_enabled_ui(enabled, |ui| {
         ui.add_sized(
             [width, 50.0],

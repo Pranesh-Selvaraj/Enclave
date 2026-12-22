@@ -89,7 +89,14 @@ right. Narrow windows stack the rail above the pages.
 Open **Settings** in the sidebar. Appearance is stored in the encrypted vault and
 restored after unlock:
 
-- **Theme:** Auto (follows the OS), Dark, or Light.
+- **Theme:** Auto (follows the OS), Dark, Light, or **Monochrome**. Monochrome
+  uses a strictly neutral dark grayscale palette with no hue: accent colours are
+  ignored (the Accent row explains this), semantic/status colours are neutral,
+  page-icon and template emoji are hidden in favour of initials or plain glyphs,
+  covers and whiteboard stickies render in grayscale, and the gate uses a
+  monochrome lockup. The **True black (OLED)** switch is disabled in Monochrome
+  because the palette is fixed. Switching back to Dark, Light or Auto restores
+  the stored accent, emoji and colours.
 - **Typeface:** Inter (bundled default), System, Serif or Mono. Inter and
   JetBrains Mono ship with the app; System and Serif load a common platform
   face (DejaVu, Liberation, Noto, Arial, Georgia or Times depending on the OS)
@@ -97,14 +104,16 @@ restored after unlock:
   the whole shell, editor and headings.
 - **Accent:** Violet, Blue, Green, Teal, Orange or Red, plus a custom colour well
   that stores `#RRGGBB`. Primary buttons choose white or dark ink by WCAG
-  contrast, including for custom colours.
+  contrast, including for custom colours. Monochrome overrides the accent with
+  neutral grayscale without discarding the stored choice.
 - **Density:** Narrow, Normal or Wide — sidebar width and control spacing.
 - **Page width:** Compact, Wide or Full — the centred editor column.
 - **Background:** Matte (solid), Soft glow (subtle accent ambient gradient in
   the editor/home area) or Glassy (stronger ambient gradient with translucent
   panel surfaces; this is a native approximation without backdrop blur).
 - **True black (OLED):** pure-black dark surfaces for OLED displays, applied
-  only when the active theme is dark.
+  only when the active theme is dark; disabled in Monochrome, which uses its own
+  fixed grayscale palette.
 - **Corners:** Standard, Rounded or Rounder — scales window, menu, button and
   custom-painted card corner radii across the shell.
 - **Reduce motion:** disables egui interface animations (hover/menu easing).

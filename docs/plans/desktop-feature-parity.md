@@ -124,7 +124,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Feature | Status | Where it lands / issue |
 | --- | --- | --- |
 | Auto/light/dark, accent presets and custom accent | ✅ | Auto/Dark/Light, six accessible presets and a colour well storing `#RRGGBB`; the on-accent ink follows custom colours |
-| Monochrome theme | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Monochrome theme | ✅ | `desktop_theme=monochrome` selects a strict neutral dark grayscale palette with no hue; accent controls note grayscale-only, OLED is disabled, page/template emoji are hidden, covers/stickies are desaturated, and the gate uses the bundled monochrome lockup |
 | Background styles (Matte/Soft glow/Glassy) | ✅ | Matte solid; Soft glow accent ambient gradient behind central content; Glassy stronger gradient with translucent panel/window surfaces (native approximation, no backdrop blur) |
 | OLED true black | ✅ | `desktop_oled` switch makes dark surfaces pure black in dark mode; persisted in the encrypted vault |
 | Corner presets and reduced motion | ✅ | Standard/Rounded/Rounder scales egui windows/menus/widgets and custom-painted card radii via a theme-derived delta; Reduce motion sets `Style::animation_time` to zero |
