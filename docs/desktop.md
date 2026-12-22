@@ -197,10 +197,13 @@ remote provider you explicitly consent to.
 
 - **Configure:** open **AI settings…** from Settings, the **AI** sidebar entry
   or the Ask AI panel. Set the provider URL, chat model, embedding model and
-  optional API key, then tick **Enable AI**. The key is stored in the
-  encrypted vault settings and sent only as a Bearer token to that endpoint. A
-  non-loopback URL shows the remote-consent checkbox, and the worker refuses
-  requests until consent is recorded.
+  optional API key, then tick **Enable AI**. **Load models** queries the
+  provider's OpenAI-compatible `/models` endpoint (same enabled/consent rules)
+  and fills chat and embedding dropdowns under the text fields; the list
+  clears when the URL changes. The key is stored in the encrypted vault
+  settings and sent only as a Bearer token to that endpoint. A non-loopback URL
+  shows the remote-consent checkbox, and the worker refuses requests until
+  consent is recorded.
 - **Index:** **Build index** embeds active page text (up to 6,000 characters
   per page) into the vault's encrypted embeddings table; progress is shown and
   Stop cancels. Empty pages are skipped.

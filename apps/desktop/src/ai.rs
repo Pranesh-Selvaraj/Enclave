@@ -395,6 +395,73 @@ pub fn parse_embeddings(body: &str, expected: usize) -> Result<Vec<Vec<f64>>, St
         .collect()
 }
 
+/// Parse an OpenAI-compatible `/models` response into a sorted, deduplicated
+/// list of model ids.
+pub fn parse_models(body: &str) -> Result<Vec<String>, String> {
+    let value: Value = serde_json::from_str(body)
+        .map_err(|_| "AI provider returned an invalid models response.".to_owned())?;
+    if let Some(message) = value.pointer("/error/message").and_then(Value::as_str) {
+        return Err(format!("AI provider error: {message}"));
+    }
+    let items = value
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "AI provider returned no model list.".to_owned())?;
+    let mut models: Vec<String> = Vec::new();
+    for item in items {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let id = id.trim();
+        if id.is_empty() || id.chars().count() > 200 {
+            continue;
+        }
+        if !models.iter().any(|existing| existing == id) {
+            models.push(id.to_owned());
+        }
+        if models.len() >= 500 {
+            break;
+        }
+    }
+    if models.is_empty() {
+        return Err("AI provider returned no models.".to_owned());
+    }
+    models.sort_by(|a, b| {
+        a.to_ascii_lowercase()
+            .cmp(&b.to_ascii_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+    Ok(models)
+}
+
+/// Fetch the model ids advertised by the configured provider. Requires the
+/// same opt-in/consent validation as every other provider request.
+pub fn list_models(config: &AiConfig) -> Result<Vec<String>, String> {
+    config.validate()?;
+    let url = endpoint(&config.provider_url, "models");
+    let mut request = ureq::get(&url)
+        .config()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .http_status_as_error(false)
+        .build();
+    let api_key = config.api_key.trim();
+    if !api_key.is_empty() {
+        request = request.header("Authorization", &format!("Bearer {api_key}"));
+    }
+    let mut response = request
+        .call()
+        .map_err(|error| format!("AI request failed: {error}"))?;
+    let status = response.status().as_u16();
+    let text = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|error| format!("Could not read models response: {error}"))?;
+    if !response.status().is_success() {
+        return Err(http_error_message(status, &text));
+    }
+    parse_models(&text)
+}
+
 pub fn http_error_message(status: u16, body: &str) -> String {
     let detail: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
     let detail = clip_chars(&detail, 240);
@@ -641,6 +708,58 @@ mod tests {
         assert!(parse_embeddings(r#"{"data":[{"index":0,"embedding":["x"]}]}"#, 1).is_err());
         assert!(parse_embeddings(r#"{"data":[{"index":0,"embedding":[]}]}"#, 1).is_err());
         assert!(http_error_message(404, "model not found").contains("HTTP 404"));
+    }
+
+    #[test]
+    fn models_parse_sorted_deduped_and_fetch_with_auth() {
+        let parsed = parse_models(
+            r#"{"data":[{"id":"zeta"},{"id":"Alpha"},{"id":"Alpha"},{"id":""},{"id":"beta"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed, vec!["Alpha", "beta", "zeta"]);
+        assert!(parse_models(r#"{"data":[]}"#).is_err());
+        assert!(parse_models(r#"{"error":{"message":"bad key"}}"#)
+            .unwrap_err()
+            .contains("bad key"));
+        assert!(parse_models("not json").is_err());
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock models server");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let (headers, _) = read_http_request(&mut stream);
+            let path = headers
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("")
+                .to_owned();
+            let body = r#"{"data":[{"id":"qwen"},{"id":"llama"}]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+            (path, headers)
+        });
+        let config = AiConfig {
+            enabled: true,
+            provider_url: format!("http://127.0.0.1:{port}/v1"),
+            api_key: "list-token".to_owned(),
+            ..AiConfig::default()
+        };
+        assert_eq!(list_models(&config).unwrap(), vec!["llama", "qwen"]);
+        let (path, headers) = server.join().expect("mock server");
+        assert!(path.ends_with("/v1/models"));
+        assert!(headers
+            .to_ascii_lowercase()
+            .contains("authorization: bearer list-token"));
+
+        let mut off = config.clone();
+        off.enabled = false;
+        assert!(list_models(&off).is_err());
     }
 
     #[test]

@@ -39,7 +39,7 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **85 core tests · 128 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
+| **85 core tests · 130 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
@@ -251,7 +251,7 @@ No relay, no cloud, no account. Devices on the same Wi-Fi see only ciphertext an
 
 ## Local AI
 
-**Desktop preview, opt-in and off by default** ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)). Enable it from **Settings → AI settings** or the **AI** sidebar entry, point it at an OpenAI-compatible endpoint (Ollama `http://127.0.0.1:11434/v1`, llama.cpp/llama-server, LM Studio, vLLM, or an explicitly consented remote provider) and optionally add an API key (stored in the encrypted vault settings). Nothing leaves the device until you enable AI and ask a question.
+**Desktop preview, opt-in and off by default** ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)). Enable it from **Settings → AI settings** or the **AI** sidebar entry, point it at an OpenAI-compatible endpoint (Ollama `http://127.0.0.1:11434/v1`, llama.cpp/llama-server, LM Studio, vLLM, or an explicitly consented remote provider) and optionally add an API key (stored in the encrypted vault settings). **Load models** fetches the provider's `/models` list into chat and embedding pickers. Nothing leaves the device until you enable AI and ask a question.
 
 - **Retrieval:** **Build index** embeds active page text into the encrypted vault (`embeddings` + `sqlite-vec`); each question combines embedding KNN with full-text search as the fallback, restricted to active pages.
 - **Answers:** the **Ask AI** panel streams the reply, can stop it, and lists source pages with snippets that open the page.
