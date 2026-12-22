@@ -225,6 +225,7 @@ pub enum Command {
     },
     SyncStatus,
     CheckUpdate,
+    SetUpdateChannel(String),
     DownloadUpdate,
     LoadAiSettings,
     SaveAiSettings {
@@ -262,6 +263,7 @@ pub enum Event {
         corners: String,
         reduce_motion: bool,
         sync_enabled: bool,
+        update_channel: String,
     },
     Templates(Vec<UserTemplateInfo>),
     TemplateSaved {
@@ -1057,8 +1059,34 @@ impl CoreWorker {
                             let status = runtime.block_on(core.network_status());
                             let _ = event_tx.send(sync_status_event(&status));
                         }
+                        Command::SetUpdateChannel(channel) => {
+                            if matches!(channel.as_str(), "stable" | "beta") {
+                                match core.set_setting("desktop_update_channel", &channel) {
+                                    Ok(()) => {
+                                        let _ = event_tx.send(settings_event(&core));
+                                    }
+                                    Err(error) => {
+                                        let _ = event_tx.send(Event::Error(error.to_string()));
+                                    }
+                                }
+                            } else {
+                                let _ = event_tx
+                                    .send(Event::Error("Unknown update channel.".to_owned()));
+                            }
+                        }
                         Command::CheckUpdate => {
-                            match core_api::updater::check_for_update(env!("CARGO_PKG_VERSION")) {
+                            let channel = core
+                                .get_setting("desktop_update_channel")
+                                .ok()
+                                .flatten()
+                                .and_then(|value| {
+                                    core_api::updater::UpdateChannel::parse(&value).ok()
+                                })
+                                .unwrap_or(core_api::updater::UpdateChannel::Stable);
+                            match core_api::updater::check_for_update_channel(
+                                env!("CARGO_PKG_VERSION"),
+                                channel,
+                            ) {
                                 Ok((info, asset)) => {
                                     pending_update = asset;
                                     let _ = event_tx.send(Event::UpdateChecked(UpdateStatusInfo {
@@ -1366,6 +1394,9 @@ fn settings_event(core: &EnclaveCore) -> Event {
         .unwrap_or_else(|| "standard".to_owned());
     let reduce_motion = setting("desktop_reduce_motion").is_some_and(|value| value == "true");
     let sync_enabled = setting("desktop_sync_enabled").is_some_and(|value| value == "true");
+    let update_channel = setting("desktop_update_channel")
+        .filter(|value| matches!(value.as_str(), "stable" | "beta"))
+        .unwrap_or_else(|| "stable".to_owned());
     Event::Settings {
         auto_lock_minutes: minutes,
         layout,
@@ -1381,6 +1412,7 @@ fn settings_event(core: &EnclaveCore) -> Event {
         corners,
         reduce_motion,
         sync_enabled,
+        update_channel,
     }
 }
 
@@ -2172,10 +2204,12 @@ mod tests {
             corners,
             reduce_motion,
             sync_enabled,
+            update_channel,
         } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
         else {
             unreachable!()
         };
+        assert_eq!(update_channel, "stable", "default channel is stable");
         assert_eq!(auto_lock_minutes, 5, "default auto-lock is five minutes");
         assert_eq!(layout, "list", "default home layout is the list panel");
         assert_eq!(sort, "updated", "default order is most recently updated");
@@ -2258,6 +2292,7 @@ mod tests {
             corners,
             reduce_motion,
             sync_enabled,
+            update_channel: _,
         } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
         else {
             unreachable!()

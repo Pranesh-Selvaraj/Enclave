@@ -78,6 +78,17 @@ enum class EditorWidth(val id: String, val label: String, val maxWidth: Dp) {
     }
 }
 
+/** Release channel the updater checks; beta also considers pre-releases. */
+enum class UpdateChannelPref(val id: String, val label: String) {
+    STABLE("stable", "Stable"),
+    BETA("beta", "Beta (pre-releases)");
+
+    companion object {
+        fun fromId(id: String?): UpdateChannelPref =
+            entries.firstOrNull { it.id == id } ?: STABLE
+    }
+}
+
 /** How the vault is unlocked on this device. PIN is the Android default. */
 enum class AuthMode(val id: String, val label: String) {
     PIN("pin", "PIN"),
@@ -120,6 +131,7 @@ object AppPrefs {
     private const val KEY_CREATE_DEFAULT = "create_default"
     private const val KEY_HAPTICS = "haptics_enabled"
     private const val KEY_REDUCE_MOTION = "reduce_motion"
+    private const val KEY_UPDATE_CHANNEL = "update_channel"
 
     var themeMode by mutableStateOf(ThemeMode.SYSTEM)
         private set
@@ -164,6 +176,9 @@ object AppPrefs {
     var reduceMotion by mutableStateOf(false)
         private set
 
+    var updateChannel by mutableStateOf(UpdateChannelPref.STABLE)
+        private set
+
     fun load(context: Context) {
         val prefs = prefs(context)
         themeMode = ThemeMode.fromId(prefs.getString(KEY_THEME, null))
@@ -176,6 +191,7 @@ object AppPrefs {
         createDefault = CreateDefault.fromId(prefs.getString(KEY_CREATE_DEFAULT, null))
         hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true)
         reduceMotion = prefs.getBoolean(KEY_REDUCE_MOTION, false)
+        updateChannel = UpdateChannelPref.fromId(prefs.getString(KEY_UPDATE_CHANNEL, null))
     }
 
     fun setThemeMode(context: Context, mode: ThemeMode) {
@@ -232,6 +248,11 @@ object AppPrefs {
     fun setReduceMotion(context: Context, enabled: Boolean) {
         reduceMotion = enabled
         prefs(context).edit().putBoolean(KEY_REDUCE_MOTION, enabled).apply()
+    }
+
+    fun setUpdateChannel(context: Context, value: UpdateChannelPref) {
+        updateChannel = value
+        prefs(context).edit().putString(KEY_UPDATE_CHANNEL, value.id).apply()
     }
 
     private fun prefs(context: Context) =

@@ -53,9 +53,13 @@ struct GhRelease {
     tag_name: String,
     body: Option<String>,
     assets: Vec<GhAsset>,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    draft: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct GhAsset {
     name: String,
     browser_download_url: String,
@@ -112,38 +116,142 @@ fn expected_sha256(digest: &str) -> CoreResult<String> {
     Ok(hex.to_ascii_lowercase())
 }
 
-/// "1.2.0" / "v1.2.0" → [1, 2, 0]. Only the numeric version core is parsed:
-/// prerelease (`-rc.1`) and build (`+build5`) suffixes are ignored, so
-/// `1.2.0-rc.1` compares equal to `1.2.0` instead of looking newer because of
-/// the extra numeric component.
-fn parse_version(v: &str) -> Vec<u32> {
+/// Update channel: stable only, or beta including GitHub pre-releases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateChannel {
+    Stable,
+    Beta,
+}
+
+impl UpdateChannel {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "stable" => Ok(Self::Stable),
+            "beta" => Ok(Self::Beta),
+            other => Err(format!(
+                "Unknown update channel “{other}” (use stable or beta)."
+            )),
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PrePart {
+    Number(u64),
+    Text(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedVersion {
+    core: Vec<u32>,
+    pre: Option<Vec<PrePart>>,
+}
+
+/// Parse a version into its numeric core and an optional pre-release suffix.
+/// Build metadata (`+…`) and the project's `-native` app label are ignored; a
+/// literal `-native` tag means "the native build of this release", not a
+/// pre-release, so `0.2.0` and `0.2.0-native` compare equal.
+fn parse_version(v: &str) -> ParsedVersion {
     let start = v.find(|c: char| c.is_ascii_digit()).unwrap_or(v.len());
-    v[start..]
-        .split(['-', '+'])
-        .next()
-        .unwrap_or("")
+    let rest = &v[start..];
+    let rest = rest.split('+').next().unwrap_or("");
+    let (core_str, pre_str) = match rest.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (rest, None),
+    };
+    let core = core_str
         .split(|c: char| !c.is_ascii_digit())
-        .filter_map(|p| p.parse::<u32>().ok())
-        .collect()
+        .filter_map(|part| part.parse::<u32>().ok())
+        .collect();
+    let pre = pre_str.and_then(|pre| {
+        let pre = pre.trim();
+        if pre.is_empty() || pre.eq_ignore_ascii_case("native") {
+            return None;
+        }
+        Some(
+            pre.split('.')
+                .map(|part| {
+                    if !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()) {
+                        PrePart::Number(part.parse().unwrap_or(u64::MAX))
+                    } else {
+                        PrePart::Text(part.to_ascii_lowercase())
+                    }
+                })
+                .collect(),
+        )
+    });
+    ParsedVersion { core, pre }
+}
+
+fn compare_versions(a: &ParsedVersion, b: &ParsedVersion) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    for index in 0..a.core.len().max(b.core.len()) {
+        match a
+            .core
+            .get(index)
+            .copied()
+            .unwrap_or(0)
+            .cmp(&b.core.get(index).copied().unwrap_or(0))
+        {
+            Ordering::Equal => {}
+            other => return other,
+        }
+    }
+    match (&a.pre, &b.pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => {
+            for index in 0..a.len().max(b.len()) {
+                match (a.get(index), b.get(index)) {
+                    (None, None) => break,
+                    (None, Some(_)) => return Ordering::Less,
+                    (Some(_), None) => return Ordering::Greater,
+                    (Some(PrePart::Number(x)), Some(PrePart::Number(y))) => match x.cmp(y) {
+                        Ordering::Equal => {}
+                        other => return other,
+                    },
+                    (Some(PrePart::Text(x)), Some(PrePart::Text(y))) => match x.cmp(y) {
+                        Ordering::Equal => {}
+                        other => return other,
+                    },
+                    // Semver: numeric identifiers sort before alphanumeric ones.
+                    (Some(PrePart::Number(_)), Some(PrePart::Text(_))) => return Ordering::Less,
+                    (Some(PrePart::Text(_)), Some(PrePart::Number(_))) => return Ordering::Greater,
+                }
+            }
+            Ordering::Equal
+        }
+    }
 }
 
 pub fn is_newer(latest: &str, current: &str) -> bool {
-    let l = parse_version(latest);
-    let c = parse_version(current);
-    let n = l.len().max(c.len());
-    for i in 0..n {
-        match l
-            .get(i)
-            .copied()
-            .unwrap_or(0)
-            .cmp(&c.get(i).copied().unwrap_or(0))
-        {
-            std::cmp::Ordering::Greater => return true,
-            std::cmp::Ordering::Less => return false,
-            std::cmp::Ordering::Equal => {}
-        }
-    }
-    false
+    compare_versions(&parse_version(latest), &parse_version(current)) == std::cmp::Ordering::Greater
+}
+
+fn select_release<'a>(
+    releases: &'a [GhRelease],
+    current_version: &str,
+    channel: UpdateChannel,
+) -> Option<&'a GhRelease> {
+    releases
+        .iter()
+        .filter(|release| !release.draft)
+        .filter(|release| channel == UpdateChannel::Beta || !release.prerelease)
+        .filter(|release| is_newer(release.tag_name.trim_start_matches('v'), current_version))
+        .max_by(|left, right| {
+            compare_versions(
+                &parse_version(left.tag_name.trim_start_matches('v')),
+                &parse_version(right.tag_name.trim_start_matches('v')),
+            )
+        })
 }
 
 /// Native Android assets use a distinct prefix so the updater can never select
@@ -215,36 +323,55 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
-/// Query the latest GitHub release for `current_version`. Returns the info to
-/// show and the asset the core should download next (never a caller-supplied
-/// URL). Blocking — call it off the async runtime's worker threads.
-pub fn check_for_update(current_version: &str) -> CoreResult<(UpdateInfo, Option<UpdateAsset>)> {
-    let json = ureq::get(&format!(
-        "https://api.github.com/repos/{REPO}/releases/latest"
-    ))
-    .header("User-Agent", UA)
-    .header("Accept", "application/vnd.github+json")
-    .call()
-    .map_err(|e| CoreError::Network(format!("Update check failed: {e}")))?
-    .body_mut()
-    .read_to_string()
-    .map_err(|e| CoreError::Network(format!("Update check failed: {e}")))?;
+/// Query GitHub releases for `current_version` on `channel`. Returns the
+/// info to show and the asset the core should download next (never a
+/// caller-supplied URL). Blocking — call off the async runtime's workers.
+pub fn check_for_update_channel(
+    current_version: &str,
+    channel: UpdateChannel,
+) -> CoreResult<(UpdateInfo, Option<UpdateAsset>)> {
+    let url = match channel {
+        UpdateChannel::Stable => {
+            format!("https://api.github.com/repos/{REPO}/releases/latest")
+        }
+        UpdateChannel::Beta => {
+            format!("https://api.github.com/repos/{REPO}/releases?per_page=30")
+        }
+    };
+    let json = ureq::get(&url)
+        .header("User-Agent", UA)
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| CoreError::Network(format!("Update check failed: {e}")))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| CoreError::Network(format!("Update check failed: {e}")))?;
 
-    let release: GhRelease = serde_json::from_str(&json)
-        .map_err(|e| CoreError::Network(format!("Unexpected release response: {e}")))?;
-    let latest = release.tag_name.trim_start_matches('v').to_string();
-    let asset = pick_asset(&release.assets);
+    let releases: Vec<GhRelease> = match channel {
+        UpdateChannel::Stable => vec![serde_json::from_str(&json)
+            .map_err(|e| CoreError::Network(format!("Unexpected release response: {e}")))?],
+        UpdateChannel::Beta => serde_json::from_str(&json)
+            .map_err(|e| CoreError::Network(format!("Unexpected release response: {e}")))?,
+    };
+    let release = select_release(&releases, current_version, channel);
+    let latest = release
+        .map(|release| release.tag_name.trim_start_matches('v').to_string())
+        .unwrap_or_else(|| current_version.to_string());
+    let asset = release.and_then(|release| pick_asset(&release.assets));
 
     let info = UpdateInfo {
         current_version: current_version.to_string(),
         latest_version: latest.clone(),
-        update_available: update_is_available(&latest, current_version, asset.is_some()),
-        notes: release.body.clone().unwrap_or_default(),
+        update_available: release.is_some()
+            && update_is_available(&latest, current_version, asset.is_some()),
+        notes: release
+            .and_then(|release| release.body.clone())
+            .unwrap_or_default(),
         asset_name: asset.map(|a| a.name.clone()),
         asset_size: asset.map(|a| a.size),
     };
 
-    let pending = asset.map(|a| UpdateAsset {
+    let pending = release.zip(asset).map(|(release, a)| UpdateAsset {
         name: a.name.clone(),
         url: a.browser_download_url.clone(),
         size: a.size,
@@ -257,6 +384,11 @@ pub fn check_for_update(current_version: &str) -> CoreResult<(UpdateInfo, Option
     });
 
     Ok((info, pending))
+}
+
+/// Query the latest stable GitHub release for `current_version`.
+pub fn check_for_update(current_version: &str) -> CoreResult<(UpdateInfo, Option<UpdateAsset>)> {
+    check_for_update_channel(current_version, UpdateChannel::Stable)
 }
 
 /// Stream `asset` into `dest_dir`, verifying its SHA-256 digest, size and
@@ -443,6 +575,76 @@ mod tests {
             size: 1,
             digest: None,
         }
+    }
+
+    fn release(tag: &str, prerelease: bool, draft: bool, asset: Option<GhAsset>) -> GhRelease {
+        GhRelease {
+            tag_name: tag.into(),
+            body: Some(format!("notes for {tag}")),
+            assets: asset.into_iter().collect(),
+            prerelease,
+            draft,
+        }
+    }
+
+    #[test]
+    fn beta_channel_selects_the_highest_including_prereleases() {
+        let assets = || {
+            vec![
+                gh(
+                    "enclave_1.15.0_universal.apk",
+                    "https://example.invalid/tauri.apk",
+                ),
+                gh(
+                    "enclave-native-universal.apk",
+                    "https://example.invalid/native.apk",
+                ),
+            ]
+        };
+        let releases = vec![
+            release("v0.2.0", false, false, Some(assets()[0].clone())),
+            release("v0.3.0-beta.2", true, false, Some(assets()[0].clone())),
+            release("v0.3.0-beta.10", true, false, Some(assets()[0].clone())),
+            release("v0.4.0", true, true, Some(assets()[0].clone())),
+        ];
+        let stable = select_release(&releases, "0.2.0-native", UpdateChannel::Stable);
+        assert!(stable.is_none(), "stable channel ignores prereleases");
+        let beta = select_release(&releases, "0.2.0-native", UpdateChannel::Beta)
+            .expect("beta offers the newest prerelease");
+        assert_eq!(beta.tag_name, "v0.3.0-beta.10");
+        assert_eq!(beta.body.as_deref(), Some("notes for v0.3.0-beta.10"));
+
+        // A current beta already on the newest prerelease is up to date.
+        assert!(select_release(&releases, "0.3.0-beta.10", UpdateChannel::Beta).is_none());
+        // Drafts are never selected even if their version is highest.
+        let only_draft = vec![release("v9.0.0", false, true, None)];
+        assert!(select_release(&only_draft, "0.2.0", UpdateChannel::Beta).is_none());
+        // A stable release newer than a beta wins in the beta channel.
+        let with_stable = vec![
+            release("v0.3.0-beta.2", true, false, None),
+            release("v0.3.0", false, false, None),
+        ];
+        assert_eq!(
+            select_release(&with_stable, "0.2.0-native", UpdateChannel::Beta)
+                .unwrap()
+                .tag_name,
+            "v0.3.0"
+        );
+    }
+
+    #[test]
+    fn prerelease_and_native_suffix_ordering() {
+        assert!(!is_newer("0.2.0", "0.2.0-native"));
+        assert!(!is_newer("0.2.0-native", "0.2.0"));
+        assert!(is_newer("0.3.0-rc.1", "0.2.0-native"));
+        assert!(is_newer("0.3.0", "0.3.0-rc.1"));
+        assert!(is_newer("1.13.0-rc.2", "1.13.0-rc.1"));
+        assert!(!is_newer("1.13.0-rc.1", "1.13.0"));
+        assert!(is_newer("1.13.0-alpha", "1.0.0"));
+        assert!(is_newer("2.0.0-beta.1", "2.0.0-alpha.9"));
+        assert_eq!(UpdateChannel::parse(" BETA ").unwrap(), UpdateChannel::Beta);
+        assert_eq!(UpdateChannel::parse("").unwrap(), UpdateChannel::Stable);
+        assert!(UpdateChannel::parse("nightly").is_err());
     }
 
     #[test]

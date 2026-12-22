@@ -95,6 +95,7 @@ private enum class SettingsSheet {
     TEXT_SIZE,
     PAGE_WIDTH,
     CREATE_DEFAULT,
+    UPDATE_CHANNEL,
 }
 
 /**
@@ -384,6 +385,12 @@ fun SettingsScreen(
             } else {
                 item {
                     SettingsRow(
+                        title = "Update channel",
+                        value = AppPrefs.updateChannel.label,
+                    ) { sheet = SettingsSheet.UPDATE_CHANNEL }
+                }
+                item {
+                    SettingsRow(
                         title = "Check for updates",
                         value = updateBusy,
                     ) {
@@ -394,7 +401,10 @@ fun SettingsScreen(
                             message = null
                             runCatching {
                                 withContext(Dispatchers.IO) {
-                                    Core.ffi.checkUpdate(installedVersion(context).first)
+                                    Core.ffi.checkUpdateChannel(
+                                        installedVersion(context).first,
+                                        AppPrefs.updateChannel.id,
+                                    )
                                 }
                             }
                                 .onSuccess { info ->
@@ -439,6 +449,13 @@ fun SettingsScreen(
                 SettingsRow(
                     "Version",
                     "${installed.first} (${installed.second})",
+                    onClick = null,
+                )
+            }
+            item {
+                SettingsRow(
+                    "Update channel",
+                    AppPrefs.updateChannel.label,
                     onClick = null,
                 )
             }
@@ -524,6 +541,20 @@ fun SettingsScreen(
             options = CreateDefault.entries.map { it to it.label },
             selected = AppPrefs.createDefault,
             onSelect = { AppPrefs.setCreateDefault(context, it); sheet = null },
+            onDismiss = { sheet = null },
+        )
+
+        SettingsSheet.UPDATE_CHANNEL -> OptionSheet(
+            title = "Update channel",
+            options = UpdateChannelPref.entries.map { it to it.label },
+            selected = AppPrefs.updateChannel,
+            onSelect = {
+                AppPrefs.setUpdateChannel(context, it)
+                updateInfo = null
+                updateError = null
+                message = null
+                sheet = null
+            },
             onDismiss = { sheet = null },
         )
 
