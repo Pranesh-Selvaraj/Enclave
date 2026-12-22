@@ -19,6 +19,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.core_api.FfiCore
+import com.enclave.app.sync.SyncController
 
 /**
  * Foreground service that keeps the P2P sync stack alive while the app is
@@ -45,6 +46,12 @@ class SyncService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    // A START_STICKY restart (or an explicit start before the policy allows
+    // it) must not keep syncing against the user's charging/Wi-Fi/manual rule.
+    if (!SyncController.serviceAllowed(applicationContext)) {
+      stopSelf()
+      return START_NOT_STICKY
+    }
     val notify = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       notify.createNotificationChannel(

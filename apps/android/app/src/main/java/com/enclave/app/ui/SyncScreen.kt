@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.enclave.app.core.Core
 import com.enclave.app.sync.SyncController
+import com.enclave.app.sync.SyncPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -75,6 +76,7 @@ fun SyncScreen(onBack: () -> Unit) {
     var host by remember { mutableStateOf("") }
     var port by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var policyOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         SyncController.refresh(context)
@@ -136,6 +138,50 @@ fun SyncScreen(onBack: () -> Unit) {
                                 if (on) SyncController.enable(context) else SyncController.disable(context)
                             },
                         )
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "When sync runs",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    SyncController.policy.detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = { policyOpen = true }) {
+                                Text(SyncController.policy.label)
+                            }
+                        }
+                        val blocked = SyncController.blockedReason
+                        if (enabled && blocked != null) {
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                blocked,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            TextButton(onClick = { SyncController.syncNow(context) }) {
+                                Text("Sync now")
+                            }
+                        } else if (enabled && SyncController.policy != SyncPolicy.ALWAYS) {
+                            Spacer(Modifier.size(8.dp))
+                            TextButton(onClick = { SyncController.syncNow(context) }) {
+                                Text("Sync now")
+                            }
+                        }
                     }
                 }
             }
@@ -303,6 +349,19 @@ fun SyncScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+
+    if (policyOpen) {
+        OptionSheet(
+            title = "When sync runs",
+            options = SyncPolicy.entries.map { it to it.label },
+            selected = SyncController.policy,
+            onSelect = {
+                SyncController.setPolicy(context, it)
+                policyOpen = false
+            },
+            onDismiss = { policyOpen = false },
+        )
     }
 }
 
