@@ -264,8 +264,8 @@ strikethrough, inline code, links, bullet/ordered/task lists, code fences,
 blockquotes, callouts (`> [!TYPE]`), collapsible toggles (`<details>` +
 `<summary>`), horizontal rules, pipe tables and images (`![alt](src)`). The
 page title is not included in the Markdown body. Native file dialogs, HTML
-export, per-page file import/export, nested-list indentation preservation and
-language-tagged code fences are not implemented yet
+export, nested-list indentation preservation and language-tagged code fences
+are not implemented yet
 ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237),
 [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)). Bookmarks
 export as ordinary Markdown links, and page embeds export as `[[title]]`

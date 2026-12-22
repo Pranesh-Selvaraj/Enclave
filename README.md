@@ -122,7 +122,7 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 - Nested lists, tasks, quotes, callouts, toggles, dividers and fenced code.
 - Tables with headers, cell editing and row/column operations.
 - Slash commands, bubble formatting menu, block drag handles and block menu (desktop).
-- Markdown source toggle, Markdown export (clipboard or `.md` file in the exports folder) and Markdown file drop import on desktop; encrypted whole-vault backup and restore on Android. HTML export, rich attachment blocks and native file dialogs are planned.
+- Markdown source toggle, Markdown export (clipboard or `.md` file in the exports folder) and Markdown file drop import on desktop; encrypted whole-vault backup and restore on both apps (Android SAF picker, desktop Settings → Vault). HTML export, rich attachment blocks and native file dialogs are planned.
 - Undo/redo, autosave and a native text surface that respects the platform's IME.
 
 ### Whiteboard, databases and graph (desktop preview)
