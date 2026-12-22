@@ -136,6 +136,17 @@ same as the retired app's.
   card to open that page, or right-click to choose another); **+ Mindmap** adds a
   node and **Tab** on a selected node adds a connected child, laid out to the
   right/below its siblings, with edges drawn to the parent.
+- **Present:** **Present** opens a full-window presentation of the frames in
+  top-to-bottom, left-to-right order. Each frame is fitted and clipped to its
+  bounds with the frame title, slide count and previous/next controls; use
+  **←**, **→**, **Space**, **↑**/**↓** or the on-screen buttons to navigate, and
+  **Esc** or **Exit (Esc)** to return to the editor.
+- **Export PNG:** **Export PNG** renders the whole whiteboard (background, grid
+  and elements, with 48 world units of padding) to
+  `<page title>-whiteboard.png` in the app's `exports/` folder and reports the
+  path in a toast. The image is captured at the current window resolution (not
+  the retired canvas's fixed 2× supersampling); native Save dialogs remain
+  pending.
 - **Delete:** select an element and press **Delete**/**Backspace**, use the
   **Delete** toolbar button, or right-click it and choose **Delete element**.
 - **Edit:** double-click an element, press the **Edit** toolbar button, or
@@ -148,8 +159,7 @@ same as the retired app's.
   retained.
 
 Elements use fixed default sizes and are placed from the toolbar; drag-to-create,
-resize handles, mind-map child dragging/alignment, frame presentation mode and
-PNG export are not implemented yet
+resize handles and mind-map child dragging/alignment are not implemented yet
 ([#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238)).
 
 ## Split view
@@ -183,7 +193,7 @@ each file as a new page: the filename stem becomes the title (trimmed to 120
 characters, falling back to `Imported note`) and the text is parsed with the
 same Markdown converter. Imports are limited to 2 MB and UTF-8; other file
 types are reported in the toast. Export files are plaintext Markdown under the
-app's `exports/` directory, so treat that folder as unencrypted. Native Open/Save dialogs are still pending
+app's `exports/` directory (as are exported whiteboard PNGs), so treat that folder as unencrypted. Native Open/Save dialogs are still pending
 ([#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)).
 
 The conversion covers headings 1–6, paragraphs, bold, italic, bold+italic,

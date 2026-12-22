@@ -99,6 +99,10 @@ pub enum Command {
         filename: String,
         text: String,
     },
+    ExportFile {
+        filename: String,
+        data: Vec<u8>,
+    },
     SetPageMeta {
         id: String,
         icon: Option<String>,
@@ -431,6 +435,16 @@ impl CoreWorker {
                         },
                         Command::ExportMarkdown { filename, text } => {
                             match core.export_file(&filename, text.as_bytes()) {
+                                Ok(path) => {
+                                    let _ = event_tx.send(Event::Exported { path });
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
+                        Command::ExportFile { filename, data } => {
+                            match core.export_file(&filename, &data) {
                                 Ok(path) => {
                                     let _ = event_tx.send(Event::Exported { path });
                                 }
@@ -1702,6 +1716,20 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).expect("exported markdown"),
             "# Hello\n\nBody"
+        );
+        worker.send(Command::ExportFile {
+            filename: "Board-whiteboard.png".to_owned(),
+            data: vec![0x89, b'P', b'N', b'G', 1, 2, 3],
+        });
+        let Event::Exported { path } =
+            wait_for(&worker, |event| matches!(event, Event::Exported { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(path.ends_with("Board-whiteboard.png"));
+        assert_eq!(
+            std::fs::read(&path).expect("exported png"),
+            vec![0x89, b'P', b'N', b'G', 1, 2, 3]
         );
     }
 

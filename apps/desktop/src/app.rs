@@ -151,6 +151,9 @@ pub struct EnclaveApp {
     whiteboard_drag: Option<WhiteboardDrag>,
     whiteboard_edit: Option<WhiteboardEdit>,
     whiteboard_embed_picker: Option<(String, String)>,
+    whiteboard_presenting: Option<usize>,
+    whiteboard_export: Option<WhiteboardExport>,
+    whiteboard_export_rx: Option<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>>,
     whiteboard_fit_requested: bool,
     whiteboard_edit_focus: bool,
     pending_whiteboard_save: Option<(String, String)>,
@@ -296,6 +299,9 @@ impl EnclaveApp {
             whiteboard_drag: None,
             whiteboard_edit: None,
             whiteboard_embed_picker: None,
+            whiteboard_presenting: None,
+            whiteboard_export: None,
+            whiteboard_export_rx: None,
             whiteboard_fit_requested: false,
             whiteboard_edit_focus: false,
             pending_whiteboard_save: None,
@@ -594,6 +600,9 @@ impl EnclaveApp {
         }
         self.shortcuts_open = false;
         self.notice = None;
+        self.whiteboard_presenting = None;
+        self.whiteboard_export = None;
+        self.whiteboard_export_rx = None;
         self.busy = true;
         self.worker.send(Command::Lock);
     }
@@ -686,6 +695,9 @@ impl EnclaveApp {
         self.whiteboard_selected = None;
         self.whiteboard_edit_focus = false;
         self.whiteboard_embed_picker = None;
+        self.whiteboard_presenting = None;
+        self.whiteboard_export = None;
+        self.whiteboard_export_rx = None;
         self.slash = None;
         self.focused_rect = None;
         self.block_rects.clear();
@@ -729,6 +741,9 @@ impl EnclaveApp {
         self.whiteboard_selected = None;
         self.whiteboard_edit_focus = false;
         self.whiteboard_embed_picker = None;
+        self.whiteboard_presenting = None;
+        self.whiteboard_export = None;
+        self.whiteboard_export_rx = None;
         self.slash = None;
         self.focused_rect = None;
         self.block_rects.clear();
@@ -1639,7 +1654,7 @@ impl EnclaveApp {
                 self.graph_fit_requested = true;
             }
             Event::Exported { path } => {
-                self.notice = Some((format!("Exported Markdown to {path}"), Instant::now()));
+                self.notice = Some((format!("Exported to {path}"), Instant::now()));
             }
             Event::Backlinks { title, links } => {
                 if title == self.title_edit.trim() || title == self.backlinks_title {
@@ -3762,6 +3777,220 @@ impl EnclaveApp {
         }
     }
 
+    fn whiteboard_presentation_input(&mut self, ctx: &egui::Context) {
+        let Some(mut index) = self.whiteboard_presenting else {
+            return;
+        };
+        let frames = whiteboard_frame_order(&self.whiteboard);
+        if frames.is_empty() {
+            self.whiteboard_presenting = None;
+            return;
+        }
+        index = index.min(frames.len() - 1);
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.whiteboard_presenting = None;
+            return;
+        }
+        let forward = ctx
+            .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight))
+            || ctx
+                .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown))
+            || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+        let back = ctx
+            .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft))
+            || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+        if forward {
+            index = (index + 1) % frames.len();
+        } else if back {
+            index = (index + frames.len() - 1) % frames.len();
+        }
+        self.whiteboard_presenting = Some(index);
+    }
+
+    fn whiteboard_presentation_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut index) = self.whiteboard_presenting else {
+            return;
+        };
+        let frames = whiteboard_frame_order(&self.whiteboard);
+        if frames.is_empty() {
+            self.whiteboard_presenting = None;
+            return;
+        }
+        index = index.min(frames.len() - 1);
+        self.whiteboard_presenting = Some(index);
+        let frame_id = self.whiteboard[frames[index]].id.clone();
+        let frame_title = {
+            let title = self.whiteboard[frames[index]].text.trim();
+            if title.is_empty() {
+                "Frame".to_owned()
+            } else {
+                clip_text(title, 64)
+            }
+        };
+        let frame_count = frames.len();
+        let screen = ctx.content_rect();
+        let mut nav = 0_i32;
+        let mut exit = false;
+        egui::Area::new(egui::Id::unique("whiteboard-presentation"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                let painter = ui.painter_at(rect);
+                painter.rect_filled(rect, 0, ui.bg());
+                let Some(frame) = self
+                    .whiteboard
+                    .iter()
+                    .find(|element| element.id == frame_id)
+                else {
+                    return;
+                };
+                let (pan, zoom) = fit_frame_camera(frame, rect);
+                paint_whiteboard_grid(&painter, rect, pan, zoom, ui.outline().gamma_multiply(0.45));
+                let frame_view = whiteboard_rect(frame, rect.min, pan, zoom).expand(8.0);
+                let clip = frame_view.intersect(rect);
+                let clip_painter = painter.with_clip_rect(clip);
+                paint_whiteboard_scene(
+                    ui,
+                    &clip_painter,
+                    &self.whiteboard,
+                    rect.min,
+                    pan,
+                    zoom,
+                    None,
+                );
+                painter.text(
+                    egui::pos2(rect.center().x, rect.top() + 20.0),
+                    egui::Align2::CENTER_TOP,
+                    frame_title.clone(),
+                    egui::FontId::new(14.0, crate::brand::semibold()),
+                    ui.paper().gamma_multiply(0.8),
+                );
+                painter.text(
+                    egui::pos2(rect.center().x, rect.bottom() - 34.0),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{} / {}", index + 1, frame_count),
+                    egui::FontId::new(12.0, crate::brand::medium()),
+                    ui.muted(),
+                );
+                let prev_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.right() - 88.0, rect.bottom() - 34.0),
+                    egui::vec2(36.0, 32.0),
+                );
+                if ui.put(prev_rect, egui::Button::new("←")).clicked() {
+                    nav -= 1;
+                }
+                let next_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.right() - 46.0, rect.bottom() - 34.0),
+                    egui::vec2(36.0, 32.0),
+                );
+                if ui.put(next_rect, egui::Button::new("→")).clicked() {
+                    nav += 1;
+                }
+                let exit_rect = egui::Rect::from_min_size(
+                    egui::pos2(rect.right() - 118.0, rect.top() + 14.0),
+                    egui::vec2(102.0, 30.0),
+                );
+                if ui.put(exit_rect, egui::Button::new("Exit (Esc)")).clicked() {
+                    exit = true;
+                }
+            });
+        if exit {
+            self.whiteboard_presenting = None;
+        } else if nav != 0 {
+            let next = (index as i32 + nav).rem_euclid(frame_count as i32) as usize;
+            self.whiteboard_presenting = Some(next);
+        }
+    }
+
+    fn whiteboard_export_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut export) = self.whiteboard_export.take() else {
+            return;
+        };
+        let Some(bounds) = whiteboard_bounds(&self.whiteboard) else {
+            self.whiteboard_export = None;
+            return;
+        };
+        let screen = ctx.content_rect();
+        let view_world = bounds.expand(48.0);
+        let (pan, zoom) = fit_whiteboard_view(view_world, screen);
+        let view_screen = whiteboard_view_screen(view_world, screen, pan, zoom).intersect(screen);
+        if export.crop.is_none() {
+            export.crop = Some(view_screen);
+        }
+        if export.requested && export.ticks >= 180 {
+            self.whiteboard_export = None;
+            self.whiteboard_export_rx = None;
+            self.notice = Some((
+                "PNG export failed: screenshot timed out".to_owned(),
+                Instant::now(),
+            ));
+            return;
+        }
+        let request_now = export.ticks >= 3 && !export.requested;
+        if request_now {
+            export.requested = true;
+        }
+        let crop = export.crop.unwrap_or(screen);
+        egui::Area::new(egui::Id::unique("whiteboard-export-overlay"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+                let painter = ui.painter_at(rect);
+                painter.rect_filled(rect, 0, ui.bg());
+                paint_whiteboard_grid(&painter, rect, pan, zoom, ui.outline().gamma_multiply(0.45));
+                paint_whiteboard_scene(ui, &painter, &self.whiteboard, rect.min, pan, zoom, None);
+            });
+        if export.ticks < 180 {
+            export.ticks += 1;
+            ctx.request_repaint();
+        }
+        if request_now {
+            let pixels_per_point = ctx.pixels_per_point();
+            let repaint_ctx = ctx.clone();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            self.whiteboard_export_rx = Some(receiver);
+            ctx.request_screenshot(move |image| {
+                let result = encode_whiteboard_png(&image, crop, pixels_per_point);
+                let _ = sender.send(result);
+                repaint_ctx.request_repaint();
+            });
+        }
+        self.whiteboard_export = Some(export);
+    }
+
+    fn poll_whiteboard_export(&mut self) {
+        let Some(receiver) = self.whiteboard_export_rx.take() else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(data)) => {
+                let filename = self
+                    .whiteboard_export
+                    .take()
+                    .map(|export| export.filename)
+                    .unwrap_or_else(|| "whiteboard.png".to_owned());
+                self.worker.send(Command::ExportFile { filename, data });
+            }
+            Ok(Err(error)) => {
+                self.whiteboard_export = None;
+                self.notice = Some((format!("PNG export failed: {error}"), Instant::now()));
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.whiteboard_export_rx = Some(receiver);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.whiteboard_export = None;
+                self.notice = Some((
+                    "PNG export failed: renderer disconnected".to_owned(),
+                    Instant::now(),
+                ));
+            }
+        }
+    }
+
     fn whiteboard_ui(&mut self, ui: &mut egui::Ui) {
         let mut add: Option<&str> = None;
         let mut delete = false;
@@ -3769,6 +3998,10 @@ impl EnclaveApp {
         let mut fit = false;
         let mut zoom_in = false;
         let mut zoom_out = false;
+        let mut present = false;
+        let mut export_png = false;
+        let frame_count = whiteboard_frame_order(&self.whiteboard).len();
+        let has_elements = !self.whiteboard.is_empty();
         ui.horizontal_wrapped(|ui| {
             for (label, kind) in [
                 ("+ Sticky", "sticky"),
@@ -3784,40 +4017,52 @@ impl EnclaveApp {
                     add = Some(kind);
                 }
             }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Fit").clicked() {
+                fit = true;
+            }
+            if ui.small_button("−").clicked() {
+                zoom_out = true;
+            }
+            ui.label(format!("{:.0}%", self.whiteboard_zoom * 100.0));
+            if ui.small_button("+").clicked() {
+                zoom_in = true;
+            }
             ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Fit").clicked() {
-                    fit = true;
-                }
-                if ui.small_button("−").clicked() {
-                    zoom_out = true;
-                }
-                ui.label(format!("{:.0}%", self.whiteboard_zoom * 100.0));
-                if ui.small_button("+").clicked() {
-                    zoom_in = true;
-                }
-            });
+            if ui
+                .add_enabled(frame_count > 0, egui::Button::new("Present"))
+                .on_hover_text("Present frames full screen")
+                .clicked()
+            {
+                present = true;
+            }
+            if ui
+                .add_enabled(has_elements, egui::Button::new("Export PNG"))
+                .on_hover_text("Save the whiteboard as a PNG in the exports folder")
+                .clicked()
+            {
+                export_png = true;
+            }
             ui.separator();
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        self.whiteboard_selected.is_some(),
-                        egui::Button::new("Edit"),
-                    )
-                    .clicked()
-                {
-                    edit_selected = true;
-                }
-                if ui
-                    .add_enabled(
-                        self.whiteboard_selected.is_some(),
-                        egui::Button::new("Delete"),
-                    )
-                    .clicked()
-                {
-                    delete = true;
-                }
-            });
+            if ui
+                .add_enabled(
+                    self.whiteboard_selected.is_some(),
+                    egui::Button::new("Edit"),
+                )
+                .clicked()
+            {
+                edit_selected = true;
+            }
+            if ui
+                .add_enabled(
+                    self.whiteboard_selected.is_some(),
+                    egui::Button::new("Delete"),
+                )
+                .clicked()
+            {
+                delete = true;
+            }
         });
 
         if zoom_in {
@@ -3825,6 +4070,23 @@ impl EnclaveApp {
         }
         if zoom_out {
             self.whiteboard_zoom = (self.whiteboard_zoom / 1.15).clamp(0.35, 2.5);
+        }
+        if present {
+            self.notice = None;
+            self.whiteboard_export = None;
+            self.whiteboard_export_rx = None;
+            self.whiteboard_presenting = Some(0);
+        }
+        if export_png {
+            self.notice = None;
+            self.whiteboard_presenting = None;
+            self.whiteboard_export_rx = None;
+            self.whiteboard_export = Some(WhiteboardExport {
+                ticks: 0,
+                requested: false,
+                filename: whiteboard_export_filename(self.title_edit.trim()),
+                crop: None,
+            });
         }
 
         let size = ui.available_size();
@@ -4191,198 +4453,15 @@ impl EnclaveApp {
             self.whiteboard_last_edit = Some(Instant::now());
         }
 
-        let zoom = self.whiteboard_zoom;
-        let pan = self.whiteboard_pan;
-        for element in &self.whiteboard {
-            if element.kind != "mm-node" {
-                continue;
-            }
-            let Some(parent_id) = element
-                .extra
-                .get("parentId")
-                .and_then(serde_json::Value::as_str)
-            else {
-                continue;
-            };
-            let Some(parent) = self
-                .whiteboard
-                .iter()
-                .find(|candidate| candidate.id == parent_id && candidate.kind == "mm-node")
-            else {
-                continue;
-            };
-            let parent_rect = whiteboard_rect(parent, rect.min, pan, zoom);
-            let child_rect = whiteboard_rect(element, rect.min, pan, zoom);
-            painter.line_segment(
-                [parent_rect.right_center(), child_rect.left_center()],
-                egui::Stroke::new(1.5, ui.muted().gamma_multiply(0.7)),
-            );
-        }
-        for element in &self.whiteboard {
-            let element_rect = whiteboard_rect(element, rect.min, pan, zoom);
-            let selected = self.whiteboard_selected.as_deref() == Some(element.id.as_str());
-            match element.kind.as_str() {
-                "sticky" => {
-                    painter.rect_filled(element_rect, 8, egui::Color32::from_rgb(255, 224, 138));
-                    painter.rect_stroke(
-                        element_rect,
-                        8,
-                        egui::Stroke::new(1.0, egui::Color32::from_rgb(232, 199, 102)),
-                        egui::StrokeKind::Inside,
-                    );
-                    paint_whiteboard_text(
-                        ui,
-                        &painter,
-                        &element.text,
-                        element_rect.shrink(8.0),
-                        13.0 * zoom,
-                        egui::Color32::from_rgb(58, 46, 20),
-                    );
-                }
-                "rect" => {
-                    painter.rect_filled(element_rect, 6, ui.accent().gamma_multiply(0.22));
-                    painter.rect_stroke(
-                        element_rect,
-                        6,
-                        egui::Stroke::new(1.0, ui.accent()),
-                        egui::StrokeKind::Inside,
-                    );
-                    paint_whiteboard_text(
-                        ui,
-                        &painter,
-                        &element.text,
-                        element_rect.shrink(8.0),
-                        13.0 * zoom,
-                        ui.paper(),
-                    );
-                }
-                "ellipse" => {
-                    painter.add(egui::Shape::ellipse_filled(
-                        element_rect.center(),
-                        element_rect.size() / 2.0,
-                        ui.accent().gamma_multiply(0.28),
-                    ));
-                    paint_whiteboard_text(
-                        ui,
-                        &painter,
-                        &element.text,
-                        element_rect.shrink(14.0),
-                        13.0 * zoom,
-                        ui.paper(),
-                    );
-                }
-                "arrow" => {
-                    let end = element_rect.min + element_rect.size();
-                    let start = element_rect.min;
-                    let stroke = egui::Stroke::new(2.5, ui.accent());
-                    painter.line_segment([start, end], stroke);
-                    let delta = end - start;
-                    if delta.length_sq() > 1.0 {
-                        let angle = delta.y.atan2(delta.x);
-                        let head = 10.0 * zoom;
-                        for offset in [-0.5_f32, 0.5_f32] {
-                            let head_pos = egui::pos2(
-                                end.x - head * (angle + offset).cos(),
-                                end.y - head * (angle + offset).sin(),
-                            );
-                            painter.line_segment([end, head_pos], stroke);
-                        }
-                    }
-                }
-                "frame" => {
-                    painter.rect_filled(element_rect, 8, ui.accent().gamma_multiply(0.08));
-                    painter.rect_stroke(
-                        element_rect,
-                        8,
-                        egui::Stroke::new(1.5, ui.accent().gamma_multiply(0.4)),
-                        egui::StrokeKind::Inside,
-                    );
-                    let title = if element.text.trim().is_empty() {
-                        "Frame"
-                    } else {
-                        element.text.trim()
-                    };
-                    let pill_width =
-                        (title.chars().count() as f32 * 6.5 * zoom + 16.0 * zoom).max(40.0 * zoom);
-                    let pill = egui::Rect::from_min_size(
-                        element_rect.min + egui::vec2(8.0 * zoom, 8.0 * zoom),
-                        egui::vec2(pill_width, (18.0 * zoom).max(14.0)),
-                    );
-                    painter.rect_filled(pill, 4, ui.accent());
-                    painter.text(
-                        pill.center(),
-                        egui::Align2::CENTER_CENTER,
-                        clip_text(title, 32),
-                        egui::FontId::new((11.0 * zoom).clamp(8.0, 15.0), crate::brand::semibold()),
-                        crate::brand::ON_ACCENT,
-                    );
-                }
-                "embed" => {
-                    painter.rect_filled(element_rect, 8, ui.surface());
-                    painter.rect_stroke(
-                        element_rect,
-                        8,
-                        egui::Stroke::new(1.0, ui.outline()),
-                        egui::StrokeKind::Inside,
-                    );
-                    let title = if element.text.trim().is_empty() {
-                        "Choose page…"
-                    } else {
-                        element.text.trim()
-                    };
-                    painter.text(
-                        element_rect.left_center() + egui::vec2(10.0 * zoom, 0.0),
-                        egui::Align2::LEFT_CENTER,
-                        format!("📄  {}", clip_text(title, 26)),
-                        egui::FontId::new(
-                            (13.0 * zoom).clamp(9.0, 18.0),
-                            egui::FontFamily::Proportional,
-                        ),
-                        ui.paper(),
-                    );
-                }
-                "mm-node" => {
-                    painter.rect_filled(element_rect, 8, ui.surface());
-                    painter.rect_stroke(
-                        element_rect,
-                        8,
-                        egui::Stroke::new(1.5, ui.accent()),
-                        egui::StrokeKind::Inside,
-                    );
-                    paint_whiteboard_text(
-                        ui,
-                        &painter,
-                        &element.text,
-                        element_rect.shrink(8.0 * zoom),
-                        13.0 * zoom,
-                        ui.paper(),
-                    );
-                }
-                _ => {
-                    paint_whiteboard_text(
-                        ui,
-                        &painter,
-                        &element.text,
-                        element_rect,
-                        13.0 * zoom,
-                        ui.paper(),
-                    );
-                }
-            }
-            if selected {
-                let selection_rect = if element.kind == "arrow" {
-                    element_rect.expand2(egui::vec2(4.0, 8.0))
-                } else {
-                    element_rect.expand(2.0)
-                };
-                painter.rect_stroke(
-                    selection_rect,
-                    8,
-                    egui::Stroke::new(2.0, ui.accent()),
-                    egui::StrokeKind::Outside,
-                );
-            }
-        }
+        paint_whiteboard_scene(
+            ui,
+            &painter,
+            &self.whiteboard,
+            rect.min,
+            pan,
+            zoom,
+            self.whiteboard_selected.as_deref(),
+        );
 
         if self.whiteboard.is_empty() {
             painter.text(
@@ -5218,6 +5297,10 @@ impl EnclaveApp {
                     .clicked()
                 {
                     self.whiteboard_mode = mode;
+                    if !mode {
+                        self.whiteboard_presenting = None;
+                        self.whiteboard_export = None;
+                    }
                     ui.ctx().request_repaint();
                 }
             }
@@ -6795,6 +6878,11 @@ impl EnclaveApp {
         if self.palette_open {
             self.palette_ui(ui.ctx());
         }
+        if self.whiteboard_export.is_some() {
+            self.whiteboard_export_ui(ui.ctx());
+        } else if self.whiteboard_presenting.is_some() {
+            self.whiteboard_presentation_ui(ui.ctx());
+        }
     }
 }
 
@@ -6863,52 +6951,61 @@ impl eframe::App for EnclaveApp {
         }
 
         if matches!(self.screen, Screen::Unlocked) {
-            if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::N))
-                && !self.composer_open
-            {
-                self.open_composer();
+            self.poll_whiteboard_export();
+            if self.whiteboard_presenting.is_some() {
+                self.whiteboard_presentation_input(ui.ctx());
             }
-            if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::F)) {
-                self.search_focus_pending = true;
-            }
-            if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::L)) {
-                self.lock_now();
-            }
-            if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::B)) {
-                self.sidebar_open = !self.sidebar_open;
-            }
-            if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::K)) {
-                self.palette_open = true;
-                self.palette_focus_pending = true;
-                self.palette_query.clear();
-                self.palette_selection = 0;
-            }
-            if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-                if self.slash.is_some() {
-                    self.slash = None;
-                } else if self.palette_open {
-                    self.palette_open = false;
+        }
+
+        if matches!(self.screen, Screen::Unlocked) {
+            if self.whiteboard_presenting.is_none() {
+                if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::N))
+                    && !self.composer_open
+                {
+                    self.open_composer();
+                }
+                if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::F)) {
+                    self.search_focus_pending = true;
+                }
+                if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::L)) {
+                    self.lock_now();
+                }
+                if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::B)) {
+                    self.sidebar_open = !self.sidebar_open;
+                }
+                if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::K)) {
+                    self.palette_open = true;
+                    self.palette_focus_pending = true;
                     self.palette_query.clear();
                     self.palette_selection = 0;
-                } else if self.shortcuts_open {
-                    self.shortcuts_open = false;
-                } else if !self.search_query.is_empty() {
-                    self.search_query.clear();
-                    self.search_results.clear();
-                    self.search_sent.clear();
-                    self.search_last_edit = None;
-                } else if self.composer_open {
-                    self.composer_open = false;
-                    self.new_title.clear();
-                } else if self.new_folder_open {
-                    self.new_folder_open = false;
-                    self.new_folder_name.clear();
-                } else if self.renaming_folder.is_some() {
-                    self.renaming_folder = None;
-                } else if self.tag_editor_note.is_some() {
-                    self.tag_editor_note = None;
-                    self.tag_editor_focus_pending = false;
-                    self.tag_input.clear();
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                    if self.slash.is_some() {
+                        self.slash = None;
+                    } else if self.palette_open {
+                        self.palette_open = false;
+                        self.palette_query.clear();
+                        self.palette_selection = 0;
+                    } else if self.shortcuts_open {
+                        self.shortcuts_open = false;
+                    } else if !self.search_query.is_empty() {
+                        self.search_query.clear();
+                        self.search_results.clear();
+                        self.search_sent.clear();
+                        self.search_last_edit = None;
+                    } else if self.composer_open {
+                        self.composer_open = false;
+                        self.new_title.clear();
+                    } else if self.new_folder_open {
+                        self.new_folder_open = false;
+                        self.new_folder_name.clear();
+                    } else if self.renaming_folder.is_some() {
+                        self.renaming_folder = None;
+                    } else if self.tag_editor_note.is_some() {
+                        self.tag_editor_note = None;
+                        self.tag_editor_focus_pending = false;
+                        self.tag_input.clear();
+                    }
                 }
             }
             if self.auto_lock_minutes > 0 && !self.busy {
@@ -8455,6 +8552,13 @@ struct WhiteboardEdit {
     text: String,
 }
 
+struct WhiteboardExport {
+    ticks: u8,
+    requested: bool,
+    filename: String,
+    crop: Option<egui::Rect>,
+}
+
 enum WhiteboardDrag {
     Pan {
         last: egui::Pos2,
@@ -8541,6 +8645,133 @@ fn mindmap_child_position(
     (x, y)
 }
 
+fn whiteboard_frame_order(elements: &[WhiteboardElement]) -> Vec<usize> {
+    let mut frames: Vec<usize> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, element)| element.kind == "frame")
+        .map(|(index, _)| index)
+        .collect();
+    frames.sort_by(|&left, &right| {
+        elements[left]
+            .y
+            .total_cmp(&elements[right].y)
+            .then_with(|| elements[left].x.total_cmp(&elements[right].x))
+    });
+    frames
+}
+
+fn fit_frame_camera(frame: &WhiteboardElement, viewport: egui::Rect) -> (egui::Vec2, f32) {
+    let zoom =
+        (viewport.width() / frame.w.max(1.0)).min(viewport.height() / frame.h.max(1.0)) * 0.92;
+    let zoom = zoom.clamp(0.05, 4.0);
+    let center = egui::pos2(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
+    let pan = viewport.center() - viewport.min - egui::vec2(center.x * zoom, center.y * zoom);
+    (pan, zoom)
+}
+
+fn fit_whiteboard_view(view: egui::Rect, viewport: egui::Rect) -> (egui::Vec2, f32) {
+    let zoom = (viewport.width() / view.width().max(1.0))
+        .min(viewport.height() / view.height().max(1.0))
+        .clamp(0.05, 4.0);
+    let pan = viewport.center()
+        - viewport.min
+        - egui::vec2(view.center().x * zoom, view.center().y * zoom);
+    (pan, zoom)
+}
+
+fn whiteboard_view_screen(
+    view: egui::Rect,
+    viewport: egui::Rect,
+    pan: egui::Vec2,
+    zoom: f32,
+) -> egui::Rect {
+    egui::Rect::from_min_max(
+        viewport.min + pan + egui::vec2(view.min.x * zoom, view.min.y * zoom),
+        viewport.min + pan + egui::vec2(view.max.x * zoom, view.max.y * zoom),
+    )
+}
+
+fn paint_whiteboard_grid(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    pan: egui::Vec2,
+    zoom: f32,
+    color: egui::Color32,
+) {
+    let spacing = (40.0 * zoom).max(12.0);
+    let grid = egui::Stroke::new(1.0, color);
+    let mut x = rect.left() + pan.x.rem_euclid(spacing);
+    while x < rect.right() {
+        painter.vline(x, rect.y_range(), grid);
+        x += spacing;
+    }
+    let mut y = rect.top() + pan.y.rem_euclid(spacing);
+    while y < rect.bottom() {
+        painter.hline(rect.x_range(), y, grid);
+        y += spacing;
+    }
+}
+
+fn whiteboard_export_filename(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, '-' | '_' | ' ' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
+    let stem = cleaned.trim().trim_matches('_').trim_matches('.');
+    let stem = if stem.is_empty() { "whiteboard" } else { stem };
+    format!("{stem}-whiteboard.png")
+}
+
+fn encode_whiteboard_png(
+    image: &egui::ColorImage,
+    crop: egui::Rect,
+    pixels_per_point: f32,
+) -> Result<Vec<u8>, String> {
+    let [source_width, source_height] = image.size;
+    if source_width == 0 || source_height == 0 {
+        return Err("empty screenshot".to_owned());
+    }
+    let x0 = ((crop.min.x * pixels_per_point).floor() as isize).clamp(0, source_width as isize);
+    let y0 = ((crop.min.y * pixels_per_point).floor() as isize).clamp(0, source_height as isize);
+    let x1 =
+        ((crop.max.x * pixels_per_point).ceil() as isize).clamp(x0, source_width as isize) as usize;
+    let y1 = ((crop.max.y * pixels_per_point).ceil() as isize).clamp(y0, source_height as isize)
+        as usize;
+    let x0 = x0 as usize;
+    let y0 = y0 as usize;
+    if x1 <= x0 || y1 <= y0 {
+        return Err("empty export area".to_owned());
+    }
+    let width = x1 - x0;
+    let height = y1 - y0;
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let pixel = image.pixels[y * source_width + x].to_srgba_unmultiplied();
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    let mut encoded = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut encoded, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+        writer
+            .write_image_data(&rgba)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(encoded)
+}
+
 fn whiteboard_bounds(elements: &[WhiteboardElement]) -> Option<egui::Rect> {
     let mut bounds = egui::Rect::NOTHING;
     for element in elements {
@@ -8550,6 +8781,206 @@ fn whiteboard_bounds(elements: &[WhiteboardElement]) -> Option<egui::Rect> {
         ));
     }
     (!bounds.is_negative()).then_some(bounds)
+}
+
+fn paint_whiteboard_scene(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    elements: &[WhiteboardElement],
+    origin: egui::Pos2,
+    pan: egui::Vec2,
+    zoom: f32,
+    selected_id: Option<&str>,
+) {
+    for element in elements {
+        if element.kind != "mm-node" {
+            continue;
+        }
+        let Some(parent_id) = element
+            .extra
+            .get("parentId")
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        let Some(parent) = elements
+            .iter()
+            .find(|candidate| candidate.id == parent_id && candidate.kind == "mm-node")
+        else {
+            continue;
+        };
+        let parent_rect = whiteboard_rect(parent, origin, pan, zoom);
+        let child_rect = whiteboard_rect(element, origin, pan, zoom);
+        painter.line_segment(
+            [parent_rect.right_center(), child_rect.left_center()],
+            egui::Stroke::new(1.5, ui.muted().gamma_multiply(0.7)),
+        );
+    }
+    for element in elements {
+        let element_rect = whiteboard_rect(element, origin, pan, zoom);
+        let selected = selected_id == Some(element.id.as_str());
+        match element.kind.as_str() {
+            "sticky" => {
+                painter.rect_filled(element_rect, 8, egui::Color32::from_rgb(255, 224, 138));
+                painter.rect_stroke(
+                    element_rect,
+                    8,
+                    egui::Stroke::new(1.0, egui::Color32::from_rgb(232, 199, 102)),
+                    egui::StrokeKind::Inside,
+                );
+                paint_whiteboard_text(
+                    ui,
+                    painter,
+                    &element.text,
+                    element_rect.shrink(8.0),
+                    13.0 * zoom,
+                    egui::Color32::from_rgb(58, 46, 20),
+                );
+            }
+            "rect" => {
+                painter.rect_filled(element_rect, 6, ui.accent().gamma_multiply(0.22));
+                painter.rect_stroke(
+                    element_rect,
+                    6,
+                    egui::Stroke::new(1.0, ui.accent()),
+                    egui::StrokeKind::Inside,
+                );
+                paint_whiteboard_text(
+                    ui,
+                    painter,
+                    &element.text,
+                    element_rect.shrink(8.0),
+                    13.0 * zoom,
+                    ui.paper(),
+                );
+            }
+            "ellipse" => {
+                painter.add(egui::Shape::ellipse_filled(
+                    element_rect.center(),
+                    element_rect.size() / 2.0,
+                    ui.accent().gamma_multiply(0.28),
+                ));
+                paint_whiteboard_text(
+                    ui,
+                    painter,
+                    &element.text,
+                    element_rect.shrink(14.0),
+                    13.0 * zoom,
+                    ui.paper(),
+                );
+            }
+            "arrow" => {
+                let end = element_rect.min + element_rect.size();
+                let start = element_rect.min;
+                let stroke = egui::Stroke::new(2.5, ui.accent());
+                painter.line_segment([start, end], stroke);
+                let delta = end - start;
+                if delta.length_sq() > 1.0 {
+                    let angle = delta.y.atan2(delta.x);
+                    let head = 10.0 * zoom;
+                    for offset in [-0.5_f32, 0.5_f32] {
+                        let head_pos = egui::pos2(
+                            end.x - head * (angle + offset).cos(),
+                            end.y - head * (angle + offset).sin(),
+                        );
+                        painter.line_segment([end, head_pos], stroke);
+                    }
+                }
+            }
+            "frame" => {
+                painter.rect_filled(element_rect, 8, ui.accent().gamma_multiply(0.08));
+                painter.rect_stroke(
+                    element_rect,
+                    8,
+                    egui::Stroke::new(1.5, ui.accent().gamma_multiply(0.4)),
+                    egui::StrokeKind::Inside,
+                );
+                let title = if element.text.trim().is_empty() {
+                    "Frame"
+                } else {
+                    element.text.trim()
+                };
+                let pill_width =
+                    (title.chars().count() as f32 * 6.5 * zoom + 16.0 * zoom).max(40.0 * zoom);
+                let pill = egui::Rect::from_min_size(
+                    element_rect.min + egui::vec2(8.0 * zoom, 8.0 * zoom),
+                    egui::vec2(pill_width, (18.0 * zoom).max(14.0)),
+                );
+                painter.rect_filled(pill, 4, ui.accent());
+                painter.text(
+                    pill.center(),
+                    egui::Align2::CENTER_CENTER,
+                    clip_text(title, 32),
+                    egui::FontId::new((11.0 * zoom).clamp(8.0, 15.0), crate::brand::semibold()),
+                    crate::brand::ON_ACCENT,
+                );
+            }
+            "embed" => {
+                painter.rect_filled(element_rect, 8, ui.surface());
+                painter.rect_stroke(
+                    element_rect,
+                    8,
+                    egui::Stroke::new(1.0, ui.outline()),
+                    egui::StrokeKind::Inside,
+                );
+                let title = if element.text.trim().is_empty() {
+                    "Choose page…"
+                } else {
+                    element.text.trim()
+                };
+                painter.text(
+                    element_rect.left_center() + egui::vec2(10.0 * zoom, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    format!("📄  {}", clip_text(title, 26)),
+                    egui::FontId::new(
+                        (13.0 * zoom).clamp(9.0, 18.0),
+                        egui::FontFamily::Proportional,
+                    ),
+                    ui.paper(),
+                );
+            }
+            "mm-node" => {
+                painter.rect_filled(element_rect, 8, ui.surface());
+                painter.rect_stroke(
+                    element_rect,
+                    8,
+                    egui::Stroke::new(1.5, ui.accent()),
+                    egui::StrokeKind::Inside,
+                );
+                paint_whiteboard_text(
+                    ui,
+                    painter,
+                    &element.text,
+                    element_rect.shrink(8.0 * zoom),
+                    13.0 * zoom,
+                    ui.paper(),
+                );
+            }
+            _ => {
+                paint_whiteboard_text(
+                    ui,
+                    painter,
+                    &element.text,
+                    element_rect,
+                    13.0 * zoom,
+                    ui.paper(),
+                );
+            }
+        }
+        if selected {
+            let selection_rect = if element.kind == "arrow" {
+                element_rect.expand2(egui::vec2(4.0, 8.0))
+            } else {
+                element_rect.expand(2.0)
+            };
+            painter.rect_stroke(
+                selection_rect,
+                8,
+                egui::Stroke::new(2.0, ui.accent()),
+                egui::StrokeKind::Outside,
+            );
+        }
+    }
 }
 
 fn paint_whiteboard_text(
@@ -11023,6 +11454,86 @@ mod tests {
             extra: serde_json::Map::new(),
         };
         assert_eq!(mindmap_child_position(&parent, &[&sibling]), (264.0, 148.0));
+    }
+
+    #[test]
+    fn whiteboard_presentation_and_export_helpers_work() {
+        let sticky = WhiteboardElement {
+            id: "sticky".to_owned(),
+            kind: "sticky".to_owned(),
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 80.0,
+            text: String::new(),
+            extra: serde_json::Map::new(),
+        };
+        let bottom = WhiteboardElement {
+            id: "bottom".to_owned(),
+            kind: "frame".to_owned(),
+            x: 50.0,
+            y: 200.0,
+            w: 400.0,
+            h: 240.0,
+            text: "Second".to_owned(),
+            extra: serde_json::Map::new(),
+        };
+        let right = WhiteboardElement {
+            id: "right".to_owned(),
+            kind: "frame".to_owned(),
+            x: 300.0,
+            y: 0.0,
+            w: 400.0,
+            h: 240.0,
+            text: "Right".to_owned(),
+            extra: serde_json::Map::new(),
+        };
+        let left = WhiteboardElement {
+            id: "left".to_owned(),
+            kind: "frame".to_owned(),
+            x: 100.0,
+            y: 0.0,
+            w: 400.0,
+            h: 240.0,
+            text: "Left".to_owned(),
+            extra: serde_json::Map::new(),
+        };
+        let elements = vec![sticky, bottom, right, left];
+        assert_eq!(whiteboard_frame_order(&elements), vec![3, 2, 1]);
+
+        let viewport = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 600.0));
+        let (pan, zoom) = fit_frame_camera(&elements[3], viewport);
+        assert!((zoom - 1.84).abs() < 0.001);
+        let center = pan
+            + egui::vec2(
+                (elements[3].x + 200.0) * zoom,
+                (elements[3].y + 120.0) * zoom,
+            );
+        assert!((center.x - 400.0).abs() < 0.01 && (center.y - 300.0).abs() < 0.01);
+
+        let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 240.0));
+        let (pan, zoom) = fit_whiteboard_view(view, viewport);
+        assert!((zoom - 2.0).abs() < 0.001);
+        let mapped = whiteboard_view_screen(view, viewport, pan, zoom);
+        assert!((mapped.width() - 800.0).abs() < 0.01);
+        assert!((mapped.height() - 480.0).abs() < 0.01);
+
+        let image = egui::ColorImage::filled([8, 8], egui::Color32::from_rgb(10, 20, 30));
+        let crop = egui::Rect::from_min_max(egui::pos2(1.0, 1.0), egui::pos2(5.0, 4.0));
+        let png = encode_whiteboard_png(&image, crop, 1.0).expect("encode png");
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert_eq!(
+            whiteboard_export_filename("Getting started"),
+            "Getting started-whiteboard.png"
+        );
+        assert_eq!(
+            whiteboard_export_filename("ideas/2026"),
+            "ideas_2026-whiteboard.png"
+        );
+        assert_eq!(
+            whiteboard_export_filename(" ... "),
+            "whiteboard-whiteboard.png"
+        );
     }
 
     #[test]

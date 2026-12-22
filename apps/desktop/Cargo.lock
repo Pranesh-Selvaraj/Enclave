@@ -1262,6 +1262,7 @@ dependencies = [
  "core-api",
  "eframe",
  "egui_extras",
+ "png 0.18.1",
  "serde",
  "serde_json",
  "tempfile",
