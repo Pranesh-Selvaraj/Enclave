@@ -4,13 +4,17 @@
 //! `EnclaveCore` for the app's lifetime and sends typed events to the UI. Vault
 //! creation, unlock (Argon2id) and sync work stay off the UI thread.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use core_api::EnclaveCore;
 use zeroize::Zeroize;
+
+use crate::ai::{self, AiChunk, AiCitation, AiConfig, ToolDirective};
 
 const PREVIEW_LIMIT: usize = 2_000;
 /// Hard ceiling accepted when restoring a backup; mirrors the Android picker.
@@ -222,6 +226,15 @@ pub enum Command {
     SyncStatus,
     CheckUpdate,
     DownloadUpdate,
+    LoadAiSettings,
+    SaveAiSettings {
+        config: AiConfig,
+    },
+    AiBuildIndex,
+    AiAsk {
+        question: String,
+    },
+    AiStop,
     Lock,
     Shutdown,
 }
@@ -323,6 +336,28 @@ pub enum Event {
     Saved {
         id: String,
     },
+    AiSettings(AiConfig),
+    AiIndexProgress {
+        done: usize,
+        total: usize,
+    },
+    AiIndexDone {
+        indexed: usize,
+        skipped: usize,
+        stopped: bool,
+    },
+    AiStarted {
+        sources: Vec<AiCitation>,
+    },
+    AiSources(Vec<AiCitation>),
+    AiTool {
+        detail: String,
+    },
+    AiDelta(String),
+    AiDone {
+        stopped: bool,
+    },
+    AiError(String),
     Locked,
     Error(String),
 }
@@ -363,6 +398,8 @@ impl CoreWorker {
 
                 let mut sync_loop_started = false;
                 let mut pending_update: Option<core_api::updater::UpdateAsset> = None;
+                let ai_cancel = Arc::new(AtomicBool::new(false));
+                let ai_running = Arc::new(AtomicBool::new(false));
 
                 // Forward core sync outcomes to the UI even while no command is
                 // being processed; request a repaint so a background merge is
@@ -1056,6 +1093,115 @@ impl CoreWorker {
                                 ));
                             }
                         },
+                        Command::LoadAiSettings => {
+                            let _ = event_tx.send(Event::AiSettings(load_ai_config(&core)));
+                        }
+                        Command::SaveAiSettings { config } => {
+                            match save_ai_config(&core, &config) {
+                                Ok(()) => {
+                                    let _ = event_tx.send(Event::AiSettings(load_ai_config(&core)));
+                                }
+                                Err(message) => {
+                                    let _ = event_tx.send(Event::AiError(message));
+                                }
+                            }
+                        }
+                        Command::AiStop => {
+                            ai_cancel.store(true, Ordering::Relaxed);
+                            if !ai_running.load(Ordering::SeqCst) {
+                                let _ = event_tx.send(Event::AiDone { stopped: true });
+                            }
+                        }
+                        Command::AiBuildIndex => {
+                            let config = load_ai_config(&core);
+                            if let Err(message) = config.validate() {
+                                let _ = event_tx.send(Event::AiError(message));
+                            } else if ai_running.swap(true, Ordering::SeqCst) {
+                                let _ = event_tx.send(Event::AiError(
+                                    "The AI is already running — stop it first.".to_owned(),
+                                ));
+                            } else {
+                                ai_cancel.store(false, Ordering::Relaxed);
+                                let core = core.clone();
+                                let cancel = ai_cancel.clone();
+                                let running = ai_running.clone();
+                                let tx = event_tx.clone();
+                                let repaint = ctx.clone();
+                                runtime.spawn_blocking(move || {
+                                    let outcome =
+                                        run_ai_index(&core, &config, &cancel, &mut |event| {
+                                            let _ = tx.send(event);
+                                            repaint.request_repaint();
+                                        });
+                                    match outcome {
+                                        Ok((indexed, skipped, stopped)) => {
+                                            let _ = tx.send(Event::AiIndexDone {
+                                                indexed,
+                                                skipped,
+                                                stopped,
+                                            });
+                                        }
+                                        Err(AiFailure::Stopped) => {
+                                            let _ = tx.send(Event::AiIndexDone {
+                                                indexed: 0,
+                                                skipped: 0,
+                                                stopped: true,
+                                            });
+                                        }
+                                        Err(AiFailure::Message(message)) => {
+                                            let _ = tx.send(Event::AiError(message));
+                                        }
+                                    }
+                                    running.store(false, Ordering::SeqCst);
+                                    repaint.request_repaint();
+                                });
+                            }
+                        }
+                        Command::AiAsk { question } => {
+                            let config = load_ai_config(&core);
+                            if question.trim().is_empty() {
+                                let _ = event_tx
+                                    .send(Event::AiError("Ask a question first.".to_owned()));
+                            } else if let Err(message) = config.validate() {
+                                let _ = event_tx.send(Event::AiError(message));
+                            } else if ai_running.swap(true, Ordering::SeqCst) {
+                                let _ = event_tx.send(Event::AiError(
+                                    "The AI is already running — stop it first.".to_owned(),
+                                ));
+                            } else {
+                                ai_cancel.store(false, Ordering::Relaxed);
+                                let core = core.clone();
+                                let cancel = ai_cancel.clone();
+                                let running = ai_running.clone();
+                                let tx = event_tx.clone();
+                                let repaint = ctx.clone();
+                                runtime.spawn_blocking(move || {
+                                    let outcome = run_ai_ask(
+                                        &core,
+                                        &config,
+                                        &question,
+                                        &cancel,
+                                        &mut |event| {
+                                            let _ = tx.send(event);
+                                            repaint.request_repaint();
+                                        },
+                                    );
+                                    match outcome {
+                                        Ok(()) => {
+                                            let _ = tx.send(Event::AiDone { stopped: false });
+                                        }
+                                        Err(AiFailure::Stopped) => {
+                                            let _ = tx.send(Event::AiDone { stopped: true });
+                                        }
+                                        Err(AiFailure::Message(message)) => {
+                                            let _ = tx.send(Event::AiError(message));
+                                        }
+                                    }
+                                    running.store(false, Ordering::SeqCst);
+                                    repaint.request_repaint();
+                                });
+                            }
+                        }
                         Command::Lock => match runtime.block_on(core.lock_vault()) {
                             Ok(()) => {
                                 let _ = event_tx.send(Event::Locked);
@@ -1644,6 +1790,217 @@ pub fn default_app_dir() -> PathBuf {
 
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
+}
+
+enum AiFailure {
+    Stopped,
+    Message(String),
+}
+
+fn classify_ai_failure(message: String) -> AiFailure {
+    if message == "Stopped." {
+        AiFailure::Stopped
+    } else {
+        AiFailure::Message(message)
+    }
+}
+
+fn load_ai_config(core: &EnclaveCore) -> AiConfig {
+    AiConfig::from_values(|key| core.get_setting(key).ok().flatten())
+}
+
+fn save_ai_config(core: &EnclaveCore, config: &AiConfig) -> Result<(), String> {
+    ai::validate_url(&config.provider_url)?;
+    if config.model.trim().chars().count() > 200 {
+        return Err("Chat model name is too long.".to_owned());
+    }
+    if config.embedding_model.trim().chars().count() > 200 {
+        return Err("Embedding model name is too long.".to_owned());
+    }
+    if config.api_key.len() > 4096 {
+        return Err("API key is too long.".to_owned());
+    }
+    for (key, value) in config.setting_pairs() {
+        core.set_setting(key, &value)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn display_page_title(title: &str) -> String {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        "Untitled".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Active pages as `(id, title)`, the allowlist retrieval may cite or search.
+fn ai_active_pages(core: &EnclaveCore) -> HashMap<String, String> {
+    core.list_documents()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|doc| !doc.is_archived && doc.deleted_at.is_none())
+        .map(|doc| (doc.id, display_page_title(&doc.title)))
+        .collect()
+}
+
+fn run_ai_index(
+    core: &EnclaveCore,
+    config: &AiConfig,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(Event),
+) -> Result<(usize, usize, bool), AiFailure> {
+    let docs = core
+        .list_documents()
+        .map_err(|error| AiFailure::Message(error.to_string()))?;
+    let active: Vec<_> = docs
+        .into_iter()
+        .filter(|doc| !doc.is_archived && doc.deleted_at.is_none())
+        .collect();
+    let active_count = active.len();
+    let mut items: Vec<(String, String, String)> = Vec::new();
+    for doc in &active {
+        let blocks = core
+            .get_blocks(&doc.id)
+            .map_err(|error| AiFailure::Message(error.to_string()))?;
+        let Some(block) = blocks.iter().find(|block| block.block_type == "doc") else {
+            continue;
+        };
+        let text = core_api::preview::plain_text(&block.content.to_string());
+        let text: String = text.trim().chars().take(ai::MAX_EMBED_CHARS).collect();
+        if text.trim().is_empty() {
+            continue;
+        }
+        items.push((doc.id.clone(), block.id.clone(), text));
+    }
+    let skipped = active_count.saturating_sub(items.len());
+    let total = items.len();
+    emit(Event::AiIndexProgress { done: 0, total });
+    let mut indexed = 0usize;
+    for batch in items.chunks(8) {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok((indexed, skipped, true));
+        }
+        let texts: Vec<String> = batch.iter().map(|item| item.2.clone()).collect();
+        let vectors = ai::embed_texts(config, &texts, cancel).map_err(classify_ai_failure)?;
+        for ((doc_id, block_id, text), vector) in batch.iter().zip(vectors) {
+            core.upsert_embedding(block_id, doc_id, text, &vector)
+                .map_err(|error| AiFailure::Message(error.to_string()))?;
+            indexed += 1;
+        }
+        emit(Event::AiIndexProgress {
+            done: indexed,
+            total,
+        });
+    }
+    Ok((indexed, skipped, false))
+}
+
+/// Retrieve vault excerpts for a question: FTS first (always local, works
+/// without an embedding endpoint), then embedding KNN when the index answers.
+/// Every chunk is restricted to active pages.
+fn ai_gather_chunks(
+    core: &EnclaveCore,
+    config: &AiConfig,
+    question: &str,
+    cancel: &AtomicBool,
+) -> Vec<AiChunk> {
+    let active = ai_active_pages(core);
+    let mut chunks: Vec<AiChunk> = Vec::new();
+    if let Ok(hits) = core.search_all(question) {
+        for hit in hits.into_iter().take(4) {
+            if let Some(title) = active.get(&hit.doc_id) {
+                chunks.push(AiChunk {
+                    doc_id: hit.doc_id,
+                    title: title.clone(),
+                    text: hit.block_content,
+                });
+            }
+        }
+    }
+    if !config.embedding_model.trim().is_empty() && !cancel.load(Ordering::Relaxed) {
+        let texts = vec![question.to_owned()];
+        if let Ok(vectors) = ai::embed_texts(config, &texts, cancel) {
+            if let Some(query) = vectors.first() {
+                if let Ok(embeddings) = core.search_embeddings(query, 6) {
+                    for embedding in embeddings {
+                        if let Some(title) = active.get(&embedding.document_id) {
+                            chunks.push(AiChunk {
+                                doc_id: embedding.document_id,
+                                title: title.clone(),
+                                text: embedding.text,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ai::dedupe_chunks(chunks, 12)
+}
+
+fn run_ai_ask(
+    core: &EnclaveCore,
+    config: &AiConfig,
+    question: &str,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(Event),
+) -> Result<(), AiFailure> {
+    let active = ai_active_pages(core);
+    let titles: Vec<String> = active.values().cloned().collect();
+    let mut chunks = ai_gather_chunks(core, config, question, cancel);
+    let (mut messages, mut citations) = ai::build_prompt(question, &chunks, &titles);
+    emit(Event::AiStarted {
+        sources: citations.clone(),
+    });
+    for round in 0..3 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(AiFailure::Stopped);
+        }
+        let text = ai::chat_stream(config, &messages, cancel, &mut |delta| {
+            emit(Event::AiDelta(delta.to_owned()));
+        })
+        .map_err(classify_ai_failure)?;
+        let Some(tool) = ai::parse_tool_directive(&text) else {
+            return Ok(());
+        };
+        if round == 2 {
+            return Err(AiFailure::Message(
+                "The model requested too many vault tools without answering.".to_owned(),
+            ));
+        }
+        match tool {
+            ToolDirective::Search(query) => {
+                emit(Event::AiTool {
+                    detail: format!("Searched the vault for “{query}”"),
+                });
+                if let Ok(hits) = core.search_all(&query) {
+                    for hit in hits.into_iter().take(4) {
+                        if let Some(title) = active.get(&hit.doc_id) {
+                            chunks.push(AiChunk {
+                                doc_id: hit.doc_id.clone(),
+                                title: title.clone(),
+                                text: hit.block_content,
+                            });
+                        }
+                    }
+                    chunks = ai::dedupe_chunks(chunks, 12);
+                }
+            }
+            ToolDirective::ListPages => {
+                emit(Event::AiTool {
+                    detail: "Listed vault pages".to_owned(),
+                });
+            }
+        }
+        let (next_messages, next_citations) = ai::build_prompt(question, &chunks, &titles);
+        messages = next_messages;
+        citations = next_citations;
+        emit(Event::AiSources(citations.clone()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2803,5 +3160,312 @@ mod tests {
         assert_ne!(path, second);
         assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.4");
         assert_eq!(std::fs::read(&second).unwrap(), b"%PDF-1.5");
+    }
+    #[test]
+    fn worker_ai_settings_are_opt_in_validated_and_consent_gated() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        worker.send(Command::LoadAiSettings);
+        let Event::AiSettings(defaults) =
+            wait_for(&worker, |event| matches!(event, Event::AiSettings(_)))
+        else {
+            unreachable!()
+        };
+        assert!(!defaults.enabled);
+        assert_eq!(defaults.provider_url, ai::DEFAULT_URL);
+        assert_eq!(defaults.model, ai::DEFAULT_MODEL);
+        assert!(defaults.api_key.is_empty());
+
+        // Invalid URLs are refused without touching the stored settings.
+        worker.send(Command::SaveAiSettings {
+            config: AiConfig {
+                provider_url: "javascript:alert(1)".to_owned(),
+                ..AiConfig::default()
+            },
+        });
+        wait_for(&worker, |event| matches!(event, Event::AiError(_)));
+
+        // Disabled requests never reach the network.
+        worker.send(Command::AiAsk {
+            question: "What is in my vault?".to_owned(),
+        });
+        let Event::AiError(message) = wait_for(&worker, |event| matches!(event, Event::AiError(_)))
+        else {
+            unreachable!()
+        };
+        assert!(message.contains("off"), "message: {message}");
+
+        // A remote provider needs remote consent before any request is made.
+        worker.send(Command::SaveAiSettings {
+            config: AiConfig {
+                enabled: true,
+                provider_url: "https://example.invalid/v1".to_owned(),
+                model: "remote-model".to_owned(),
+                embedding_model: String::new(),
+                remote_consent: false,
+                api_key: "key-123".to_owned(),
+            },
+        });
+        let Event::AiSettings(saved) =
+            wait_for(&worker, |event| matches!(event, Event::AiSettings(_)))
+        else {
+            unreachable!()
+        };
+        assert!(saved.enabled);
+        assert_eq!(
+            saved.api_key, "key-123",
+            "settings persist in the encrypted vault"
+        );
+        worker.send(Command::AiAsk {
+            question: "What is in my vault?".to_owned(),
+        });
+        let Event::AiError(message) = wait_for(&worker, |event| matches!(event, Event::AiError(_)))
+        else {
+            unreachable!()
+        };
+        assert!(message.contains("consent"), "message: {message}");
+
+        // The settings survive lock/unlock because they live in vault settings.
+        worker.send(Command::Lock);
+        wait_for(&worker, |event| matches!(event, Event::Locked));
+        worker.send(Command::Unlock("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::Unlocked));
+        worker.send(Command::LoadAiSettings);
+        let Event::AiSettings(again) =
+            wait_for(&worker, |event| matches!(event, Event::AiSettings(_)))
+        else {
+            unreachable!()
+        };
+        assert!(again.enabled);
+        assert_eq!(again.provider_url, "https://example.invalid/v1");
+        assert_eq!(again.model, "remote-model");
+    }
+
+    fn spawn_ai_mock_server() -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock provider");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut seen: Vec<(String, String)> = Vec::new();
+            let mut chat_calls = 0usize;
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().expect("accept provider request");
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 2048];
+                let header_end;
+                loop {
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    if read == 0 {
+                        panic!("provider request closed before headers");
+                    }
+                    buf.extend_from_slice(&chunk[..read]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = pos + 4;
+                        break;
+                    }
+                }
+                let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while buf.len() < header_end + length {
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..read]);
+                }
+                let body =
+                    String::from_utf8_lossy(&buf[header_end..header_end + length]).into_owned();
+                let path = headers
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_owned();
+                seen.push((path.clone(), body.clone()));
+                if path.ends_with("/embeddings") {
+                    let input_len = serde_json::from_str::<serde_json::Value>(&body)
+                        .ok()
+                        .and_then(|v| v.get("input").and_then(|i| i.as_array()).map(Vec::len))
+                        .unwrap_or(1);
+                    let data: Vec<serde_json::Value> = (0..input_len)
+                        .map(|index| {
+                            serde_json::json!({
+                                "index": index,
+                                "embedding": [1.0, index as f64 + 1.0]
+                            })
+                        })
+                        .collect();
+                    let response = serde_json::json!({ "data": data }).to_string();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        response.len(),
+                        response
+                    )
+                    .unwrap();
+                } else if path.ends_with("/chat/completions") {
+                    chat_calls += 1;
+                    let first = chat_calls == 1;
+                    let (deltas, done): (Vec<&str>, &str) = if first {
+                        (vec!["TOOL: search(", "\"budget\")"], "data: [DONE]\n\n")
+                    } else {
+                        (vec!["The budget is ", "42 [1]."], "data: [DONE]\n\n")
+                    };
+                    let mut stream_body = String::new();
+                    for delta in deltas {
+                        stream_body.push_str(&format!(
+                            "data: {}\n\n",
+                            serde_json::json!({"choices":[{"delta":{"content": delta}}]})
+                        ));
+                    }
+                    stream_body.push_str(done);
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        stream_body.len(),
+                        stream_body
+                    )
+                    .unwrap();
+                } else {
+                    write!(
+                        stream,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+                let _ = stream.flush();
+            }
+            seen
+        });
+        (format!("http://127.0.0.1:{port}/v1"), handle)
+    }
+
+    #[test]
+    fn worker_ai_indexes_and_answers_with_read_only_tool_round() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        worker.send(Command::CreateNote("Budget".to_owned()));
+        let Event::NoteCreated { id } =
+            wait_for(&worker, |event| matches!(event, Event::NoteCreated { .. }))
+        else {
+            unreachable!()
+        };
+        let doc = serde_json::json!({
+            "type": "doc",
+            "content": [{
+                "type": "paragraph",
+                "content": [{"type": "text", "text": "The budget is 42 dollars."}]
+            }]
+        })
+        .to_string();
+        worker.send(Command::SaveDoc {
+            document_id: id.clone(),
+            json: doc,
+        });
+        wait_for(&worker, |event| matches!(event, Event::Saved { .. }));
+
+        let (base_url, server) = spawn_ai_mock_server();
+        worker.send(Command::SaveAiSettings {
+            config: AiConfig {
+                enabled: true,
+                provider_url: base_url,
+                model: "mock-chat".to_owned(),
+                embedding_model: "mock-embed".to_owned(),
+                remote_consent: false,
+                api_key: String::new(),
+            },
+        });
+        wait_for(&worker, |event| matches!(event, Event::AiSettings(_)));
+
+        worker.send(Command::AiBuildIndex);
+        let done = wait_for(&worker, |event| {
+            matches!(event, Event::AiIndexDone { .. } | Event::AiError(_))
+        });
+        match done {
+            Event::AiIndexDone {
+                indexed,
+                skipped,
+                stopped,
+            } => {
+                assert_eq!(indexed, 1);
+                assert_eq!(skipped, 0);
+                assert!(!stopped);
+            }
+            Event::AiError(message) => panic!("index failed: {message}"),
+            _ => unreachable!(),
+        }
+
+        worker.send(Command::AiAsk {
+            question: "What is the budget?".to_owned(),
+        });
+        let mut answer = String::new();
+        let mut tool = None;
+        let mut sources = Vec::new();
+        let mut finished = false;
+        for _ in 0..400 {
+            while let Some(event) = worker.try_recv() {
+                match event {
+                    Event::AiStarted { sources: initial } => sources = initial,
+                    Event::AiSources(next) => sources = next,
+                    Event::AiTool { detail } => {
+                        tool = Some(detail);
+                        answer.clear();
+                    }
+                    Event::AiDelta(delta) => answer.push_str(&delta),
+                    Event::AiDone { stopped } => {
+                        assert!(!stopped);
+                        finished = true;
+                    }
+                    Event::AiError(message) => panic!("ask failed: {message}"),
+                    _ => {}
+                }
+            }
+            if finished {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(finished, "the worker finishes the answer");
+        assert!(
+            tool.as_deref()
+                .is_some_and(|detail| detail.contains("budget")),
+            "tool detail: {tool:?}"
+        );
+        assert!(
+            answer.contains("42 [1]"),
+            "streamed final answer: {answer:?}"
+        );
+        assert!(
+            sources
+                .iter()
+                .any(|source| source.title == "Budget" && source.doc_id == id),
+            "sources: {sources:?}"
+        );
+
+        let seen = server.join().expect("mock provider thread");
+        assert_eq!(seen.len(), 4, "index + retrieval + two chat rounds");
+        assert!(seen[0].0.ends_with("/embeddings"));
+        assert!(seen[2].0.ends_with("/chat/completions"));
+        assert!(seen[3].0.ends_with("/chat/completions"));
+        // The second chat round carries the searched excerpt in the prompt.
+        assert!(seen[3].1.contains("The budget is 42 dollars."));
     }
 }

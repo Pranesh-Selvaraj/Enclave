@@ -39,7 +39,7 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **79 core tests · 106 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
+| **79 core tests · 116 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
@@ -65,7 +65,7 @@
 
 The vault is one SQLCipher-encrypted SQLite file containing documents, blocks, folders, settings and derived search data. The master key is derived from your password/recovery phrase and exists in memory only while unlocked.
 
-Sync carries **documents, blocks and folders**. Full-text indexes, embeddings and device settings stay local; the encryption key never leaves the device. No AI provider is contacted today; when the planned AI support ships, a provider you explicitly configure would be the only optional outbound traffic.
+Sync carries **documents, blocks and folders**. Full-text indexes, embeddings and device settings stay local; the encryption key never leaves the device. No AI provider is contacted unless you enable AI, configure a provider and ask a question; that explicitly configured endpoint is the only optional outbound traffic.
 
 </details>
 
@@ -186,7 +186,7 @@ Every page is a block document stored as ProseMirror/TipTap JSON. The same docum
 | **Keys** | BIP39 12-word mnemonic; Argon2id (64 MiB, 3 passes, 4 lanes); AES-256-GCM for `vault.key` |
 | **Sync** | mDNS discovery, WebSocket, HMAC-SHA256 auth, XChaCha20-Poly1305 sealed frames |
 | **Search** | FTS5 + `sqlite-vec` ANN inside the encrypted database |
-| **AI** | Planned, not yet in the native apps: opt-in local embeddings/RAG; OpenAI-compatible local or remote providers; app-enforced agent tools ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)) |
+| **AI** | Desktop preview: opt-in OpenAI-compatible chat/embeddings (local Ollama/llama.cpp/LM Studio/vLLM or explicitly consented remote), vault-wide RAG with FTS fallback and citations, read-only allowlisted vault tools; bundled local embeddings and Android AI still planned ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)) |
 | **Website** | Static HTML/CSS/JS assembled by a Node script; GitHub Pages |
 
 ## Platforms
@@ -248,13 +248,13 @@ No relay, no cloud, no account. Devices on the same Wi-Fi see only ciphertext an
 
 ## Local AI
 
-The AI layer is **planned, not yet in the native apps** ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)). The design is opt-in and off by default, built around the vault rather than a cloud service:
+**Desktop preview, opt-in and off by default** ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)). Enable it from **Settings → AI settings** or the **AI** sidebar entry, point it at an OpenAI-compatible endpoint (Ollama `http://127.0.0.1:11434/v1`, llama.cpp/llama-server, LM Studio, vLLM, or an explicitly consented remote provider) and optionally add an API key (stored in the encrypted vault settings). Nothing leaves the device until you enable AI and ask a question.
 
-- **Retrieval:** blocks are embedded locally on save and stored in the encrypted database; questions retrieve the most relevant pages with vector + full-text search.
-- **Answers:** a local OpenAI-compatible server (Ollama, llama.cpp/llama-server, LM Studio, vLLM) or an explicitly configured remote provider. Remote use shows the context being sent and requires consent.
-- **Citations:** answers link back to the pages they used.
-- **Agent behavior:** the model can propose actions, but the app executes only allowlisted tools, asks before writes, and never gives the model direct access to the vault, shell, filesystem or network.
-- **Privacy:** no telemetry, no prompt/note logging and no vault key in the AI path.
+- **Retrieval:** **Build index** embeds active page text into the encrypted vault (`embeddings` + `sqlite-vec`); each question combines embedding KNN with full-text search as the fallback, restricted to active pages.
+- **Answers:** the **Ask AI** panel streams the reply, can stop it, and lists source pages with snippets that open the page.
+- **Agent behavior:** the model can request only the read-only tools `search("query")` and `list_pages()`; the app executes those itself in a bounded loop. There are no shell, filesystem, network or write tools, and the model never touches the vault directly.
+- **Privacy:** a non-loopback provider URL requires explicit remote consent in AI settings; without it the app refuses the request. Questions, retrieved excerpts and page titles go only to the configured endpoint; prompts, answers and keys are never logged and no telemetry is sent.
+- **Not yet:** inference still needs an OpenAI-compatible endpoint (no bundled local model runtime), and Android has no AI surface.
 
 See [SECURITY.md](SECURITY.md) for the data boundary.
 

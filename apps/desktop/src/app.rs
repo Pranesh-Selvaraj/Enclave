@@ -9,6 +9,7 @@ use base64::Engine as _;
 use eframe::egui;
 use zeroize::Zeroize;
 
+use crate::ai::{self, AiCitation, AiConfig};
 use crate::core_worker::{
     BacklinkSummary, Command, CoreWorker, Event, FolderSummary, NoteSummary, SearchHit,
     SyncPeerInfo, SyncStatusInfo, TagSummary, UpdateStatusInfo, UserTemplateInfo,
@@ -202,6 +203,18 @@ pub struct EnclaveApp {
     page_embed_modal: Option<PageEmbedModal>,
     open_page_request: Option<String>,
     shortcuts_open: bool,
+    ai_open: bool,
+    ai_settings_open: bool,
+    ai_loaded: bool,
+    ai_config: AiConfig,
+    ai_question: String,
+    ai_answer: String,
+    ai_sources: Vec<AiCitation>,
+    ai_asking: bool,
+    ai_indexing: bool,
+    ai_status: Option<String>,
+    ai_index_progress: Option<(usize, usize)>,
+    ai_focus_pending: bool,
     notice: Option<(String, Instant)>,
     split_open: bool,
     split_note_id: Option<String>,
@@ -385,6 +398,18 @@ impl EnclaveApp {
             page_embed_modal: None,
             open_page_request: None,
             shortcuts_open: false,
+            ai_open: false,
+            ai_settings_open: false,
+            ai_loaded: false,
+            ai_config: AiConfig::default(),
+            ai_question: String::new(),
+            ai_answer: String::new(),
+            ai_sources: Vec::new(),
+            ai_asking: false,
+            ai_indexing: false,
+            ai_status: None,
+            ai_index_progress: None,
+            ai_focus_pending: false,
             notice: None,
             split_open: false,
             split_note_id: None,
@@ -738,6 +763,18 @@ impl EnclaveApp {
         self.active_tag = None;
         self.tag_editor_note = None;
         self.tag_input.clear();
+        self.ai_open = false;
+        self.ai_settings_open = false;
+        self.ai_loaded = false;
+        self.ai_question.clear();
+        self.ai_answer.clear();
+        self.ai_sources.clear();
+        self.ai_asking = false;
+        self.ai_indexing = false;
+        self.ai_status = None;
+        self.ai_index_progress = None;
+        self.ai_focus_pending = false;
+        self.ai_config.api_key.clear();
         self.new_folder_open = false;
         self.renaming_folder = None;
         self.clear_title_state();
@@ -989,6 +1026,7 @@ impl EnclaveApp {
                 self.palette_selection = 0;
             }
             HomeIntent::Graph => self.open_graph(),
+            HomeIntent::Ai => self.open_ai(),
             HomeIntent::Trash => self.go_trash(),
             HomeIntent::NewNote => {
                 self.show_archive = false;
@@ -1181,6 +1219,7 @@ impl EnclaveApp {
             (PaletteItem::NewFolder, "New folder"),
             (PaletteItem::FindInPage, "Find in page"),
             (PaletteItem::Graph, "Graph view"),
+            (PaletteItem::Ai, "Ask AI"),
             (PaletteItem::SyncDevices, "Sync devices"),
             (PaletteItem::ToggleArchive, archive_label),
             (PaletteItem::Settings, settings_label),
@@ -1210,6 +1249,7 @@ impl EnclaveApp {
             }
             PaletteItem::FindInPage => self.open_find(),
             PaletteItem::Graph => self.open_graph(),
+            PaletteItem::Ai => self.open_ai(),
             PaletteItem::SyncDevices => self.open_sync(),
             PaletteItem::ToggleArchive => {
                 self.show_archive = !self.show_archive;
@@ -1753,6 +1793,7 @@ impl EnclaveApp {
         self.worker.send(Command::ListArchived);
         self.worker.send(Command::LoadSettings);
         self.worker.send(Command::LoadTemplates);
+        self.worker.send(Command::LoadAiSettings);
     }
 
     fn handle_event(&mut self, event: Event) {
@@ -1784,6 +1825,7 @@ impl EnclaveApp {
                 self.worker.send(Command::ListArchived);
                 self.worker.send(Command::LoadSettings);
                 self.worker.send(Command::LoadTemplates);
+                self.worker.send(Command::LoadAiSettings);
                 self.appearance_dirty = true;
                 self.last_activity = Instant::now();
             }
@@ -2122,6 +2164,66 @@ impl EnclaveApp {
                     self.split_pending_save = None;
                     self.split_saving = false;
                 }
+            }
+            Event::AiSettings(config) => {
+                self.ai_config = config;
+                self.ai_loaded = true;
+            }
+            Event::AiIndexProgress { done, total } => {
+                self.ai_indexing = true;
+                self.ai_asking = false;
+                self.ai_index_progress = Some((done, total));
+                self.ai_status = Some(if total == 0 {
+                    "Nothing to index — this vault has no page text yet.".to_owned()
+                } else {
+                    format!("Indexing {done} / {total} pages…")
+                });
+            }
+            Event::AiIndexDone {
+                indexed,
+                skipped,
+                stopped,
+            } => {
+                self.ai_indexing = false;
+                self.ai_index_progress = None;
+                self.ai_status = Some(if stopped {
+                    format!("Indexing stopped after {indexed} page(s).")
+                } else if skipped > 0 {
+                    format!("Indexed {indexed} page(s); skipped {skipped} empty page(s).")
+                } else {
+                    format!(
+                        "Indexed {indexed} page(s). Embeddings are stored inside the encrypted vault."
+                    )
+                });
+            }
+            Event::AiStarted { sources } => {
+                self.ai_asking = true;
+                self.ai_answer.clear();
+                self.ai_sources = sources;
+                self.ai_status = Some("Retrieving vault context…".to_owned());
+            }
+            Event::AiSources(sources) => {
+                self.ai_sources = sources;
+            }
+            Event::AiTool { detail } => {
+                self.ai_answer.clear();
+                self.ai_status = Some(format!("{detail}…"));
+            }
+            Event::AiDelta(delta) => {
+                self.ai_status = None;
+                self.ai_answer.push_str(&delta);
+            }
+            Event::AiDone { stopped } => {
+                self.ai_asking = false;
+                self.ai_indexing = false;
+                self.ai_index_progress = None;
+                self.ai_status = stopped.then(|| "Stopped.".to_owned());
+            }
+            Event::AiError(message) => {
+                self.ai_asking = false;
+                self.ai_indexing = false;
+                self.ai_index_progress = None;
+                self.ai_status = Some(message);
             }
             Event::Locked => self.reset_to_locked_state(),
             Event::BackupSaved { path } => {
@@ -4170,6 +4272,291 @@ impl EnclaveApp {
         }
     }
 
+    fn open_ai(&mut self) {
+        self.ai_open = true;
+        if !self.ai_loaded {
+            self.worker.send(Command::LoadAiSettings);
+        }
+    }
+
+    fn ai_ui(&mut self, ctx: &egui::Context) {
+        if !self.ai_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Ask AI")
+            .id(egui::Id::unique("ai-panel"))
+            .open(&mut open)
+            .default_width(430.0)
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("AI").size(10.0).color(ui.faint()));
+                    if !self.ai_loaded {
+                        ui.spinner();
+                    } else if !self.ai_config.enabled {
+                        ui.label(egui::RichText::new("off").size(10.0).color(ui.warning()));
+                    }
+                });
+                if !self.ai_loaded {
+                    ui.label("Loading AI settings…");
+                    return;
+                }
+                if !self.ai_config.enabled {
+                    ui.label(
+                        "AI is off. It sends nothing until you enable it in AI settings and ask a question.",
+                    );
+                    ui.add_space(4.0);
+                    if ui.button("AI settings…").clicked() {
+                        self.ai_settings_open = true;
+                    }
+                    return;
+                }
+                let host = ai::url_host(&self.ai_config.provider_url).unwrap_or("provider");
+                let remote = !ai::is_loopback_host(host);
+                ui.horizontal(|ui| {
+                    if ui.small_button("AI settings…").clicked() {
+                        self.ai_settings_open = true;
+                    }
+                    let can_index = !self.ai_indexing && !self.ai_asking;
+                    if ui
+                        .add_enabled(can_index, egui::Button::new("Build index"))
+                        .on_hover_text(
+                            "Embed active pages into the encrypted vault for semantic retrieval.",
+                        )
+                        .clicked()
+                    {
+                        self.ai_answer.clear();
+                        self.ai_sources.clear();
+                        self.ai_status = Some("Starting index…".to_owned());
+                        self.worker.send(Command::AiBuildIndex);
+                    }
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} · {}{}",
+                            self.ai_config.model,
+                            host,
+                            if remote { " (remote)" } else { "" }
+                        ))
+                        .size(10.0)
+                        .color(ui.muted()),
+                    );
+                });
+                ui.add_space(6.0);
+                let input = ui.add(
+                    egui::TextEdit::multiline(&mut self.ai_question)
+                        .hint_text("Ask a question about your vault…")
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+                if self.ai_focus_pending {
+                    input.request_focus();
+                    self.ai_focus_pending = false;
+                }
+                let enter = input.has_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+                ui.horizontal(|ui| {
+                    let can_ask = !self.ai_asking
+                        && !self.ai_indexing
+                        && !self.ai_question.trim().is_empty();
+                    let ask = ui
+                        .add_enabled(can_ask, egui::Button::new("Ask"))
+                        .clicked()
+                        || (enter && can_ask);
+                    if ask {
+                        self.ai_answer.clear();
+                        self.ai_sources.clear();
+                        self.ai_status = Some("Retrieving vault context…".to_owned());
+                        self.ai_asking = true;
+                        self.worker.send(Command::AiAsk {
+                            question: self.ai_question.trim().to_owned(),
+                        });
+                    }
+                    if (self.ai_asking || self.ai_indexing)
+                        && ui.button("Stop").clicked()
+                    {
+                        self.ai_status = Some("Stopping…".to_owned());
+                        self.worker.send(Command::AiStop);
+                    }
+                    if self.ai_asking {
+                        ui.spinner();
+                    }
+                });
+                if let Some((done, total)) = self.ai_index_progress {
+                    let fraction = if total == 0 {
+                        0.0
+                    } else {
+                        done as f32 / total as f32
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .text(format!("{done} / {total} pages")),
+                    );
+                }
+                if let Some(status) = self.ai_status.as_ref() {
+                    if !status.is_empty() {
+                        ui.label(
+                            egui::RichText::new(status).size(11.0).color(ui.muted()),
+                        );
+                    }
+                }
+                if !self.ai_answer.is_empty() {
+                    ui.separator();
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&self.ai_answer).size(13.0))
+                            .wrap(),
+                    );
+                }
+                if !self.ai_sources.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("SOURCES").size(10.0).color(ui.faint()));
+                    let mut jump = None;
+                    for (index, source) in self.ai_sources.iter().enumerate() {
+                        if ui
+                            .link(format!("[{}] {}", index + 1, clip_text(&source.title, 40)))
+                            .on_hover_text(&source.snippet)
+                            .clicked()
+                        {
+                            jump = Some(source.doc_id.clone());
+                        }
+                    }
+                    if let Some(doc_id) = jump {
+                        self.open_page_request = Some(doc_id);
+                    }
+                }
+            });
+        if !open {
+            self.ai_open = false;
+        }
+    }
+
+    fn ai_settings_ui(&mut self, ctx: &egui::Context) {
+        if !self.ai_settings_open {
+            return;
+        }
+        let mut open = true;
+        let mut save = false;
+        let mut close = false;
+        egui::Window::new("AI settings")
+            .id(egui::Id::unique("ai-settings-window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(470.0)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("OPT-IN").size(10.0).color(ui.faint()));
+                ui.checkbox(&mut self.ai_config.enabled, "Enable AI");
+                ui.label(
+                    egui::RichText::new(
+                        "Off by default. Nothing leaves this device until you enable AI and ask a question.",
+                    )
+                    .size(11.0)
+                    .color(ui.muted()),
+                );
+                ui.add_space(6.0);
+                ui.label("Provider URL (OpenAI-compatible)");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ai_config.provider_url)
+                        .hint_text(ai::DEFAULT_URL)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Local examples: Ollama http://127.0.0.1:11434/v1 · llama.cpp http://127.0.0.1:8080/v1 · LM Studio http://127.0.0.1:1234/v1",
+                    )
+                    .size(10.5)
+                    .color(ui.faint()),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label("Chat model");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.ai_config.model)
+                                .hint_text(ai::DEFAULT_MODEL)
+                                .desired_width(190.0),
+                        );
+                    });
+                    ui.vertical(|ui| {
+                        ui.label("Embedding model");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.ai_config.embedding_model)
+                                .hint_text(ai::DEFAULT_EMBEDDING_MODEL)
+                                .desired_width(190.0),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label("API key (optional)");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ai_config.api_key)
+                        .password(true)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Stored in this vault's encrypted settings and sent only as a Bearer token to the provider above.",
+                    )
+                    .size(10.5)
+                    .color(ui.faint()),
+                );
+                ui.add_space(6.0);
+                let remote_host = ai::url_host(&self.ai_config.provider_url)
+                    .filter(|host| !ai::is_loopback_host(host))
+                    .map(str::to_owned);
+                if let Some(host) = remote_host {
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(format!("REMOTE PROVIDER · {host}"))
+                            .size(10.0)
+                            .color(ui.warning()),
+                    );
+                    ui.checkbox(
+                        &mut self.ai_config.remote_consent,
+                        "I consent to sending my questions, retrieved vault excerpts and page titles to this remote provider",
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "Without this consent the app refuses to contact a non-loopback host.",
+                        )
+                        .size(10.5)
+                        .color(ui.muted()),
+                    );
+                } else if !self.ai_config.provider_url.trim().is_empty() {
+                    ui.label(
+                        egui::RichText::new("Local provider (loopback only) — no remote consent needed.")
+                            .size(10.5)
+                            .color(ui.muted()),
+                    );
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        save = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Questions, retrieved excerpts and page titles are sent only to this endpoint. Prompts and answers are never logged.",
+                    )
+                    .size(10.5)
+                    .color(ui.faint()),
+                );
+            });
+        if save {
+            self.worker.send(Command::SaveAiSettings {
+                config: self.ai_config.clone(),
+            });
+            self.ai_status = Some("Saving AI settings…".to_owned());
+            self.ai_settings_open = false;
+        } else if close || !open {
+            self.ai_settings_open = false;
+        }
+    }
+
     fn settings_ui(&mut self, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new("Settings")
@@ -4553,6 +4940,23 @@ impl EnclaveApp {
                         }
                     }
                 }
+                ui.add_space(8.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("AI").size(10.0).color(ui.faint()));
+                    if ui.button("AI settings…").clicked() {
+                        self.ai_settings_open = true;
+                    }
+                    ui.label(
+                        egui::RichText::new(if self.ai_config.enabled {
+                            "Enabled (opt-in)"
+                        } else {
+                            "Off (opt-in)"
+                        })
+                        .size(10.5)
+                        .color(ui.muted()),
+                    );
+                });
                 if ui.button("Keyboard shortcuts…").clicked() {
                     self.settings_open = false;
                     self.shortcuts_open = true;
@@ -4620,6 +5024,9 @@ impl EnclaveApp {
                 }
                 if nav_row(ui, "Sync", self.sync_open).clicked() {
                     intents.push(HomeIntent::Sync);
+                }
+                if nav_row(ui, "AI", self.ai_open).clicked() {
+                    intents.push(HomeIntent::Ai);
                 }
                 ui.add_space(6.0);
                 ui.separator();
@@ -9089,6 +9496,8 @@ impl EnclaveApp {
         if self.settings_open {
             self.settings_ui(ui.ctx());
         }
+        self.ai_ui(ui.ctx());
+        self.ai_settings_ui(ui.ctx());
         self.sync_ui(ui.ctx());
         self.restore_ui(ui.ctx());
         self.file_picker_ui(ui.ctx());
@@ -9506,6 +9915,7 @@ enum HomeIntent {
     Home,
     Search,
     Graph,
+    Ai,
     Trash,
     NewNote,
     Journal,
@@ -9609,6 +10019,7 @@ enum PaletteItem {
     NewFolder,
     FindInPage,
     Graph,
+    Ai,
     SyncDevices,
     ToggleArchive,
     Settings,

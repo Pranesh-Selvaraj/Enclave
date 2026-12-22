@@ -98,13 +98,13 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 
 | Feature | Status | Where it lands / issue |
 | --- | --- | --- |
-| Local embeddings for RAG, no endpoint required | ⬜ | [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239); current `fastembed/ONNX` implementation is retired with the Tauri shell |
-| OpenAI-compatible chat/embeddings (Ollama, llama.cpp, LM Studio, vLLM) | ⬜ | [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
-| Remote frontier API opt-in, key storage, no telemetry | ⬜ | [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
-| Vault-wide RAG, FTS fallback, sources/citations | ⬜ | [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
-| Ask-AI panel, streaming, stop, settings/model manager | ⬜ | [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
-| Local model/agent support | ⬜ | [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
-| Agent tools with approval and allowlists; no network/shell tools | ⬜ | [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
+| Local embeddings for RAG, no endpoint required | ⬜ | [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239); embeddings are computed by the configured OpenAI-compatible endpoint and stored in the encrypted vault; the retired `fastembed/ONNX` runtime is not ported yet |
+| OpenAI-compatible chat/embeddings (Ollama, llama.cpp, LM Studio, vLLM) | ✅ | Desktop **AI settings**: base URL (default `http://127.0.0.1:11434/v1`), chat model, embedding model and optional Bearer API key; `/chat/completions` (streaming SSE or JSON fallback) and `/embeddings` requests via `ureq`; mock-provider tests cover both |
+| Remote frontier API opt-in, key storage, no telemetry | ✅ | Non-loopback URLs require the recorded remote-consent checkbox in AI settings and are refused by the worker otherwise; API key stored in encrypted vault settings and sent only as a Bearer token; no telemetry or prompt/answer logging |
+| Vault-wide RAG, FTS fallback, sources/citations | ✅ | **Build index** embeds active pages into the vault (`embeddings` + `sqlite-vec`); questions combine embedding KNN with FTS (`search_all`) fallback; up to six numbered excerpts within a 6,000-char budget, with clickable source pages and snippets |
+| Ask-AI panel, streaming, stop, settings/model manager | 🟡 | **AI** sidebar/palette opens the Ask AI panel with streaming, Stop, Build index progress, status and source links; AI settings cover provider/models/key/consent. A model-list manager and bundled local runtime are not implemented |
+| Local model/agent support | 🟡 | No bundled model runtime yet; any OpenAI-compatible local server works via the provider URL. The app runs a bounded read-only tool loop |
+| Agent tools with approval and allowlists; no network/shell tools | ✅ | The only accepted directive is a whole-reply `TOOL: search("query")` or `TOOL: list_pages()`; the app executes read-only vault lookups itself, with no shell, filesystem, network or write tools exposed to the model; tool text is not executed if embedded in prose |
 
 ## 5. Sync and data
 
