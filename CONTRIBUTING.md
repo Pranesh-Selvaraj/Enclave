@@ -16,6 +16,8 @@ Enclave is a native-only repository: a shared Rust core, a Rust desktop app and 
 # Core
 source ~/.enclave-dev/env.sh
 cargo test --manifest-path core/Cargo.toml
+cargo clippy --manifest-path core/Cargo.toml --all-targets --locked -- -D warnings
+cargo fmt --manifest-path core/Cargo.toml --all --check
 
 # Rust desktop
 cargo test --locked --manifest-path apps/desktop/Cargo.toml

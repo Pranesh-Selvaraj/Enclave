@@ -83,6 +83,12 @@ pub struct PeerMessage {
     pub payload: String,
 }
 
+impl Default for NetworkState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl NetworkState {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -170,7 +176,8 @@ impl NetworkState {
         // mDNS browse → connect to discovered peers.
         // Disabled in tests: parallel test binaries share the host's real
         // mDNS namespace and would discover (and dial!) each other's peers.
-        let (discovery_tx, mut discovery_rx) = mpsc::unbounded_channel::<(String, Vec<String>, u16)>();
+        let (discovery_tx, mut discovery_rx) =
+            mpsc::unbounded_channel::<(String, Vec<String>, u16)>();
         let mdns_handle = if !enable_mdns {
             None
         } else {
@@ -202,7 +209,14 @@ impl NetworkState {
                         let mut inner = net.inner().write().await;
                         inner.peers.insert(
                             pid.clone(),
-                            Peer { id: pid.clone(), host: host.clone(), hosts: hosts.clone(), port, connected: false, name: String::new() },
+                            Peer {
+                                id: pid.clone(),
+                                host: host.clone(),
+                                hosts: hosts.clone(),
+                                port,
+                                connected: false,
+                                name: String::new(),
+                            },
                         );
                     }
                     if let Err(e) = ws::connect(&pid, &hosts, &port, net.clone()).await {
@@ -239,7 +253,14 @@ impl NetworkState {
             let mut inner = self.inner().write().await;
             inner.peers.insert(
                 pid.clone(),
-                Peer { id: pid.clone(), host: host.to_string(), hosts: vec![host.to_string()], port, connected: false, name: String::new() },
+                Peer {
+                    id: pid.clone(),
+                    host: host.to_string(),
+                    hosts: vec![host.to_string()],
+                    port,
+                    connected: false,
+                    name: String::new(),
+                },
             );
         }
         ws::connect(&pid, &[host.to_string()], &port, self.clone()).await
@@ -316,9 +337,7 @@ impl NetworkState {
             loop {
                 let dial = {
                     let inner = net.inner().read().await;
-                    if inner.mdns_handle.is_none() {
-                        None
-                    } else if inner.sessions.contains_key(&pid) {
+                    if inner.mdns_handle.is_none() || inner.sessions.contains_key(&pid) {
                         None
                     } else {
                         inner.peers.get(&pid).map(|p| (p.hosts.clone(), p.port))
@@ -377,11 +396,17 @@ impl NetworkState {
     }
 
     pub(crate) fn local_peer_id(&self) -> String {
-        self.inner.try_read().map(|g| g.peer_id.clone()).unwrap_or_default()
+        self.inner
+            .try_read()
+            .map(|g| g.peer_id.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn local_name(&self) -> String {
-        self.inner.try_read().map(|g| g.name.clone()).unwrap_or_default()
+        self.inner
+            .try_read()
+            .map(|g| g.name.clone())
+            .unwrap_or_default()
     }
 
     /// The PSK this network is running with; None when stopped.
@@ -394,7 +419,11 @@ impl NetworkState {
     /// other, two sockets exist for one peer id and only the registered one
     /// may deliver data — the redundant socket closes instead of duplicating
     /// every snapshot merge.
-    pub(crate) async fn session_is_current(&self, pid: &str, tx: &mpsc::UnboundedSender<String>) -> bool {
+    pub(crate) async fn session_is_current(
+        &self,
+        pid: &str,
+        tx: &mpsc::UnboundedSender<String>,
+    ) -> bool {
         self.inner
             .read()
             .await
@@ -473,7 +502,9 @@ mod tests {
     #[tokio::test]
     async fn old_protocol_client_is_refused() {
         let a = Arc::new(NetworkState::new());
-        a.start_test("alice", crate::crypto::derive_sync_key(b"k")).await.unwrap();
+        a.start_test("alice", crate::crypto::derive_sync_key(b"k"))
+            .await
+            .unwrap();
         let port = a.status().await.port;
 
         let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
@@ -490,7 +521,10 @@ mod tests {
             "name": "old",
             "challenge": ws::b64(&[0u8; 32]),
         });
-        write.send(Message::Text(auth.to_string().into())).await.unwrap();
+        write
+            .send(Message::Text(auth.to_string().into()))
+            .await
+            .unwrap();
 
         // The modern side answers with its own auth (carrying v), then closes
         // the socket on the version mismatch.
@@ -506,7 +540,15 @@ mod tests {
         // No session may register; the refusal must surface to the app layer.
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(a.inner().read().await.sessions.is_empty());
-        let msg = a.message_rx.lock().await.as_mut().unwrap().recv().await.unwrap();
+        let msg = a
+            .message_rx
+            .lock()
+            .await
+            .as_mut()
+            .unwrap()
+            .recv()
+            .await
+            .unwrap();
         let v: serde_json::Value = serde_json::from_str(&msg.payload).unwrap();
         assert_eq!(v["kind"], "session_failed");
 
@@ -555,10 +597,14 @@ mod tests {
     async fn wrong_key_peer_is_rejected() {
         let a = Arc::new(NetworkState::new());
         let b = Arc::new(NetworkState::new());
-        a.start_test("alice", crate::crypto::derive_sync_key(b"vault-A")).await.unwrap();
+        a.start_test("alice", crate::crypto::derive_sync_key(b"vault-A"))
+            .await
+            .unwrap();
         let a_status = a.status().await;
         let a_id = a_status.local_peer_id.clone();
-        b.start_test("mallory", crate::crypto::derive_sync_key(b"vault-B")).await.unwrap();
+        b.start_test("mallory", crate::crypto::derive_sync_key(b"vault-B"))
+            .await
+            .unwrap();
 
         ws::connect(&a_id, &["127.0.0.1".to_string()], &a_status.port, b.clone())
             .await
@@ -567,8 +613,14 @@ mod tests {
         // Give the failed handshake time to unwind on both sides.
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
-        assert!(a.inner().read().await.sessions.is_empty(), "A must not register a session");
-        assert!(b.inner().read().await.sessions.is_empty(), "B must not register a session");
+        assert!(
+            a.inner().read().await.sessions.is_empty(),
+            "A must not register a session"
+        );
+        assert!(
+            b.inner().read().await.sessions.is_empty(),
+            "B must not register a session"
+        );
 
         // The rejection is surfaced as a session_failed control message (both
         // sides fail their proof) — but no data ever flows.
@@ -576,7 +628,10 @@ mod tests {
             let mut rx = net.message_rx.lock().await;
             let msg = rx.as_mut().unwrap().recv().await.unwrap();
             let v: serde_json::Value = serde_json::from_str(&msg.payload).unwrap();
-            assert_eq!(v["kind"], "session_failed", "{name} must surface the rejection");
+            assert_eq!(
+                v["kind"], "session_failed",
+                "{name} must surface the rejection"
+            );
             assert!(
                 rx.as_mut().unwrap().try_recv().is_err(),
                 "{name} must receive no data from a wrong-key peer"
@@ -618,8 +673,16 @@ mod tests {
         // Settle: twins complete their hellos and back off.
         tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
 
-        assert_eq!(a.inner().read().await.sessions.len(), 1, "A keeps one session for B");
-        assert_eq!(b.inner().read().await.sessions.len(), 1, "B keeps one session for A");
+        assert_eq!(
+            a.inner().read().await.sessions.len(),
+            1,
+            "A keeps one session for B"
+        );
+        assert_eq!(
+            b.inner().read().await.sessions.len(),
+            1,
+            "B keeps one session for A"
+        );
 
         // Exactly one hello arrives on each side — the twin forwarded nothing.
         for (name, net, other) in [("a", &a, &b_id), ("b", &b, &a_id)] {

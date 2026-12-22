@@ -31,8 +31,8 @@ pub mod updater;
 
 // Re-exported so shells never need to depend on core-db directly.
 pub use core_db::{
-    Backlink, Block, DocIndexEntry, Document, Embedding, Folder, PageInfo, SearchResult,
-    SyncStats, TagInfo,
+    Backlink, Block, DocIndexEntry, Document, Embedding, Folder, PageInfo, SearchResult, SyncStats,
+    TagInfo,
 };
 pub use core_network::{NetworkState, NetworkStatus, Peer, PeerMessage};
 
@@ -77,7 +77,9 @@ impl fmt::Display for CoreError {
             // These strings are the existing user-facing contract.
             CoreError::VaultLocked => write!(f, "Vault is locked"),
             CoreError::VaultAlreadyExists => write!(f, "Vault already exists"),
-            CoreError::Database(msg) | CoreError::Io(msg) | CoreError::Network(msg)
+            CoreError::Database(msg)
+            | CoreError::Io(msg)
+            | CoreError::Network(msg)
             | CoreError::InvalidInput(msg) => write!(f, "{msg}"),
         }
     }
@@ -343,9 +345,10 @@ impl EnclaveCore {
     /// its asset for a verified download. Returns what the shell should show.
     pub async fn check_update(&self, current_version: &str) -> CoreResult<updater::UpdateInfo> {
         let current = current_version.to_string();
-        let (info, asset) = tokio::task::spawn_blocking(move || updater::check_for_update(&current))
-            .await
-            .map_err(|e| CoreError::Network(e.to_string()))??;
+        let (info, asset) =
+            tokio::task::spawn_blocking(move || updater::check_for_update(&current))
+                .await
+                .map_err(|e| CoreError::Network(e.to_string()))??;
         *self.updater_pending.lock().map_err(|_| poisoned())? = asset;
         Ok(info)
     }
@@ -420,7 +423,9 @@ impl EnclaveCore {
     /// The process-wide core, created on first use. The first caller's
     /// `app_dir` wins — shells must resolve the same directory.
     pub fn global(app_dir: impl Into<PathBuf>) -> Arc<Self> {
-        GLOBAL_CORE.get_or_init(|| Arc::new(Self::new(app_dir))).clone()
+        GLOBAL_CORE
+            .get_or_init(|| Arc::new(Self::new(app_dir)))
+            .clone()
     }
 
     /// The process-wide core if anything created it yet.
@@ -874,7 +879,10 @@ impl EnclaveCore {
         std::fs::create_dir_all(&exports_dir).map_err(io_err)?;
         let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
         let dest = exports_dir.join(format!("enclave-backup-{stamp}.db"));
-        let sql = format!("VACUUM INTO '{}'", dest.to_string_lossy().replace('\'', "''"));
+        let sql = format!(
+            "VACUUM INTO '{}'",
+            dest.to_string_lossy().replace('\'', "''")
+        );
         self.with_db(|db| db.execute(&sql, []).map(|_| ()).map_err(db_err))?;
         Ok(dest.to_string_lossy().to_string())
     }
@@ -972,7 +980,10 @@ impl EnclaveCore {
             .ok_or_else(|| {
                 CoreError::InvalidInput("Vault is locked — unlock before enabling sync".to_string())
             })?;
-        self.network.start(&name, key).await.map_err(CoreError::Network)
+        self.network
+            .start(&name, key)
+            .await
+            .map_err(CoreError::Network)
     }
 
     pub async fn stop_network(&self) -> CoreResult<()> {
@@ -981,7 +992,10 @@ impl EnclaveCore {
 
     /// Manual peer connect for networks where mDNS discovery is blocked.
     pub async fn connect_peer(&self, host: &str, port: u16) -> CoreResult<()> {
-        self.network.connect_peer(host, port).await.map_err(CoreError::Network)
+        self.network
+            .connect_peer(host, port)
+            .await
+            .map_err(CoreError::Network)
     }
 
     pub async fn network_status(&self) -> NetworkStatus {
@@ -1088,7 +1102,10 @@ impl EnclaveCore {
                 match want {
                     Ok(want) => {
                         if !want.is_empty() {
-                            eprintln!("sync: digest from {peer_id} — pulling {} doc(s)", want.len());
+                            eprintln!(
+                                "sync: digest from {peer_id} — pulling {} doc(s)",
+                                want.len()
+                            );
                         }
                         let need = SyncFrame::Need { ids: want };
                         match need.to_json() {
@@ -1132,8 +1149,8 @@ impl EnclaveCore {
                 };
                 // Folders first so the docs that reference them land in place.
                 // Missing `folders` (older peer) is fine — empty list.
-                let folders = serde_json::from_value::<Vec<Folder>>(v["folders"].clone())
-                    .unwrap_or_default();
+                let folders =
+                    serde_json::from_value::<Vec<Folder>>(v["folders"].clone()).unwrap_or_default();
                 match self.with_db(|db| core_db::merge_folders(db, &folders).map_err(db_err)) {
                     Ok(added) if added > 0 => {
                         eprintln!("sync: folders from {peer_id} — {} new folder(s)", added)
@@ -1181,7 +1198,10 @@ impl EnclaveCore {
                 // dead handshake) — the UI listens for this and toasts it.
                 emit(SyncEvent::PeerFailed {
                     host: v["host"].as_str().unwrap_or(&msg.from_peer).to_string(),
-                    error: v["error"].as_str().unwrap_or("connection failed").to_string(),
+                    error: v["error"]
+                        .as_str()
+                        .unwrap_or("connection failed")
+                        .to_string(),
                 });
             }
             Some("ack") => {
@@ -1258,13 +1278,25 @@ mod tests {
         });
         core.upsert_block(&doc.id, &doc.id, "doc", content.clone(), 1.0)
             .unwrap();
-        core.upsert_block("icon-block", &doc.id, "icon", serde_json::json!({"emoji": "🎯"}), 2.0)
-            .unwrap();
+        core.upsert_block(
+            "icon-block",
+            &doc.id,
+            "icon",
+            serde_json::json!({"emoji": "🎯"}),
+            2.0,
+        )
+        .unwrap();
 
         let notes = core.home_notes().unwrap();
-        let note = notes.iter().find(|n| n.document.id == doc.id).expect("note");
+        let note = notes
+            .iter()
+            .find(|n| n.document.id == doc.id)
+            .expect("note");
         assert_eq!(
-            note.doc_json.as_deref().map(crate::preview::plain_text).unwrap_or_default(),
+            note.doc_json
+                .as_deref()
+                .map(crate::preview::plain_text)
+                .unwrap_or_default(),
             "Notes from the standup\n☑ Ship it",
         );
         assert_eq!(note.emoji.as_deref(), Some("🎯"));
@@ -1393,12 +1425,15 @@ mod tests {
         assert_eq!(digest["kind"], "digest");
         assert_eq!(digest["docs"][0]["id"], doc.id);
 
-        let index: Vec<DocIndexEntry> =
-            serde_json::from_value(digest["docs"].clone()).unwrap();
+        let index: Vec<DocIndexEntry> = serde_json::from_value(digest["docs"].clone()).unwrap();
         assert!(core_db::diff_doc_index(&index, &index).is_empty());
 
-        let snapshot: serde_json::Value =
-            serde_json::from_str(&core.sync_snapshot_for(&[doc.id.clone()]).unwrap()).unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(
+            &core
+                .sync_snapshot_for(std::slice::from_ref(&doc.id))
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(snapshot["kind"], "snapshot");
         assert_eq!(snapshot["docs"][0]["id"], doc.id);
         assert!(!snapshot["blocks"].as_array().unwrap().is_empty());
@@ -1409,7 +1444,10 @@ mod tests {
         let (_dir, core) = unlocked();
         let doc = core.create_document("Doc").unwrap();
         core.lock_vault().await.unwrap();
-        assert!(matches!(core.get_document(&doc.id), Err(CoreError::VaultLocked)));
+        assert!(matches!(
+            core.get_document(&doc.id),
+            Err(CoreError::VaultLocked)
+        ));
         // Unlocking again restores access (same key).
         core.unlock_vault(&[7u8; 32]).unwrap();
         assert_eq!(core.get_document(&doc.id).unwrap().title, "Doc");
@@ -1442,7 +1480,8 @@ mod tests {
 
         // Seed-phrase unlock, then opt into a new password (VaultGuard flow).
         core.unlock_with_mnemonic(&mnemonic.to_uppercase()).unwrap();
-        core.set_vault_password(&mnemonic, "second-password").unwrap();
+        core.set_vault_password(&mnemonic, "second-password")
+            .unwrap();
         core.lock_vault().await.unwrap();
 
         assert!(core.unlock_with_password("first-password").is_err());
@@ -1453,7 +1492,10 @@ mod tests {
     #[test]
     fn error_messages_match_existing_contract() {
         assert_eq!(CoreError::VaultLocked.to_string(), "Vault is locked");
-        assert_eq!(CoreError::VaultAlreadyExists.to_string(), "Vault already exists");
+        assert_eq!(
+            CoreError::VaultAlreadyExists.to_string(),
+            "Vault already exists"
+        );
         assert_eq!(
             CoreError::InvalidInput("No password set".into()).to_string(),
             "No password set"
@@ -1520,8 +1562,14 @@ mod tests {
         assert_eq!(
             note.checklist,
             vec![
-                ChecklistRow { text: "milk".into(), checked: false },
-                ChecklistRow { text: "bread".into(), checked: true },
+                ChecklistRow {
+                    text: "milk".into(),
+                    checked: false
+                },
+                ChecklistRow {
+                    text: "bread".into(),
+                    checked: true
+                },
             ]
         );
         assert!(note.is_favorite);
@@ -1530,10 +1578,12 @@ mod tests {
     #[test]
     fn widget_projection_skips_unshared_and_malformed_notes() {
         assert!(project_widget_notes(vec![widget_source(None, None, None)]).is_empty());
-        assert!(
-            project_widget_notes(vec![widget_source(Some(r#"{"enabled":false}"#), None, None)])
-                .is_empty()
-        );
+        assert!(project_widget_notes(vec![widget_source(
+            Some(r#"{"enabled":false}"#),
+            None,
+            None
+        )])
+        .is_empty());
         assert!(project_widget_notes(vec![widget_source(Some("junk"), None, None)]).is_empty());
 
         // Shared but empty document: still a note, with empty fields.
@@ -1549,8 +1599,14 @@ mod tests {
     fn widget_notes_and_toggle_work_through_a_vault() {
         let (_dir, core) = unlocked();
         let doc = core.create_document("Groceries").unwrap();
-        core.upsert_block(&format!("{}-content", doc.id), &doc.id, "doc", sample_doc_json(), 0.0)
-            .unwrap();
+        core.upsert_block(
+            &format!("{}-content", doc.id),
+            &doc.id,
+            "doc",
+            sample_doc_json(),
+            0.0,
+        )
+        .unwrap();
         core.upsert_block(
             &format!("{}-tags", doc.id),
             &doc.id,
@@ -1597,7 +1653,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = EnclaveCore::new(dir.path());
         assert!(matches!(core.widget_notes(), Err(CoreError::VaultLocked)));
-        assert!(matches!(core.toggle_checklist_item("x", 0), Err(CoreError::VaultLocked)));
+        assert!(matches!(
+            core.toggle_checklist_item("x", 0),
+            Err(CoreError::VaultLocked)
+        ));
     }
 
     #[tokio::test]
@@ -1615,8 +1674,14 @@ mod tests {
 
         core.unlock_with_password("correct horse").unwrap();
         let docs = core.list_documents().unwrap();
-        assert!(docs.iter().any(|d| d.id == kept.id), "the backed-up document is present");
-        assert!(!docs.iter().any(|d| d.title == "Discarded"), "post-backup data is gone");
+        assert!(
+            docs.iter().any(|d| d.id == kept.id),
+            "the backed-up document is present"
+        );
+        assert!(
+            !docs.iter().any(|d| d.title == "Discarded"),
+            "post-backup data is gone"
+        );
     }
 
     #[tokio::test]

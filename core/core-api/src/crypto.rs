@@ -131,7 +131,11 @@ pub fn encrypt_with_password(plaintext: &str, password: &str) -> CoreResult<Vec<
     let ciphertext = cipher
         .encrypt(iv.as_slice().into(), plaintext.as_bytes())
         .map_err(|_| CoreError::InvalidInput("Encryption failed".into()))?;
-    Ok(serialize_note(&EncryptedNote { salt, iv, ciphertext }))
+    Ok(serialize_note(&EncryptedNote {
+        salt,
+        iv,
+        ciphertext,
+    }))
 }
 
 /// Decrypt serialized vault.key bytes with a password.
@@ -143,7 +147,8 @@ pub fn decrypt_with_password(data: &[u8], password: &str) -> CoreResult<String> 
     let plaintext = cipher
         .decrypt(note.iv.as_slice().into(), note.ciphertext.as_slice())
         .map_err(|_| CoreError::InvalidInput("Wrong password or recovery phrase.".into()))?;
-    String::from_utf8(plaintext).map_err(|_| CoreError::InvalidInput("Corrupt vault key file".into()))
+    String::from_utf8(plaintext)
+        .map_err(|_| CoreError::InvalidInput("Corrupt vault key file".into()))
 }
 
 #[cfg(test)]
@@ -173,7 +178,10 @@ mod tests {
     fn password_note_round_trip() {
         let m = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let blob = encrypt_with_password(m, "hunter2-correct-horse").unwrap();
-        assert_eq!(decrypt_with_password(&blob, "hunter2-correct-horse").unwrap(), m);
+        assert_eq!(
+            decrypt_with_password(&blob, "hunter2-correct-horse").unwrap(),
+            m
+        );
 
         // Wrong password and corrupt data must fail cleanly.
         assert!(decrypt_with_password(&blob, "wrong").is_err());
@@ -190,7 +198,8 @@ mod tests {
     #[test]
     fn decrypts_typescript_generated_vault_key() {
         const TS_BLOB_HEX: &str = "20c9bb8e615633f2fc3792079806e77bccadc458acea943a30a091d40ac8e2fdde0c8ad1796921fa8f1dfa585176d51bba790142ee80c07f99e5ecad2e9ae9e4aa11a70bc224d31c0141f8e99c95d9fea6a7feb54e9e06d5d2724d4375ebc3841d6a163a21dc7eed700505c7240b9b2ddbff9e4555004ee20778d8c0714e46510c64fa4d238d467e8bd178570c1ff1d04f8c83c79447ebf4207a93";
-        const TS_MASTER_KEY_HEX: &str = "116a2dfb404dcbc18265c08aff9030c04b335dd7f34704553899e8558a269d3a";
+        const TS_MASTER_KEY_HEX: &str =
+            "116a2dfb404dcbc18265c08aff9030c04b335dd7f34704553899e8558a269d3a";
         const MNEMONIC: &str =
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         const PASSWORD: &str = "enclave-native-test";
@@ -207,6 +216,10 @@ mod tests {
             }
             out
         };
-        assert_eq!(derive_master_key(MNEMONIC).unwrap(), expected, "master key mismatch with TS");
+        assert_eq!(
+            derive_master_key(MNEMONIC).unwrap(),
+            expected,
+            "master key mismatch with TS"
+        );
     }
 }

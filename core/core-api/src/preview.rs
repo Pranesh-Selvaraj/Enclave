@@ -28,7 +28,10 @@ fn text_of(node: &Value) -> String {
 }
 
 fn walk(node: &Value, lines: &mut Vec<String>) {
-    let kind = node.get("type").and_then(|t| t.as_str()).unwrap_or_default();
+    let kind = node
+        .get("type")
+        .and_then(|t| t.as_str())
+        .unwrap_or_default();
     match kind {
         "paragraph" | "heading" | "codeBlock" => {
             let text = text_of(node).trim().to_string();
@@ -59,7 +62,12 @@ fn walk(node: &Value, lines: &mut Vec<String>) {
             if !own.trim().is_empty() {
                 lines.push(format!("{mark}{}", own.trim()));
             }
-            for child in node.get("content").and_then(|c| c.as_array()).into_iter().flatten() {
+            for child in node
+                .get("content")
+                .and_then(|c| c.as_array())
+                .into_iter()
+                .flatten()
+            {
                 if child.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
                     walk(child, lines);
                 }
@@ -81,14 +89,24 @@ fn walk(node: &Value, lines: &mut Vec<String>) {
             if !own.trim().is_empty() {
                 lines.push(format!("• {}", own.trim()));
             }
-            for child in node.get("content").and_then(|c| c.as_array()).into_iter().flatten() {
+            for child in node
+                .get("content")
+                .and_then(|c| c.as_array())
+                .into_iter()
+                .flatten()
+            {
                 if child.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
                     walk(child, lines);
                 }
             }
         }
         _ => {
-            for child in node.get("content").and_then(|c| c.as_array()).into_iter().flatten() {
+            for child in node
+                .get("content")
+                .and_then(|c| c.as_array())
+                .into_iter()
+                .flatten()
+            {
                 walk(child, lines);
             }
         }
@@ -127,7 +145,10 @@ mod tests {
     fn golden_fixture_flattens_with_its_markers() {
         let text = plain_text(&fixture());
         assert!(text.contains("Phase 0 editor slice"), "{text}");
-        assert!(text.contains("Plain text with bold, italic, code and a link."), "{text}");
+        assert!(
+            text.contains("Plain text with bold, italic, code and a link."),
+            "{text}"
+        );
         assert!(text.contains("• First bullet"), "{text}");
         assert!(text.contains("• Second bullet"), "{text}");
         assert!(text.contains("• First step"), "{text}");
