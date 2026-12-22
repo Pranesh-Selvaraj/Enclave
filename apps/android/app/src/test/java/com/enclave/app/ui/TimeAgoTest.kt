@@ -8,10 +8,10 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Timestamps on the note cards. The core writes `chrono::Utc::now()` RFC 3339,
- * which carries nanoseconds and a `+00:00` offset — a stricter parser silently
- * fell through to printing the raw date for every note, which is how this was
- * found on the device.
+ * Timestamps on the note cards. The core writes RFC 3339 with nanoseconds and
+ * a `+00:00` offset (the format chrono produced and jiff preserves), which a
+ * stricter parser silently fell through to printing the raw date for every
+ * note — how this was found on the device.
  */
 class TimeAgoTest {
 
@@ -30,7 +30,7 @@ class TimeAgoTest {
             .format(Date(now - seconds * 1000))
 
     @Test
-    fun `the chrono format the core writes is understood`() {
+    fun `the core RFC 3339 format is understood`() {
         assertEquals("5m ago", timeAgo("2026-11-03T11:55:00.123456789+00:00", now))
         assertEquals("2h ago", timeAgo("2026-11-03T10:00:00.5+00:00", now))
         assertEquals("just now", timeAgo("2026-11-03T12:00:00+00:00", now))

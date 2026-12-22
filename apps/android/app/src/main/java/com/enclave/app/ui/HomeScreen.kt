@@ -1421,9 +1421,11 @@ internal fun timeAgo(iso: String, now: Long = System.currentTimeMillis()): Strin
 /**
  * Minimal RFC 3339 / ISO-8601 parser in UTC (`java.time` needs API 26).
  *
- * The core writes `chrono::Utc::now().to_rfc3339()`, which carries nanoseconds
- * and a `+00:00` offset, and older rows in a vault may carry a plain date. Both
- * are accepted here; anything else returns null and the caller falls back.
+ * The core writes `YYYY-MM-DDTHH:MM:SS[.3|6|9 digits]+00:00` (originally
+ * `chrono::Utc::now().to_rfc3339()`, now the same format from `jiff`), which
+ * carries nanoseconds and a `+00:00` offset; older rows in a vault may carry a
+ * plain date. Both are accepted here; anything else returns null and the caller
+ * falls back.
  */
 private fun parseIsoUtc(iso: String): Long? = runCatching {
     require(iso.length >= 10)

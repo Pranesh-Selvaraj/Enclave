@@ -956,8 +956,9 @@ impl EnclaveApp {
     }
 
     fn play_journal(&mut self) {
-        use chrono::Datelike;
-        let today = chrono::Local::now().date_naive();
+        let today = jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .date();
         let title = format!(
             "{:04}-{:02}-{:02}",
             today.year(),
@@ -4742,9 +4743,11 @@ impl EnclaveApp {
     }
 
     fn home_ui(&mut self, ui: &mut egui::Ui) {
-        use chrono::Timelike;
         let mut intents = Vec::new();
-        let greeting = match chrono::Local::now().hour() {
+        let hour = jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .hour();
+        let greeting = match hour {
             0..=11 => "Good morning",
             12..=17 => "Good afternoon",
             _ => "Good evening",
@@ -9493,10 +9496,11 @@ fn desktop_device_name() -> String {
 }
 
 fn format_epoch_ms(ms: u64) -> String {
-    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms as i64)
+    jiff::Timestamp::from_millisecond(ms as i64)
+        .ok()
         .map(|time| {
-            time.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M:%S")
+            time.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M:%S")
                 .to_string()
         })
         .unwrap_or_else(|| "just now".to_owned())
@@ -9937,12 +9941,10 @@ fn paint_gradient(
 }
 
 fn time_ago(iso: &str) -> String {
-    use chrono::TimeZone;
-    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(iso) else {
+    let Ok(parsed) = iso.parse::<jiff::Timestamp>() else {
         return String::new();
     };
-    let local = parsed.with_timezone(&chrono::Local);
-    let seconds = (chrono::Local::now() - local).num_seconds().max(0);
+    let seconds = (jiff::Timestamp::now().as_second() - parsed.as_second()).max(0);
     if seconds < 60 {
         "just now".to_owned()
     } else if seconds < 3600 {
@@ -9952,11 +9954,10 @@ fn time_ago(iso: &str) -> String {
     } else if seconds < 7 * 86_400 {
         format!("{}d ago", seconds / 86_400)
     } else {
-        chrono::Local
-            .timestamp_opt(local.timestamp(), 0)
-            .single()
-            .map(|date| date.format("%d %b").to_string())
-            .unwrap_or_default()
+        parsed
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%d %b")
+            .to_string()
     }
 }
 
@@ -12908,7 +12909,7 @@ fn render_block(
                 changed = true;
             }
             if add_row {
-                let now = chrono::Utc::now().to_rfc3339();
+                let now = core_api::now_rfc3339();
                 database.rows.push(crate::database::DbRow {
                     id: crate::database::fresh_id("row"),
                     cells: std::collections::BTreeMap::new(),

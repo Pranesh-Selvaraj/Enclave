@@ -10,7 +10,7 @@ description = "Enclave desktop — fully Rust shell over the shared Rust core"
 
 [dependencies]
 core-api = { path = "../../core/core-api", version = "0.1.0" }
-chrono = "0.4"
+jiff = "1"
 eframe = "0.37"
 egui_extras = { version = "0.37", features = ["svg", "file", "image"] }
 base64 = "0.22"

@@ -31,8 +31,8 @@ pub mod updater;
 
 // Re-exported so shells never need to depend on core-db directly.
 pub use core_db::{
-    Backlink, Block, DocIndexEntry, Document, Embedding, Folder, PageInfo, SearchResult, SyncStats,
-    TagInfo,
+    now_rfc3339, Backlink, Block, DocIndexEntry, Document, Embedding, Folder, PageInfo,
+    SearchResult, SyncStats, TagInfo,
 };
 pub use core_network::{NetworkState, NetworkStatus, Peer, PeerMessage};
 
@@ -568,7 +568,7 @@ impl EnclaveCore {
 
     pub fn create_document(&self, title: &str) -> CoreResult<Document> {
         self.with_db(|db| {
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = core_db::now_rfc3339();
             let doc = Document {
                 id: uuid::Uuid::new_v4().to_string(),
                 title: title.to_string(),
@@ -599,7 +599,7 @@ impl EnclaveCore {
 
     pub fn delete_document(&self, id: &str) -> CoreResult<()> {
         self.with_db(|db| {
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = core_db::now_rfc3339();
             core_db::delete_document(db, id, &now).map_err(db_err)?;
             self.bump_revision();
             Ok(())
@@ -608,7 +608,7 @@ impl EnclaveCore {
 
     pub fn archive_document(&self, id: &str) -> CoreResult<Document> {
         self.with_db(|db| {
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = core_db::now_rfc3339();
             core_db::archive_document(db, id, &now).map_err(db_err)?;
             self.bump_revision();
             core_db::query_document(db, id).map_err(db_err)
@@ -617,7 +617,7 @@ impl EnclaveCore {
 
     pub fn restore_document(&self, id: &str) -> CoreResult<Document> {
         self.with_db(|db| {
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = core_db::now_rfc3339();
             core_db::restore_document(db, id, &now).map_err(db_err)?;
             self.bump_revision();
             core_db::query_document(db, id).map_err(db_err)
@@ -630,7 +630,7 @@ impl EnclaveCore {
 
     pub fn update_document_title(&self, id: &str, title: &str) -> CoreResult<Document> {
         self.with_db(|db| {
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = core_db::now_rfc3339();
             core_db::update_document_title(db, id, title, &now).map_err(db_err)?;
             self.bump_revision();
             core_db::query_document(db, id).map_err(db_err)
@@ -639,14 +639,14 @@ impl EnclaveCore {
 
     pub fn find_or_create_document(&self, title: &str) -> CoreResult<Document> {
         self.with_db(|db| {
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = core_db::now_rfc3339();
             core_db::find_or_create_document(db, title, &now).map_err(db_err)
         })
     }
 
     pub fn toggle_favorite(&self, id: &str) -> CoreResult<Document> {
         self.with_db(|db| {
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = core_db::now_rfc3339();
             core_db::toggle_document_favorite(db, id, &now).map_err(db_err)?;
             core_db::query_document(db, id).map_err(db_err)
         })
@@ -654,7 +654,7 @@ impl EnclaveCore {
 
     pub fn duplicate_document(&self, id: &str) -> CoreResult<Document> {
         self.with_db(|db| {
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = core_db::now_rfc3339();
             core_db::duplicate_document(db, id, &now).map_err(db_err)
         })
     }
@@ -662,7 +662,7 @@ impl EnclaveCore {
     /// Move a page into a folder (`folder_id` None = root).
     pub fn move_document(&self, id: &str, folder_id: Option<&str>) -> CoreResult<Document> {
         self.with_db(|db| {
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = core_db::now_rfc3339();
             core_db::move_document(db, id, folder_id, &now).map_err(db_err)?;
             core_db::query_document(db, id).map_err(db_err)
         })
@@ -679,7 +679,7 @@ impl EnclaveCore {
             let folder = Folder {
                 id: uuid::Uuid::new_v4().to_string(),
                 name: name.to_string(),
-                created_at: chrono::Utc::now().to_rfc3339(),
+                created_at: core_db::now_rfc3339(),
             };
             core_db::insert_folder(db, &folder).map_err(db_err)?;
             Ok(folder)
@@ -710,7 +710,7 @@ impl EnclaveCore {
         sort_order: f64,
     ) -> CoreResult<Block> {
         self.with_db(|db| {
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = core_db::now_rfc3339();
             let block = Block {
                 id: id.to_string(),
                 document_id: document_id.to_string(),
@@ -760,7 +760,7 @@ impl EnclaveCore {
             if !toggle_task_at(&mut content, index) {
                 return Err(CoreError::InvalidInput("Checklist item not found".into()));
             }
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = core_db::now_rfc3339();
             let block = Block {
                 id: doc_block.id.clone(),
                 document_id: doc_id.to_string(),
@@ -817,7 +817,7 @@ impl EnclaveCore {
         vector: &[f64],
     ) -> CoreResult<()> {
         self.with_db(|db| {
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = core_db::now_rfc3339();
             core_db::upsert_embedding(db, block_id, document_id, text, vector, &now).map_err(db_err)
         })
     }
@@ -877,7 +877,7 @@ impl EnclaveCore {
     pub fn backup_vault(&self) -> CoreResult<String> {
         let exports_dir = self.app_dir.join("exports");
         std::fs::create_dir_all(&exports_dir).map_err(io_err)?;
-        let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+        let stamp = core_db::backup_timestamp();
         let dest = exports_dir.join(format!("enclave-backup-{stamp}.db"));
         let sql = format!(
             "VACUUM INTO '{}'",
