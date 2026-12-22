@@ -186,6 +186,7 @@ fun HomeScreen(
     // screen refreshes the grid without reloading the whole list.
     var helpOpen by remember { mutableStateOf(false) }
     var showLongPressTip by remember { mutableStateOf(false) }
+    var showBackupReminder by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     // The drawer covers the screen, so Back closes it instead of leaving
@@ -211,6 +212,7 @@ fun HomeScreen(
             hasNotes = documents.isNotEmpty(),
             loading = loading,
         )
+        showBackupReminder = documents.isNotEmpty() && BackupReminder.due(context)
     }
 
     LaunchedEffect(Unit) { reload() }
@@ -519,6 +521,18 @@ fun HomeScreen(
 
                 if (showLongPressTip && visible.isNotEmpty() && !loading) {
                     LongPressTipCard(onDismiss = { showLongPressTip = false })
+                }
+                if (showBackupReminder && !loading) {
+                    BackupReminderCard(
+                        onBackup = {
+                            showBackupReminder = false
+                            onOpenSettings()
+                        },
+                        onLater = {
+                            BackupReminder.dismiss(context)
+                            showBackupReminder = false
+                        },
+                    )
                 }
 
                 if (visible.isNotEmpty() && !loading) {
@@ -1484,6 +1498,35 @@ private fun LongPressTipCard(onDismiss: () -> Unit) {
                 modifier = Modifier.weight(1f),
             )
             TextButton(onClick = onDismiss) { Text("Got it") }
+        }
+    }
+}
+
+/** Device-local nudge after a week without exporting an encrypted backup. */
+@Composable
+private fun BackupReminderCard(onBackup: () -> Unit, onLater: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 4.dp),
+        ) {
+            Text(
+                "It has been $BACKUP_REMINDER_INTERVAL_DAYS days since your last vault backup.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = onLater) { Text("Later") }
+                TextButton(onClick = onBackup) { Text("Back up") }
+            }
         }
     }
 }
