@@ -376,6 +376,89 @@ impl Editor {
         true
     }
 
+    /// Resize the column containing the caret by `delta` pixels (used by the
+    /// table toolbar). Widths live as Tiptap-compatible `attrs.colwidth`
+    /// (`[width]`) on every cell in the column; bounded to 60–600 px and one
+    /// undoable edit. Returns false when there is no table or nothing changes.
+    pub fn resize_table_column(&mut self, delta: i32) -> bool {
+        let Some((table_path, _, _, _, cell_index)) =
+            table_location(&self.doc, &self.selection.path)
+        else {
+            return false;
+        };
+        let Some(table) = self.doc.node(&table_path).cloned() else {
+            return false;
+        };
+        let current = table
+            .children()
+            .iter()
+            .find_map(|row| row.children().get(cell_index).and_then(cell_colwidth));
+        let base = current.unwrap_or(DEFAULT_TABLE_COLUMN_WIDTH) as i32;
+        let next = (base + delta).clamp(MIN_TABLE_COLUMN_WIDTH, MAX_TABLE_COLUMN_WIDTH) as u32;
+        if current == Some(next) {
+            return false;
+        }
+        self.apply_table_column_width(&table_path, &table, cell_index, Some(next))
+    }
+
+    /// Clear every `colwidth` in the table containing the caret, restoring
+    /// automatic column widths as one undoable edit.
+    pub fn reset_table_column_widths(&mut self) -> bool {
+        let Some((table_path, _, _, _, _)) = table_location(&self.doc, &self.selection.path) else {
+            return false;
+        };
+        let Some(table) = self.doc.node(&table_path).cloned() else {
+            return false;
+        };
+        let mut changed = false;
+        let mut updated = table.clone();
+        if let Some(rows) = updated.content.as_mut() {
+            for row in rows.iter_mut() {
+                if let Some(cells) = row.content.as_mut() {
+                    for cell in cells.iter_mut() {
+                        changed |= set_cell_colwidth(cell, None);
+                    }
+                }
+            }
+        }
+        if !changed {
+            return false;
+        }
+        let before = self.snapshot();
+        if let Some(slot) = self.doc.node_mut(&table_path) {
+            *slot = updated;
+        }
+        self.finish_edit(before);
+        true
+    }
+
+    fn apply_table_column_width(
+        &mut self,
+        table_path: &[usize],
+        table: &ProseMirrorNode,
+        column: usize,
+        width: Option<u32>,
+    ) -> bool {
+        let mut updated = table.clone();
+        let mut changed = false;
+        if let Some(rows) = updated.content.as_mut() {
+            for row in rows.iter_mut() {
+                if let Some(cell) = row.content.as_mut().and_then(|cells| cells.get_mut(column)) {
+                    changed |= set_cell_colwidth(cell, width);
+                }
+            }
+        }
+        if !changed {
+            return false;
+        }
+        let before = self.snapshot();
+        if let Some(slot) = self.doc.node_mut(table_path) {
+            *slot = updated;
+        }
+        self.finish_edit(before);
+        true
+    }
+
     /// Add a data row below the row containing the caret.
     pub fn add_table_row(&mut self) -> bool {
         let Some((table_path, row_path, _, row_index, cell_index)) =
@@ -1759,6 +1842,49 @@ fn table_cell(node_type: &str) -> ProseMirrorNode {
 }
 
 /// Table, row, cell and their indexes for the cell containing `path`.
+const MIN_TABLE_COLUMN_WIDTH: i32 = 60;
+const MAX_TABLE_COLUMN_WIDTH: i32 = 600;
+const DEFAULT_TABLE_COLUMN_WIDTH: u32 = 120;
+
+/// First number of a cell's Tiptap `colwidth` array, if present.
+pub fn cell_colwidth(cell: &ProseMirrorNode) -> Option<u32> {
+    cell.attrs
+        .as_ref()?
+        .get("colwidth")?
+        .as_array()?
+        .first()?
+        .as_u64()
+        .map(|width| width as u32)
+}
+
+fn set_cell_colwidth(cell: &mut ProseMirrorNode, width: Option<u32>) -> bool {
+    if cell_colwidth(cell) == width {
+        return false;
+    }
+    match width {
+        Some(width) => {
+            let attrs = cell.attrs.get_or_insert_with(|| json!({}));
+            if let Some(map) = attrs.as_object_mut() {
+                map.insert("colwidth".to_owned(), json!([width]));
+            } else {
+                cell.attrs = Some(json!({ "colwidth": [width] }));
+            }
+        }
+        None => {
+            let empty = if let Some(map) = cell.attrs.as_mut().and_then(Value::as_object_mut) {
+                map.remove("colwidth");
+                map.is_empty()
+            } else {
+                false
+            };
+            if empty {
+                cell.attrs = None;
+            }
+        }
+    }
+    true
+}
+
 fn table_location(
     doc: &ProseMirrorDoc,
     path: &[usize],
@@ -3155,6 +3281,67 @@ mod tests {
         );
         paragraph.set_selection(Selection::caret(vec![0], 0));
         assert!(!paragraph.set_code_language(Some("rust")));
+    }
+
+    #[test]
+    fn table_column_widths_resize_reset_and_undo() {
+        let mut editor = Editor::new(
+            ProseMirrorDoc::from_json_str(
+                r#"{"type":"doc","content":[{"type":"table","content":[
+                    {"type":"tableRow","content":[
+                        {"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"A"}]}]},
+                        {"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"B"}]}]}
+                    ]},
+                    {"type":"tableRow","content":[
+                        {"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"1"}]}]},
+                        {"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"2"}]}]}
+                    ]}
+                ]}]}"#,
+            )
+            .unwrap(),
+        );
+        // Caret inside the first cell's paragraph.
+        editor.set_selection(Selection::caret(vec![0, 0, 0, 0], 0));
+        let widths = |editor: &Editor| -> Vec<Option<u32>> {
+            (0..2)
+                .map(|col| editor.doc().node(&[0, 0, col]).and_then(cell_colwidth))
+                .collect()
+        };
+        assert_eq!(widths(&editor), vec![None, None]);
+        assert!(editor.resize_table_column(30));
+        assert_eq!(widths(&editor), vec![Some(150), None]);
+        assert!(editor.resize_table_column(30));
+        assert_eq!(widths(&editor), vec![Some(180), None]);
+        // Clamping at both ends is a no-op once reached.
+        assert!(editor.resize_table_column(-500));
+        assert_eq!(widths(&editor), vec![Some(60), None]);
+        assert!(!editor.resize_table_column(-10));
+        assert!(editor.undo());
+        assert_eq!(widths(&editor), vec![Some(180), None]);
+        assert!(editor.undo());
+        assert!(editor.undo());
+        assert_eq!(widths(&editor), vec![None, None]);
+        assert!(editor.redo());
+        assert_eq!(widths(&editor), vec![Some(150), None]);
+
+        // Resize the second column, then reset clears every column at once.
+        editor.set_selection(Selection::caret(vec![0, 0, 1, 0], 0));
+        assert!(editor.resize_table_column(80));
+        assert_eq!(widths(&editor), vec![Some(150), Some(200)]);
+        assert!(editor.reset_table_column_widths());
+        assert_eq!(widths(&editor), vec![None, None]);
+        assert!(!editor.reset_table_column_widths());
+        assert!(editor.undo());
+        assert_eq!(widths(&editor), vec![Some(150), Some(200)]);
+
+        // Outside a table nothing happens.
+        let mut plain = Editor::new(
+            ProseMirrorDoc::from_json_str(r#"{"type":"doc","content":[{"type":"paragraph"}]}"#)
+                .unwrap(),
+        );
+        plain.set_selection(Selection::caret(vec![0], 0));
+        assert!(!plain.resize_table_column(30));
+        assert!(!plain.reset_table_column_widths());
     }
 
     fn attr_language(editor: &Editor) -> Option<String> {

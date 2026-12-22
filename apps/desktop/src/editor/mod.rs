@@ -11,6 +11,6 @@ mod model;
 #[allow(dead_code)] // the view uses carets now; ranges land with mark selection
 mod selection;
 
-pub use engine::{Editor, FindMatch};
+pub use engine::{cell_colwidth, Editor, FindMatch};
 pub use model::{NodePath, ProseMirrorDoc, ProseMirrorMark, ProseMirrorNode};
 pub use selection::Selection;
