@@ -695,6 +695,25 @@ pub fn field(
     value: &mut String,
     password: bool,
 ) -> Response {
+    field_hint(
+        ui,
+        id,
+        label,
+        value,
+        password,
+        if password { "Enter your password" } else { "" },
+    )
+}
+
+/// A labelled outlined field with an explicit placeholder hint.
+pub fn field_hint(
+    ui: &mut Ui,
+    id: egui::Id,
+    label: &str,
+    value: &mut String,
+    password: bool,
+    hint: &str,
+) -> Response {
     let mono = is_monochrome(ui.ctx());
     let (label_color, field_fill, field_outline, focus_stroke) = if mono {
         (MONO_MUTED, MONO_VARIANT, MONO_OUTLINE, MONO_ACCENT)
@@ -715,7 +734,7 @@ pub fn field(
                 .password(password)
                 .frame(Frame::NONE)
                 .desired_width(f32::INFINITY)
-                .hint_text(if password { "Enter your password" } else { "" })
+                .hint_text(hint)
                 .font(FontId::new(15.5, FontFamily::Proportional)),
         )
     });

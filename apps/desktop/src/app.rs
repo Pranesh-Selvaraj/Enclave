@@ -126,6 +126,8 @@ pub struct EnclaveApp {
     error: Option<String>,
     password: String,
     confirm: String,
+    gate_reset: bool,
+    recovery_input: String,
     notes: Vec<NoteSummary>,
     selected: Option<String>,
     editor: Option<Editor>,
@@ -324,6 +326,8 @@ impl EnclaveApp {
             error: None,
             password: String::new(),
             confirm: String::new(),
+            gate_reset: false,
+            recovery_input: String::new(),
             notes: Vec::new(),
             selected: None,
             editor: None,
@@ -512,18 +516,45 @@ impl EnclaveApp {
     fn clear_secrets(&mut self) {
         self.password.zeroize();
         self.confirm.zeroize();
+        self.recovery_input.zeroize();
         self.password.clear();
         self.confirm.clear();
+        self.recovery_input.clear();
     }
 
     fn gate_ready(&self) -> bool {
         !self.busy
             && !self.password.is_empty()
-            && (self.initialized || self.password == self.confirm)
+            && if self.gate_reset {
+                !self.recovery_input.trim().is_empty() && self.password == self.confirm
+            } else {
+                self.initialized || self.password == self.confirm
+            }
     }
 
     fn submit_gate(&mut self) {
         if self.busy {
+            return;
+        }
+        if self.gate_reset {
+            if self.recovery_input.trim().is_empty() {
+                self.error = Some("Enter your 12-word recovery phrase.".to_owned());
+                return;
+            }
+            if self.password.is_empty() {
+                self.error = Some("Choose a new password.".to_owned());
+                return;
+            }
+            if self.password != self.confirm {
+                self.error = Some("The passwords do not match.".to_owned());
+                return;
+            }
+            self.error = None;
+            self.busy = true;
+            self.worker.send(Command::ResetPassword {
+                mnemonic: self.recovery_input.clone(),
+                new_password: self.password.clone(),
+            });
             return;
         }
         if self.password.is_empty() {
@@ -882,6 +913,7 @@ impl EnclaveApp {
         self.update_path = None;
         self.clear_secrets();
         self.clear_mnemonic();
+        self.gate_reset = false;
         self.gate_form_visible = true;
         self.gate_focus_pending = true;
         self.busy = false;
@@ -1891,6 +1923,27 @@ impl EnclaveApp {
         self.worker.send(Command::LoadAiSettings);
     }
 
+    fn enter_unlocked(&mut self) {
+        self.screen = Screen::Unlocked;
+        self.busy = false;
+        self.error = None;
+        self.gate_reset = false;
+        self.editor = None;
+        self.loading_note = None;
+        self.clear_title_state();
+        self.clear_mnemonic();
+        self.clear_secrets();
+        self.worker.send(Command::ListNotes);
+        self.worker.send(Command::ListFolders);
+        self.worker.send(Command::ListTags);
+        self.worker.send(Command::ListArchived);
+        self.worker.send(Command::LoadSettings);
+        self.worker.send(Command::LoadTemplates);
+        self.worker.send(Command::LoadAiSettings);
+        self.appearance_dirty = true;
+        self.last_activity = Instant::now();
+    }
+
     fn handle_event(&mut self, event: Event) {
         match event {
             Event::Initialized(initialized) => {
@@ -1905,24 +1958,13 @@ impl EnclaveApp {
                 self.busy = false;
                 self.error = None;
             }
-            Event::Unlocked => {
-                self.screen = Screen::Unlocked;
-                self.busy = false;
-                self.error = None;
-                self.editor = None;
-                self.loading_note = None;
-                self.clear_title_state();
-                self.clear_mnemonic();
-                self.clear_secrets();
-                self.worker.send(Command::ListNotes);
-                self.worker.send(Command::ListFolders);
-                self.worker.send(Command::ListTags);
-                self.worker.send(Command::ListArchived);
-                self.worker.send(Command::LoadSettings);
-                self.worker.send(Command::LoadTemplates);
-                self.worker.send(Command::LoadAiSettings);
-                self.appearance_dirty = true;
-                self.last_activity = Instant::now();
+            Event::Unlocked => self.enter_unlocked(),
+            Event::PasswordReset => {
+                self.enter_unlocked();
+                self.notice = Some((
+                    "Password updated — use it the next time you unlock.".to_owned(),
+                    Instant::now(),
+                ));
             }
             Event::Templates(templates) => {
                 self.templates = templates;
@@ -2489,7 +2531,13 @@ impl EnclaveApp {
                 // Centre the lockup on its own at launch, then let the form
                 // grow around it while the whole group stays optically centred.
                 let hidden_height = 360.0 / crate::brand::LOCKUP_RATIO + 42.0;
-                let form_height = if self.initialized { 310.0 } else { 410.0 };
+                let form_height = if self.gate_reset {
+                    490.0
+                } else if self.initialized {
+                    310.0
+                } else {
+                    410.0
+                };
                 let shown_height =
                     260.0 / crate::brand::LOCKUP_RATIO + 42.0 + 26.0 + form_height;
                 let content_height =
@@ -2521,7 +2569,9 @@ impl EnclaveApp {
                             |ui| {
                                 ui.set_opacity(form_progress);
                                 ui.label(
-                                    egui::RichText::new(if self.initialized {
+                                    egui::RichText::new(if self.gate_reset {
+                                        "Reset password"
+                                    } else if self.initialized {
                                         "Welcome back"
                                     } else {
                                         "Create your vault"
@@ -2532,7 +2582,9 @@ impl EnclaveApp {
                                 );
                                 ui.add_space(5.0);
                                 ui.label(
-                                    egui::RichText::new(if self.initialized {
+                                    egui::RichText::new(if self.gate_reset {
+                                        "Enter your recovery phrase and choose a new password."
+                                    } else if self.initialized {
                                         "Unlock your vault to continue."
                                     } else {
                                         "A private place for everything you write."
@@ -2543,10 +2595,26 @@ impl EnclaveApp {
                                 ui.add_space(20.0);
 
                                 let password_id = egui::Id::unique("gate-password");
+                                let recovery_id = egui::Id::unique("gate-recovery");
+                                if self.gate_reset {
+                                    let recovery = crate::brand::field_hint(
+                                        ui,
+                                        recovery_id,
+                                        "12-word recovery phrase",
+                                        &mut self.recovery_input,
+                                        true,
+                                        "Enter your 12 words separated by spaces",
+                                    );
+                                    if recovery.changed() {
+                                        self.error = None;
+                                    }
+                                }
                                 let password = crate::brand::field(
                                     ui,
                                     password_id,
-                                    if self.initialized {
+                                    if self.gate_reset {
+                                        "New password"
+                                    } else if self.initialized {
                                         "Password"
                                     } else {
                                         "Choose a password"
@@ -2557,11 +2625,15 @@ impl EnclaveApp {
                                 if password.changed() {
                                     self.error = None;
                                 }
-                                if !self.initialized {
+                                if self.gate_reset || !self.initialized {
                                     let confirm = crate::brand::field(
                                         ui,
                                         egui::Id::unique("gate-confirm"),
-                                        "Confirm password",
+                                        if self.gate_reset {
+                                            "Confirm new password"
+                                        } else {
+                                            "Confirm password"
+                                        },
                                         &mut self.confirm,
                                         true,
                                     );
@@ -2570,7 +2642,7 @@ impl EnclaveApp {
                                     }
                                 }
 
-                                let mismatch = !self.initialized
+                                let mismatch = (self.gate_reset || !self.initialized)
                                     && !self.confirm.is_empty()
                                     && self.password != self.confirm;
                                 let visible_error = if mismatch {
@@ -2590,11 +2662,15 @@ impl EnclaveApp {
 
                                 let ready = self.gate_ready() && !mismatch;
                                 let label = if self.busy {
-                                    if self.initialized {
+                                    if self.gate_reset {
+                                        "Resetting…"
+                                    } else if self.initialized {
                                         "Unlocking…"
                                     } else {
                                         "Creating…"
                                     }
+                                } else if self.gate_reset {
+                                    "Reset password & unlock"
                                 } else if self.initialized {
                                     "Unlock"
                                 } else {
@@ -2603,7 +2679,46 @@ impl EnclaveApp {
                                 if crate::brand::primary_button(ui, label, ready, 380.0) {
                                     submitted = true;
                                 }
-                                if !self.initialized {
+                                if self.gate_reset {
+                                    ui.add_space(10.0);
+                                    if ui
+                                        .add_enabled(
+                                            !self.busy,
+                                            egui::Button::new("Back to unlock").frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.gate_reset = false;
+                                        self.clear_secrets();
+                                        self.error = None;
+                                        self.gate_focus_pending = true;
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Your recovery phrase unlocks this vault and replaces the forgotten password.",
+                                        )
+                                        .size(12.0)
+                                        .color(ui.muted()),
+                                    );
+                                } else if self.initialized {
+                                    ui.add_space(10.0);
+                                    if ui
+                                        .add_enabled(
+                                            !self.busy,
+                                            egui::Button::new(
+                                                "Forgot password? Use recovery phrase",
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.gate_reset = true;
+                                        self.clear_secrets();
+                                        self.error = None;
+                                        self.gate_focus_pending = true;
+                                    }
+                                } else {
                                     ui.add_space(12.0);
                                     ui.label(
                                         egui::RichText::new(
@@ -2614,7 +2729,12 @@ impl EnclaveApp {
                                     );
                                 }
                                 if self.gate_focus_pending {
-                                    ui.memory_mut(|memory| memory.request_focus(password_id));
+                                    let first = if self.gate_reset {
+                                        recovery_id
+                                    } else {
+                                        password_id
+                                    };
+                                    ui.memory_mut(|memory| memory.request_focus(first));
                                     self.gate_focus_pending = false;
                                 }
                                 if ui.input(|input| input.key_pressed(egui::Key::Enter)) && ready {
