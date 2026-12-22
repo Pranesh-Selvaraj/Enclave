@@ -119,10 +119,47 @@ restored after unlock:
 - **Reduce motion:** disables egui interface animations (hover/menu easing).
 - **Editor font:** Small, Default, Large or Extra large — scales body, heading,
   code and table text without resizing the surrounding chrome.
-- **About:** product line and version.
+- **Vault:** **Back up vault** writes an encrypted SQLCipher snapshot to
+  `exports/enclave-backup-<timestamp>.db` through `VACUUM INTO` (the export
+  folder is plaintext for Markdown/PNG exports, but the backup itself stays
+  encrypted). **Restore from backup…** takes a backup file path, your password
+  or 12-word recovery phrase and a confirmation box; it validates the snapshot
+  belongs to this vault, locks the app, swaps the database atomically and
+  returns to the unlock gate. Backups are capped at 512 MiB. Native file pickers
+  are still pending, so the path is typed or pasted.
+- **About:** product line, version, and **Check for updates**. The check is
+  opt-in and contacts GitHub's latest release endpoint; it shows the latest
+  version, asset name/size and changelog notes. **Download update** streams the
+  platform asset into `updates/` only after the core verifies GitHub's SHA-256
+  digest and the pinned Ed25519 release signature. Launching the installer is
+  manual for now.
 
 The locked gate stays dark because the theme lives inside the vault; a light
 theme is applied as soon as the vault unlocks.
+
+## Sync
+
+Select **Sync** in the sidebar (or **Sync devices** in the palette) to open the
+LAN sync window. Sync is peer-to-peer and local-network-only: there is no
+account, cloud relay or external server.
+
+- **Enable sync on this device** starts the same core network used by Android.
+  The preference is stored in the encrypted vault but treated as device-local
+  (it does not travel to other devices). It auto-resumes after unlock.
+- **This device** shows the listening address (`host:port`).
+- **Peers** lists discovered or manually added devices with Connected/Waiting
+  state. **Last synced** comes from the core's last successful snapshot merge
+  or ack.
+- **Add a peer by address** connects to a `host` and `port` manually for
+  networks where mDNS discovery is blocked. The device being dialled needs the
+  same vault and sync enabled.
+- **Refresh** re-reads status. The window polls every two seconds while open;
+  closing it leaves sync running.
+
+Both apps must hold the same vault key: a peer with a different vault is
+rejected during the challenge-response handshake before any frame is sent.
+Background sync without the window open and peer notifications are still
+pending.
 
 ## Whiteboard
 
@@ -365,12 +402,13 @@ required before desktop can leave the preview state.
 ## Known gaps
 
 The desktop is still missing the native editing-bar gate (real IME coverage,
-screen-reader and keyboard-only acceptance, and a 2,000-block latency pass), the
-remaining retired-app features (advanced whiteboard elements, AI panel,
-sync/peers UI, import/export, custom backgrounds/fonts and platform
-integration), table merged cells, configurable column widths and
-image/attachment storage. List-item mouse hit-testing needs a manual pass
-(#249).
+screen-reader and keyboard-only acceptance, and a real-UI 2,000-block latency
+pass — automated engine and headless-frame budgets exist), attachments,
+native file dialogs/menus, background sync notifications, the AI panel,
+table merged cells and configurable column widths. List-item mouse hit-testing
+needs a manual pass (#249). The release workflow builds and signs installers,
+but the tag cut is paused until versions, signing secrets and the Apple
+notarisation setup are in place.
 
 Do not treat this preview as a replacement for the historical Tauri desktop for
 daily data. The vault and block formats are shared, but the surrounding

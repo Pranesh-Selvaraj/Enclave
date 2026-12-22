@@ -9,9 +9,10 @@ of vault, crypto, storage, search and sync.
 Enclave lockup, a centred welcome/login/register gate, the Inter typeface and
 the vault gate, then provides a warm-charcoal sidebar, Home dashboard, rich
 block editor, whiteboard, databases, graph view, split view, Markdown
-round-trip and appearance settings. The hit-test acceptance gates (real IME,
-screen-reader/keyboard-only pass, 2,000-block latency) and the release pipeline
-are the open gates. The retired Tauri app is the feature baseline;
+round-trip, appearance settings, LAN sync window, encrypted backup/restore and
+opt-in update check. The hit-test acceptance gates (real IME,
+screen-reader/keyboard-only pass, real-UI 2,000-block latency) and the tag
+release cut remain open. The retired Tauri app is the feature baseline;
 [`docs/plans/desktop-feature-parity.md`](../../docs/plans/desktop-feature-parity.md)
 tracks the transfer. It is not the shipping desktop anymore (ADR 0014).
 
@@ -47,6 +48,24 @@ WGPU_BACKEND=vulkan cargo run --manifest-path apps/desktop/Cargo.toml
 Under a bare X server, run it inside `xvfb-run` and unset `WAYLAND_DISPLAY`; the
 app has no display-independent GUI test yet, so the window smoke is manual.
 
+## Release packaging
+
+Tag builds are produced by `.github/workflows/desktop-release.yml`:
+
+- Linux: `scripts/package-desktop-linux.sh` builds the AppImage used by the
+  updater (`Enclave-<version>-linux-x86_64.AppImage`) and a `.deb`.
+- Windows: `apps/desktop/installer/enclave.nsi` builds the per-user NSIS
+  installer (`Enclave-<version>-windows-x86_64-setup.exe`).
+- macOS: `scripts/package-desktop-macos.sh` builds `Enclave.app` and a `.dmg`,
+  optionally signed and notarised when the Apple secrets are configured.
+- Every asset is signed with the updater Ed25519 key by
+  `scripts/sign-release.mjs` (also writing `SHA256SUMS`), then attached to the
+  GitHub release with the changelog notes.
+
+Tag releases stay paused until the signing secrets are present, the desktop and
+Android versions match the tag and `CHANGELOG.md` has an entry (enforced by
+`scripts/release-check.sh vX.Y.Z`).
+
 ## Test
 
 ```bash
@@ -54,9 +73,11 @@ cargo test --manifest-path apps/desktop/Cargo.toml
 cargo clippy --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
 ```
 
-There are 88 tests: the direct core path (create vault → create document → list),
-the worker lifecycle (create/unlock/list/lock/save/load/rename), appearance
-persistence and allowlisting, the headless editor engine and a headless render
+There are 94 tests (93 unit + 1 smoke): the direct core path (create vault →
+create document → list), the worker lifecycle
+(create/unlock/list/lock/save/load/rename), appearance/sync persistence,
+encrypted backup/restore, LAN network start/stop, the headless
+editor engine, a 2,000-block engine/frame latency budget and a headless render
 of the canonical fixture. The engine tests cover
 the canonical ProseMirror fixture
 (`core/core-db/tests/fixtures/block-schema-v1.json`), text insertion/deletion,

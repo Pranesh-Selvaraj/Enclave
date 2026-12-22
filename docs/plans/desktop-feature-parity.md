@@ -29,7 +29,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | --- | --- | --- |
 | Create vault, recovery phrase shown once, acknowledgement | ✅ | Branded vault gate + numbered recovery grid + worker |
 | Unlock with password, lock now | ✅ | Branded desktop gate; lock now from the shell |
-| Restore from a backup; restore with recovery phrase; forgotten-password flow | 🟡 | Core supports restore; desktop UI pending [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Restore from a backup; restore with recovery phrase; forgotten-password flow | 🟡 | Settings → **Restore from backup…** takes a backup path + password or recovery phrase, re-validates and swaps the vault atomically (512 MiB cap); native file picker and forgotten-password dialog pending [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236), [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Auto-lock (Off/1/5/15/30 min) | 🟡 | Persisted in vault settings, idle timer locks the shell; manual idle verification [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Multiple vaults with no discovery surface (ADR 0012) | ⬜ | #222, [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Home: recents, favorites, pinned notes | 🟡 | Dashboard with greeting, recent-pages panel, quick actions, favorites rail and sidebar Favorites; pins/recents filtering [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
@@ -77,7 +77,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Find/replace | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | IME (CJK, dead keys, combining sequences) | 🟡 | TextEdit/IME guard exists; real IME pass pending [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Accessibility (AccessKit tree, screen reader, keyboard-only) | 🟡 | Gate fields, icon controls, task checkboxes and the painted lockup have AccessKit roles/labels; real screen-reader and keyboard-only pass pending [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| 2,000-block typing latency / large-vault virtualization | ⬜ | [#233](https://github.com/Pranesh-Selvaraj/Enclave/issues/233) gate |
+| 2,000-block typing latency / large-vault virtualization | 🟡 | Automated budget test covers a 2,000-block engine edit (~1 ms in debug) and a warm headless frame (~50 ms debug); full-window virtualization and a real-device typing pass remain [#233](https://github.com/Pranesh-Selvaraj/Enclave/issues/233) |
 
 ## 3. Whiteboard, graph and workspaces
 
@@ -110,12 +110,12 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 
 | Feature | Status | Where it lands / issue |
 | --- | --- | --- |
-| mDNS discovery, manual peer, encrypted WebSocket sync | ✅ | Core; desktop sync UI pending |
-| Sync screen: address, peers, add peer, status/last sync | ⬜ | [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
-| Background sync, notification/status | ⬜ | [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
+| mDNS discovery, manual peer, encrypted WebSocket sync | ✅ | Core; desktop **Sync** screen + Android sync service |
+| Sync screen: address, peers, add peer, status/last sync | ✅ | Desktop sidebar **Sync** / palette **Sync devices**: enable toggle, local address, discovered peers with Connected/Waiting, last sync time, manual host:port connect, Refresh |
+| Background sync, notification/status | 🟡 | Android foreground service; desktop sync runs while the app is open and polls status only while the window is visible; notifications pending [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
 | Conflict handling and document-level LWW | ✅ | Core; UI surfacing pending |
 | Sync v4: block deltas, compression, attachments, settings/templates, resumable transfers | ⬜ | Core work first (benefits Android); [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
-| Backup/export, restore, same-vault rule (ADR 0007) | 🟡 | Core; desktop UI pending [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Backup/export, restore, same-vault rule (ADR 0007) | ✅ | Core `VACUUM INTO` backup + staged restore; desktop Settings → Vault backup/restore (path input, 512 MiB cap), Android SAF backup/restore; native file picker pending [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Open Tauri v1.x vaults and fixtures | ✅ | Core contract/fixtures; no Tauri build needed |
 | Multiple vaults (ADR 0012) | ⬜ | #222, [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 
@@ -130,11 +130,11 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Corner presets and reduced motion | ✅ | Standard/Rounded/Rounder scales egui windows/menus/widgets and custom-painted card radii via a theme-derived delta; Reduce motion sets `Style::animation_time` to zero |
 | Typeface selection and density | ✅ | Inter (bundled default), System, Serif and Mono (`desktop_typeface`); System/Serif load common platform faces with bundled Inter fallback, and Mono uses JetBrains Mono across UI and editor. Narrow/Normal/Wide density controls sidebar width and spacing |
 | Editor font size/page width | ✅ | Compact/Wide/Full page width plus Small/Default/Large/Extra large editor text scaling |
-| Backup/restore settings, update channel, About | 🟡 | Settings panel shows About/version; backup/restore and update channel [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Backup/restore settings, update channel, About | 🟡 | Settings now has **Vault** backup/restore and **About** version + opt-in update check/verified download; update channel selector pending [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Native menus, file dialogs, drag-and-drop, notifications, global shortcuts | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Tray/wallpaper widget, quick capture | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| Signed installers (.deb/.AppImage, .msi/NSIS, .dmg) and notarisation | ⬜ | [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241) |
-| Verified auto-update (SHA-256 + Ed25519) | 🟡 | Core verifier exists; desktop orchestration [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241) |
+| Signed installers (.deb/.AppImage, .msi/NSIS, .dmg) and notarisation | 🟡 | Desktop release workflow builds AppImage/.deb, NSIS `.exe` and `.dmg` and signs assets with the updater key; Apple signing/notarisation are conditional on secrets, tag cut still paused [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241) |
+| Verified auto-update (SHA-256 + Ed25519) | 🟡 | Core verifier + desktop Settings **Check for updates** / **Download update** (verified into `updates/`); installer launch/install remains manual and tag assets await the release cut [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241) |
 | Android share target/widgets/Quick Settings tile | ✅ (Android) | Native Android, not desktop |
 | iOS | ⬜ | Roadmap: a native iOS app on the same core/contract; not part of desktop parity |
 
@@ -149,7 +149,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Tauri-created vaults open and sync | ✅ Core fixtures; manual pass per release |
 | Golden block fixture round-trips | ✅ `block-schema-v1.json` tests |
 | Sync protocol v3 compatibility; v4 planned | ✅ Core / ⬜ v4 |
-| Desktop release signatures/updates | ⬜ [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241) |
+| Desktop release signatures/updates | 🟡 | Desktop release workflow signs assets with the pinned key and the app verifies downloads; tag cut awaits version bump/secrets [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241) |
 
 ## Retired with the Tauri app
 

@@ -39,7 +39,7 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **77 core tests · 88 desktop tests** | Contract fixtures, crypto, storage, editor and worker flows |
+| **77 core tests · 94 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
@@ -102,8 +102,8 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 ### Vault and account
 
 - One encrypted vault per install, created with a password and a 12-word recovery phrase shown once.
-- Unlock with the password; the recovery-phrase restore and forgotten-password flows live in the Android app (desktop restore UI is planned).
-- Auto-lock and manual lock on both apps; encrypted backup and same-vault restore are in Android (desktop restore UI is planned).
+- Unlock with the password; recovery-phrase restore is in the Android app, and the desktop **Restore from backup…** dialog accepts either the password or the 12-word phrase (the forgotten-password dialog is planned).
+- Auto-lock and manual lock on both apps; encrypted backup and same-vault restore are in both apps (desktop takes a backup path in Settings → Vault until native file dialogs land).
 - No account, no Enclave server, no telemetry. The app works fully offline.
 
 ### Notes and knowledge
@@ -135,8 +135,8 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 ### Android integration
 
 - **Android:** home-screen widgets, pinned note, quick capture, Quick Settings tile, launcher shortcuts and share target; foreground sync service; Keystore-wrapped widget cache; SAF backup; release-build screenshot protection.
-- **Desktop:** keyboard shortcuts, themes (Auto/Dark/Light/Monochrome), accent colours, density, typefaces, Monochrome and OLED mode. Native menus, tray quick capture, wallpaper widget, notifications and global shortcuts are planned ([#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)).
-- **Updates:** the core carries an opt-in verifier that checks SHA-256 and a pinned Ed25519 signature; Android has an update check. Desktop orchestration and signed installers are planned ([#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241)).
+- **Desktop:** keyboard shortcuts, themes (Auto/Dark/Light/Monochrome), accent colours, density, typefaces, Monochrome and OLED mode, a LAN sync screen (enable/disable, discovered peers, manual host:port connect, last sync), vault backup/restore, and opt-in update check with verified download. Native menus, file pickers, tray quick capture, wallpaper widget, notifications and global shortcuts are planned ([#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)).
+- **Updates:** opt-in only. The core verifies downloads against SHA-256 and a pinned Ed25519 signature. Android has an update check; the desktop Settings → About panel checks for updates and downloads the verified platform asset into `updates/`. Launching the installer automatically and signed/notarised installer assets await the native release cut ([#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241)).
 
 ## For users
 
@@ -191,9 +191,9 @@ Every page is a block document stored as ProseMirror/TipTap JSON. The same docum
 | Platform | Target |
 | --- | --- |
 | **Android** (arm64) | Native Kotlin + Compose app; feature slice, real-device pass pending (#188) |
-| **Linux** (x86_64) | Native Rust desktop development preview; `.deb` / `.AppImage` packaging planned (#241) |
-| **Windows** (x86_64) | Native Rust desktop development preview; `.msi` / NSIS packaging planned (#241) |
-| **macOS** (Apple Silicon) | Native Rust desktop development preview; `.dmg` packaging and notarisation planned (#241) |
+| **Linux** (x86_64) | Native Rust desktop development preview; AppImage/`.deb` packaging in the release workflow, tag cut pending (#241) |
+| **Windows** (x86_64) | Native Rust desktop development preview; NSIS `.exe` packaging in the release workflow, tag cut pending (#241) |
+| **macOS** (Apple Silicon) | Native Rust desktop development preview; `.dmg` packaging/notarisation in the release workflow, tag cut pending (#241) |
 | **iOS** | **Roadmap** — a native iOS app is planned on the same Rust core; the versioned contract is designed to support it. See the [roadmap](https://pranesh-selvaraj.github.io/Enclave/#roadmap). |
 
 ## Editor
@@ -238,7 +238,7 @@ Sync is **LAN-only and peer-to-peer**:
 2. They open a WebSocket and perform a challenge-response handshake using a key derived from the vault seed phrase.
 3. After authentication, every frame is sealed with XChaCha20-Poly1305 under a per-session key.
 4. Peers exchange a digest, request what they need, send documents/blocks/folders, merge with document-level last-write-wins and acknowledge.
-5. The Android foreground service keeps sync alive with a visible notification. The core also exposes sync events; a desktop sync screen (peers, add peer, status/last-sync) is planned ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)).
+5. The Android foreground service keeps sync alive with a visible notification. The desktop **Sync** screen enables the same core network, shows this device's address, discovered peers (Connected/Waiting), last-sync time and a manual host:port connect for mDNS-blocked networks; the preference is stored device-locally in vault settings.
 
 No relay, no cloud, no account. Devices on the same Wi-Fi see only ciphertext and an mDNS name. Sync assumes a network you control; do not sync across an untrusted network.
 
@@ -260,7 +260,7 @@ See [SECURITY.md](SECURITY.md) for the data boundary.
 - **Key file:** `vault.key` stores the mnemonic re-encrypted with Argon2id (fresh salt) and AES-256-GCM under the password. It is useless without that password.
 - **In transit:** mutually authenticated, encrypted LAN frames. Only devices with the same vault key can join; a wrong-key peer is rejected before any data.
 - **Shell isolation:** desktop and Android own windows and input. Crypto, storage and sync stay in the core; no plaintext key material crosses the UI boundary.
-- **Updates:** opt-in only. The core verifies downloads against SHA-256 and a pinned Ed25519 signature; Android wires up an update check, while desktop installer flow and auto-update orchestration are planned ([#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241)).
+- **Updates:** opt-in only. The core verifies downloads against SHA-256 (including GitHub's asset digest) and a pinned Ed25519 signature; desktop and Android surface the check.
 - **No cloud:** the only optional outbound traffic is the AI provider you configure.
 
 ## Build and test
