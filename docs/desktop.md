@@ -391,6 +391,12 @@ engine. The canonical document shape is
   writes `[name](<path>)` and HTML export writes a sanitized
   `<div data-file>` link. Attachments stay on this device until sync v4 and
   the copied files are not removed when the page is deleted yet.
+- **Page links:** typing `[[` inside a paragraph opens a floating page picker
+  filtered by page title. **Up/Down** choose, **Enter** or a click inserts
+  `[[Title]] ` as one undoable edit with the caret after the link, and **Esc**
+  closes the picker; typing `]`, a nested `[` or a newline cancels the trigger.
+  Existing `[[Title]]` text resolves in the backlinks rail. `@` mentions are
+  not implemented yet.
 - **Markdown paste:** pasting multi-line Markdown (headings, lists, tasks,
   tables, quotes, code fences, marks, images) into a top-level paragraph
   converts it into blocks as one undoable edit; the split view uses the same

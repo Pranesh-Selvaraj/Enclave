@@ -146,6 +146,7 @@ pub struct EnclaveApp {
     block_insert: Option<BlockInsertMenu>,
     pending_focus: Option<NodePath>,
     slash: Option<SlashState>,
+    page_link: Option<PageLinkState>,
     new_title: String,
     new_note_template: NoteTemplate,
     templates: Vec<UserTemplateInfo>,
@@ -328,6 +329,7 @@ impl EnclaveApp {
             block_insert: None,
             pending_focus: None,
             slash: None,
+            page_link: None,
             new_title: String::new(),
             new_note_template: NoteTemplate::Blank,
             templates: Vec::new(),
@@ -772,6 +774,7 @@ impl EnclaveApp {
         self.whiteboard_tool = "select".to_owned();
         self.whiteboard_embed_picker = None;
         self.slash = None;
+        self.page_link = None;
         self.sync_open = false;
         self.sync_running = false;
         self.sync_local_host.clear();
@@ -857,6 +860,7 @@ impl EnclaveApp {
         self.block_insert = None;
         self.pending_focus = None;
         self.slash = None;
+        self.page_link = None;
         self.busy = true;
         self.worker.send(Command::LoadNote(id));
     }
@@ -899,6 +903,7 @@ impl EnclaveApp {
         self.whiteboard_export = None;
         self.whiteboard_export_rx = None;
         self.slash = None;
+        self.page_link = None;
         self.focused_rect = None;
         self.block_rects.clear();
         self.block_drag = None;
@@ -946,6 +951,7 @@ impl EnclaveApp {
         self.whiteboard_export = None;
         self.whiteboard_export_rx = None;
         self.slash = None;
+        self.page_link = None;
         self.focused_rect = None;
         self.block_rects.clear();
         self.block_drag = None;
@@ -1568,11 +1574,28 @@ impl EnclaveApp {
         let mut edit_embed = None;
         let mut edit_options = None;
         let mut edit_relation = None;
+        let had_actions = !actions.is_empty();
+        let mut link_trigger: Option<(NodePath, usize, usize, String)> = None;
         for action in actions {
+            let is_replace = matches!(&action, EditorAction::Replace { .. });
             changed |= match action {
                 EditorAction::Replace { path, text } => {
                     let changed = replace_text_or_markdown_paste(editor, &path, &text);
                     self.slash = slash_state(editor, &path);
+                    link_trigger = None;
+                    if changed {
+                        let selection = editor.selection();
+                        if let Some(node) = editor.doc().node(&selection.path) {
+                            if node.node_type == "paragraph" && selection.is_caret() {
+                                link_trigger =
+                                    page_link_trigger(&node.inline_text(), selection.head).map(
+                                        |(start, query)| {
+                                            (selection.path.clone(), start, selection.head, query)
+                                        },
+                                    );
+                            }
+                        }
+                    }
                     // An input rule can wrap the paragraph in a list, which
                     // moves the text widget to a nested path; follow it so the
                     // caret stays in the block the user just started.
@@ -1697,6 +1720,12 @@ impl EnclaveApp {
                     }
                 }
             };
+            if !is_replace {
+                link_trigger = None;
+            }
+        }
+        if had_actions {
+            self.update_page_link(link_trigger);
         }
         if changed {
             self.mark_dirty();
@@ -1986,6 +2015,7 @@ impl EnclaveApp {
                 self.page_cover = meta.cover.unwrap_or_default();
                 self.meta_open = false;
                 self.slash = None;
+                self.page_link = None;
                 self.whiteboard = whiteboard_json
                     .as_deref()
                     .and_then(|json| serde_json::from_str::<WhiteboardDoc>(json).ok())
@@ -5215,6 +5245,140 @@ impl EnclaveApp {
         }
     }
 
+    fn update_page_link(&mut self, trigger: Option<(NodePath, usize, usize, String)>) {
+        let Some((path, start, end, query)) = trigger else {
+            self.page_link = None;
+            return;
+        };
+        let same = self
+            .page_link
+            .as_ref()
+            .is_some_and(|link| link.path == path && link.start == start);
+        if same {
+            let link = self.page_link.as_mut().expect("checked above");
+            if link.query != query {
+                link.query = query;
+                link.selection = 0;
+            }
+            link.end = end;
+        } else {
+            self.page_link = Some(PageLinkState {
+                path,
+                start,
+                end,
+                query,
+                selection: 0,
+            });
+        }
+    }
+
+    /// Handle keyboard input for the page-link menu before the editor renders,
+    /// so arrows do not also move the text caret and Enter inserts the link
+    /// instead of splitting the block.
+    fn page_link_keyboard(&mut self, ctx: &egui::Context) {
+        let Some(mut link) = self.page_link.take() else {
+            return;
+        };
+        let matches = page_link_matches(&self.notes, &link.query);
+        if matches.is_empty() {
+            self.page_link = Some(link);
+            return;
+        }
+        link.selection = link.selection.min(matches.len() - 1);
+        let down =
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+        let up =
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+        if down {
+            link.selection = (link.selection + 1).min(matches.len() - 1);
+        }
+        if up {
+            link.selection = link.selection.saturating_sub(1);
+        }
+        let confirm =
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        if confirm {
+            let title = page_link_display_title(matches[link.selection]).to_owned();
+            self.apply_page_link(ctx, &link, &title);
+            return;
+        }
+        self.page_link = Some(link);
+    }
+
+    fn apply_page_link(&mut self, ctx: &egui::Context, link: &PageLinkState, title: &str) {
+        let replacement = format!("[[{title}]] ");
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        if editor.replace_range(link.path.clone(), link.start, link.end, &replacement) {
+            let path = editor.selection().path.clone();
+            let caret = editor.selection().head;
+            ctx.data_mut(|data| {
+                data.insert_temp(egui::Id::unique(("pending-caret", path.clone())), caret)
+            });
+            self.pending_focus = Some(path);
+            self.mark_dirty();
+        }
+    }
+
+    fn page_link_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut link) = self.page_link.take() else {
+            return;
+        };
+        if self.focused_block.as_deref() != Some(link.path.as_slice()) {
+            return;
+        }
+        let matches: Vec<String> = page_link_matches(&self.notes, &link.query)
+            .into_iter()
+            .map(|note| page_link_display_title(note).to_owned())
+            .collect();
+        link.selection = link.selection.min(matches.len().saturating_sub(1));
+        let mut chosen: Option<String> = None;
+        let pos = self
+            .focused_rect
+            .map(|rect| egui::pos2(rect.left(), rect.bottom() + 4.0))
+            .unwrap_or_else(|| ctx.content_rect().center_top() + egui::vec2(0.0, 140.0));
+        egui::Window::new("page-link-menu")
+            .id(egui::Id::unique("page-link-menu"))
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                ui.set_min_width(240.0);
+                ui.label(
+                    egui::RichText::new("LINK TO PAGE")
+                        .size(10.0)
+                        .color(ui.faint()),
+                );
+                if matches.is_empty() {
+                    ui.weak("No matching pages.");
+                }
+                for (index, title) in matches.iter().enumerate() {
+                    if ui
+                        .selectable_label(index == link.selection, format!("[[{title}]]"))
+                        .clicked()
+                    {
+                        chosen = Some(title.clone());
+                    }
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("↑↓ choose · Enter insert · Esc close")
+                        .size(10.0)
+                        .color(ui.faint()),
+                );
+            });
+        if let Some(title) = chosen {
+            self.apply_page_link(ctx, &link, &title);
+            return;
+        }
+        if ctx.input(|input| input.pointer.any_click()) {
+            return;
+        }
+        self.page_link = Some(link);
+    }
+
     fn slash_ui(&mut self, ctx: &egui::Context) {
         let Some(state) = self.slash.clone() else {
             return;
@@ -5277,6 +5441,7 @@ impl EnclaveApp {
         }
         if close {
             self.slash = None;
+            self.page_link = None;
         }
     }
 
@@ -7274,6 +7439,7 @@ impl EnclaveApp {
         let view_input = ViewInput {
             enter: !ime_active
                 && self.slash.is_none()
+                && self.page_link.is_none()
                 && ui.input(|input| {
                     input.key_pressed(egui::Key::Enter) && input.modifiers.is_none()
                 }),
@@ -8558,6 +8724,7 @@ impl EnclaveApp {
     }
 
     fn unlocked_ui(&mut self, ui: &mut egui::Ui) {
+        self.page_link_keyboard(ui.ctx());
         let note_titles: std::collections::HashMap<String, String> = self
             .notes
             .iter()
@@ -8915,6 +9082,9 @@ impl EnclaveApp {
         if self.slash.is_some() {
             self.slash_ui(ui.ctx());
         }
+        if self.page_link.is_some() {
+            self.page_link_ui(ui.ctx());
+        }
 
         if self.settings_open {
             self.settings_ui(ui.ctx());
@@ -9069,8 +9239,9 @@ impl eframe::App for EnclaveApp {
                     self.palette_selection = 0;
                 }
                 if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-                    if self.slash.is_some() {
+                    if self.slash.is_some() || self.page_link.is_some() {
                         self.slash = None;
+                        self.page_link = None;
                     } else if self.palette_open {
                         self.palette_open = false;
                         self.palette_query.clear();
@@ -11637,6 +11808,16 @@ struct SlashState {
     selection: usize,
 }
 
+/// An open `[[` page-link autocomplete: the trigger starts at `start` in the
+/// block's text and ends at `end` (the caret that typed the last query char).
+struct PageLinkState {
+    path: NodePath,
+    start: usize,
+    end: usize,
+    query: String,
+    selection: usize,
+}
+
 fn append_preview_text(node: &ProseMirrorNode, out: &mut String) {
     if node.is_text_block() {
         let text = node.inline_text();
@@ -11816,6 +11997,49 @@ fn local_file_url(path: &str) -> String {
         }
     }
     out
+}
+
+/// Detect an open `[[` page-link trigger ending at `caret` (a char offset)
+/// in a paragraph's text. Returns the char offset of the first `[` and the
+/// query typed so far; a closing `]`, a nested `[` or a newline cancels it.
+fn page_link_trigger(text: &str, caret: usize) -> Option<(usize, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    if caret > chars.len() {
+        return None;
+    }
+    let before: String = chars[..caret].iter().collect();
+    let start_byte = before.rfind("[[")?;
+    let query: String = before[start_byte + 2..].to_string();
+    if query.contains('[') || query.contains(']') || query.contains('\n') {
+        return None;
+    }
+    let start_char = before[..start_byte].chars().count();
+    Some((start_char, query))
+}
+
+fn page_link_display_title(note: &NoteSummary) -> &str {
+    let trimmed = note.title.trim();
+    if trimmed.is_empty() {
+        "Untitled"
+    } else {
+        trimmed
+    }
+}
+
+/// Active pages whose title matches the typed query, in list order, up to the
+/// menu's eight visible rows. An empty query lists the first pages.
+fn page_link_matches<'a>(notes: &'a [NoteSummary], query: &str) -> Vec<&'a NoteSummary> {
+    let needle = query.trim().to_lowercase();
+    notes
+        .iter()
+        .filter(|note| {
+            needle.is_empty()
+                || page_link_display_title(note)
+                    .to_lowercase()
+                    .contains(&needle)
+        })
+        .take(8)
+        .collect()
 }
 
 fn imported_note_title(path: &std::path::Path) -> String {
@@ -13752,6 +13976,20 @@ fn render_text_block(
         ui.memory_mut(|memory| memory.request_focus(id));
         *focus_request = None;
     }
+    // A programmatic insertion (for example completing `[[` into a link)
+    // pins the egui caret to the new end instead of leaving it at the old
+    // char offset inside the inserted text.
+    let caret_id = egui::Id::unique(("pending-caret", path.to_vec()));
+    if let Some(chars) = ui.data_mut(|data| data.remove_temp::<usize>(caret_id)) {
+        if let Some(mut state) = egui::widgets::text_edit::TextEditState::load(ui.ctx(), id) {
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(
+                    egui::text::CCursor::new(chars),
+                )));
+            state.store(ui.ctx(), id);
+        }
+    }
     let monospace = node.node_type == "codeBlock";
     let base_size =
         size.unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()).size) * input.font_scale;
@@ -14994,6 +15232,58 @@ mod tests {
         assert_eq!(decoded, png);
         assert!(rgb_image_to_png(2, 2, &rgb[..6]).is_err());
         assert!(encode_rgba_png(0, 2, &[]).is_err());
+    }
+
+    #[test]
+    fn page_link_trigger_finds_open_links_at_the_caret() {
+        assert_eq!(
+            page_link_trigger("See [[proj", 10),
+            Some((4, "proj".to_owned()))
+        );
+        assert_eq!(page_link_trigger("[[", 2), Some((0, String::new())));
+        assert_eq!(page_link_trigger("é[[x", 4), Some((1, "x".to_owned())));
+        assert_eq!(page_link_trigger("[[a] closed", 11), None);
+        assert_eq!(page_link_trigger("[[a [b", 6), None);
+        assert_eq!(page_link_trigger("no link", 7), None);
+        assert_eq!(page_link_trigger("[[abc", 3), Some((0, "a".to_owned())));
+    }
+
+    #[test]
+    fn page_link_matches_filter_by_title_and_cap_at_eight() {
+        let notes: Vec<NoteSummary> = (0..10)
+            .map(|index| NoteSummary {
+                id: format!("n{index}"),
+                title: if index == 0 {
+                    String::new()
+                } else {
+                    format!("Project {index}")
+                },
+                preview: String::new(),
+                emoji: None,
+                is_favorite: false,
+                folder_id: None,
+                tags: Vec::new(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .collect();
+        let project = page_link_matches(&notes, "PROJECT");
+        assert_eq!(project.len(), 8);
+        assert_eq!(project[0].id, "n1");
+        assert_eq!(page_link_matches(&notes, "untitled")[0].id, "n0");
+        assert_eq!(page_link_matches(&notes, "missing").len(), 0);
+    }
+
+    #[test]
+    fn inserting_a_page_link_replaces_the_trigger_and_moves_the_caret() {
+        let mut editor = Editor::new(empty_doc());
+        assert!(replace_text(&mut editor, &vec![0], "See [[proj"));
+        // The trigger begins at char 4 and ends at the caret (char 10).
+        assert!(editor.replace_range(vec![0], 4, 10, "[[Project]] "));
+        assert_eq!(editor.doc().content[0].inline_text(), "See [[Project]] ");
+        assert_eq!(editor.selection().head, 16);
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content[0].inline_text(), "See [[proj");
     }
 
     #[test]
