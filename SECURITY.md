@@ -95,12 +95,11 @@ These are open, tracked, and are the only advisories the gate will not fail on:
 
 | Advisory | Crate | Why it is exempt | Tracked in |
 | --- | --- | --- | --- |
-| RUSTSEC-2026-0459 (CVE-2026-119375) | `libsqlite3-sys` (bundled SQLCipher) | Requires a `rusqlite` 0.34 → 0.43 storage-engine upgrade; the intermediate 0.39 releases still bundled an affected SQLite. | [#242](https://github.com/Pranesh-Selvaraj/Enclave/issues/242) |
 | RUSTSEC-2026-0543 | `chrono` | Unmaintained crate with no patched version; used only to format RFC 3339 timestamps. | [#244](https://github.com/Pranesh-Selvaraj/Enclave/issues/244) |
 | RUSTSEC-2026-0192, -0370, -0371, -0372 | `ttf-parser`, `zvariant`, `zbus_names`, `zvariant_derive` | Unmaintained transitives behind the GUI/accessibility stack we do not own; no known vulnerability. They appear only in the desktop graph, so the core check reports them as "not detected" — expected, not stale. | [#245](https://github.com/Pranesh-Selvaraj/Enclave/issues/245) |
 | RUSTSEC-2026-0620 | `curve25519-dalek` | No fixed release exists (all of 1.1.0–5.0.0); the affected AVX-512 backend is selected only on nightly with AVX-512 hardware, both apps ship on stable, and Ed25519 is used here only to verify the pinned update key. | [#247](https://github.com/Pranesh-Selvaraj/Enclave/issues/247) |
 
-The first runs of the applied policy also cleared what the advisory database had moved underneath the lockfiles: `serde_json` was updated 1.0.154 → 1.0.157 for RUSTSEC-2026-0649/-0650/-0659, and the yanked `serde`/`serde_core`/`serde_derive` 1.0.229, `pin-project-lite` 0.2.17 and `owned_ttf_parser` 0.25.1 were advanced to non-yanked releases; `owned_ttf_parser` 0.25.3 required bumping `ab_glyph` 0.2.32 → 0.2.33 to its matching API.
+The first runs of the applied policy also cleared what the advisory database had moved underneath the lockfiles: `serde_json` was updated 1.0.154 → 1.0.157 for RUSTSEC-2026-0649/-0650/-0659, and the yanked `serde`/`serde_core`/`serde_derive` 1.0.229, `pin-project-lite` 0.2.17 and `owned_ttf_parser` 0.25.1 were advanced to non-yanked releases; `owned_ttf_parser` 0.25.3 required bumping `ab_glyph` 0.2.32 → 0.2.33 to its matching API. RUSTSEC-2026-0459 (CVE-2026-119375) was then cleared by upgrading `rusqlite` 0.34 → 0.43 and `libsqlite3-sys` 0.32 → 0.40, which bundles SQLCipher 4.20.0 over SQLite 3.54.1; its exemption was deleted and a core test pins the SQLite 3.54.0 floor.
 
 ### Historical
 

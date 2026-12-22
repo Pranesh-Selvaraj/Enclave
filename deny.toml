@@ -34,12 +34,6 @@ unmaintained = "all"
 # preferred to ignoring the advisory, and each of these must be deleted in the
 # change that fixes it.
 ignore = [
-    # CVE-2026-119375: bundled SQLite < 3.54.0 can return uninitialised
-    # page-cache memory when a crafted database is opened next to a sibling
-    # `-wal` with a different page size. Fix is `rusqlite` 0.34 -> 0.43
-    # (SQLCipher 4.20 / SQLite 3.54.1), a storage-engine upgrade that needs its
-    # own validation pass. https://github.com/Pranesh-Selvaraj/Enclave/issues/242
-    { id = "RUSTSEC-2026-0459", reason = "rusqlite/libsqlite3-sys upgrade in #242" },
     # chrono is unmaintained as a crate; no patched version exists. It only
     # formats RFC 3339 timestamps here. https://github.com/Pranesh-Selvaraj/Enclave/issues/244
     { id = "RUSTSEC-2026-0543", reason = "chrono replacement in #244" },
@@ -72,12 +66,16 @@ allow = [
   "BSD-2-Clause",
   "BSD-3-Clause",
   "BSL-1.0",
+  # SQLite's public-domain-style blessing and the permissive WTFPL, both
+  # carried by sqlcipher-src (the bundled SQLCipher amalgamation).
+  "blessing",
   "CC0-1.0",
   "CDLA-Permissive-2.0",
   "ISC",
   "MIT",
   "Unicode-3.0",
   "Unlicense",
+  "WTFPL",
   "Zlib",
 ]
 # Older manifests say `MIT/Apache-2.0`; cargo-deny normalises those, and a

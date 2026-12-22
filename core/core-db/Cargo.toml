@@ -5,7 +5,7 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
-rusqlite = { version = "0.34", features = ["bundled-sqlcipher"] }
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
@@ -17,4 +17,4 @@ sqlite-vec = "0.1.6"
 # OpenSSL (openssl-src compiles it from source for android targets).
 # Desktop keeps using the system OpenSSL — unchanged build.
 [target.'cfg(target_os = "android")'.dependencies]
-rusqlite = { version = "0.34", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
