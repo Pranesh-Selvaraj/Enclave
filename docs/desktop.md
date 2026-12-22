@@ -135,7 +135,8 @@ restored after unlock:
   writes the container's key file after a successful swap (so a fresh install
   can log in with the backup's password) and returns to the unlock gate. Legacy
   database-only backups still restore with the recovery phrase. Backups are
-  capped at 512 MiB. OS-native file pickers are still pending. See
+  capped at 512 MiB. **Browse…** opens the OS-native file dialog and
+  **In-app…** the built-in browser. See
   [ADR 0017](decisions/0017-self-contained-vault-backups.md).
 - **About:** product line, version, **Update channel** (**Stable** or **Beta
   (pre-releases)**), and **Check for updates**. The check is opt-in and
@@ -307,18 +308,17 @@ filename stem becomes the title (trimmed to 120 characters, falling back to
 `Imported note`) and the text is parsed with the same Markdown converter.
 Imports are limited to 2 MB and UTF-8; other file types are reported in the
 toast. Export files are plaintext Markdown under the
-app's `exports/` directory (as are exported whiteboard PNGs), so treat that folder as unencrypted. Native Open/Save dialogs are still pending
-([#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)).
+app's `exports/` directory (as are exported whiteboard PNGs), so treat that folder as unencrypted. **Save .md as…** and **Save .html as…** use
+the OS-native Save dialog; **Import Markdown file…** uses the OS-native Open
+dialog, with **Import Markdown (in-app picker)…** as the built-in fallback.
 
 The conversion covers headings 1–6, paragraphs, bold, italic, bold+italic,
 strikethrough, inline code, links, bullet/ordered/task lists, code fences,
 blockquotes, callouts (`> [!TYPE]`), collapsible toggles (`<details>` +
 `<summary>`), horizontal rules, pipe tables and images (`![alt](src)`). The
-page title is not included in the Markdown body. Native file dialogs,
-nested-list indentation preservation and language-tagged code fences are not
-implemented yet
-([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237),
-[#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)). Bookmarks
+page title is not included in the Markdown body. Nested-list indentation
+preservation is not implemented yet
+([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)). Bookmarks
 export as ordinary Markdown links, and page embeds export as `[[title]]`
 wikilinks, so re-applying that Markdown produces a linked paragraph or
 wikilink text rather than a bookmark or embed card. Paste from the system clipboard
@@ -401,8 +401,9 @@ engine. The canonical document shape is
   page embeds, page links, images, file attachments, databases and a 2 × 2
   table. **Page link** opens a searchable page picker and inserts a plain
   `[[Title]]` wikilink into the block, which the backlinks rail resolves;
-  **Image** opens the PNG file picker and **File attachment** opens the
-  attachment browser.
+  **Image** opens the OS-native PNG picker (**Insert image (in-app picker)…)**
+  uses the built-in browser) and **File attachment** opens the OS-native file
+  dialog (with **Attach file (in-app picker)…** as fallback).
 - **Code blocks:** the block header shows its language (or **Plain text**);
   open the menu to pick one of 18 common languages. The choice is one undoable
   edit and round-trips through Markdown fences and HTML export.
@@ -505,8 +506,8 @@ required before desktop can leave the preview state.
 The desktop is still missing the native editing-bar gate (real IME coverage,
 screen-reader and keyboard-only acceptance, and a real-UI 2,000-block latency
 pass — automated engine and headless-frame budgets exist), attachment sync and
-cleanup, non-PNG image attachments, OS-native file dialogs/menus, background
-sync notifications, bundled local AI inference and table merged cells.
+cleanup, non-PNG image attachments, OS-native menus, background sync
+notifications, bundled local AI inference and table merged cells.
 List-item mouse hit-testing needs a manual pass
 (#249). The release workflow builds and signs installers, but the tag cut is
 paused until versions, signing secrets and the Apple notarisation setup are in
