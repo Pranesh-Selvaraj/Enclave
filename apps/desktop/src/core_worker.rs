@@ -239,6 +239,9 @@ pub enum Command {
     SaveAiSettings {
         config: AiConfig,
     },
+    AiListModels {
+        config: AiConfig,
+    },
     AiBuildIndex,
     AiAsk {
         question: String,
@@ -348,6 +351,8 @@ pub enum Event {
         id: String,
     },
     AiSettings(AiConfig),
+    AiModels(Vec<String>),
+    AiModelsError(String),
     AiIndexProgress {
         done: usize,
         total: usize,
@@ -1186,6 +1191,14 @@ impl CoreWorker {
                                 }
                             }
                         }
+                        Command::AiListModels { config } => match ai::list_models(&config) {
+                            Ok(models) => {
+                                let _ = event_tx.send(Event::AiModels(models));
+                            }
+                            Err(message) => {
+                                let _ = event_tx.send(Event::AiModelsError(message));
+                            }
+                        },
                         Command::AiStop => {
                             ai_cancel.store(true, Ordering::Relaxed);
                             if !ai_running.load(Ordering::SeqCst) {
@@ -3403,6 +3416,77 @@ mod tests {
         assert!(again.enabled);
         assert_eq!(again.provider_url, "https://example.invalid/v1");
         assert_eq!(again.model, "remote-model");
+    }
+
+    #[test]
+    fn worker_lists_ai_models_with_validation_and_auth() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        worker.send(Command::AiListModels {
+            config: AiConfig::default(),
+        });
+        let Event::AiModelsError(message) = wait_for(&worker, |event| {
+            matches!(event, Event::AiModelsError(_) | Event::AiModels(_))
+        }) else {
+            unreachable!()
+        };
+        assert!(message.contains("AI is off"), "message: {message}");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind models server");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                let read = stream.read(&mut chunk).unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..read]);
+                if buf.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&buf).into_owned();
+            let body = r#"{"data":[{"id":"mock-embed"},{"id":"mock-chat"}]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+            let _ = stream.flush();
+            request
+        });
+        worker.send(Command::AiListModels {
+            config: AiConfig {
+                enabled: true,
+                provider_url: format!("http://127.0.0.1:{port}/v1"),
+                model: "mock-chat".to_owned(),
+                embedding_model: "mock-embed".to_owned(),
+                remote_consent: false,
+                api_key: "model-token".to_owned(),
+            },
+        });
+        let Event::AiModels(models) = wait_for(&worker, |event| {
+            matches!(event, Event::AiModels(_) | Event::AiModelsError(_))
+        }) else {
+            unreachable!()
+        };
+        assert_eq!(models, vec!["mock-chat", "mock-embed"]);
+        let request = server.join().expect("server");
+        assert!(request.lines().next().unwrap_or("").contains("/v1/models"));
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer model-token"));
     }
 
     fn spawn_ai_mock_server() -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {

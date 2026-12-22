@@ -212,6 +212,9 @@ pub struct EnclaveApp {
     ai_settings_open: bool,
     ai_loaded: bool,
     ai_config: AiConfig,
+    ai_models: Vec<String>,
+    ai_models_loading: bool,
+    ai_models_error: Option<String>,
     ai_question: String,
     ai_answer: String,
     ai_sources: Vec<AiCitation>,
@@ -413,6 +416,9 @@ impl EnclaveApp {
             ai_settings_open: false,
             ai_loaded: false,
             ai_config: AiConfig::default(),
+            ai_models: Vec::new(),
+            ai_models_loading: false,
+            ai_models_error: None,
             ai_question: String::new(),
             ai_answer: String::new(),
             ai_sources: Vec::new(),
@@ -844,6 +850,9 @@ impl EnclaveApp {
         self.ai_open = false;
         self.ai_settings_open = false;
         self.ai_loaded = false;
+        self.ai_models.clear();
+        self.ai_models_loading = false;
+        self.ai_models_error = None;
         self.ai_question.clear();
         self.ai_answer.clear();
         self.ai_sources.clear();
@@ -2312,6 +2321,15 @@ impl EnclaveApp {
             Event::AiSettings(config) => {
                 self.ai_config = config;
                 self.ai_loaded = true;
+            }
+            Event::AiModels(models) => {
+                self.ai_models = models;
+                self.ai_models_loading = false;
+                self.ai_models_error = None;
+            }
+            Event::AiModelsError(message) => {
+                self.ai_models_loading = false;
+                self.ai_models_error = Some(message);
             }
             Event::AiIndexProgress { done, total } => {
                 self.ai_indexing = true;
@@ -4718,6 +4736,7 @@ impl EnclaveApp {
         let mut open = true;
         let mut save = false;
         let mut close = false;
+        let mut load_models = false;
         egui::Window::new("AI settings")
             .id(egui::Id::unique("ai-settings-window"))
             .open(&mut open)
@@ -4736,11 +4755,17 @@ impl EnclaveApp {
                 );
                 ui.add_space(6.0);
                 ui.label("Provider URL (OpenAI-compatible)");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.ai_config.provider_url)
-                        .hint_text(ai::DEFAULT_URL)
-                        .desired_width(f32::INFINITY),
-                );
+                let url_changed = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.ai_config.provider_url)
+                            .hint_text(ai::DEFAULT_URL)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed();
+                if url_changed {
+                    self.ai_models.clear();
+                    self.ai_models_error = None;
+                }
                 ui.label(
                     egui::RichText::new(
                         "Local examples: Ollama http://127.0.0.1:11434/v1 · llama.cpp http://127.0.0.1:8080/v1 · LM Studio http://127.0.0.1:1234/v1",
@@ -4748,6 +4773,46 @@ impl EnclaveApp {
                     .size(10.5)
                     .color(ui.faint()),
                 );
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.ai_models_loading,
+                            egui::Button::new("Load models"),
+                        )
+                        .on_hover_text(
+                            "Ask the provider for its model list (uses the URL, enabled flag and consent above)",
+                        )
+                        .clicked()
+                    {
+                        load_models = true;
+                    }
+                    if self.ai_models_loading {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new("Loading models…")
+                                .size(11.0)
+                                .color(ui.muted()),
+                        );
+                    } else if !self.ai_models.is_empty() {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} model{} available",
+                                self.ai_models.len(),
+                                if self.ai_models.len() == 1 { "" } else { "s" }
+                            ))
+                            .size(11.0)
+                            .color(ui.muted()),
+                        );
+                    }
+                });
+                if let Some(error) = &self.ai_models_error {
+                    ui.label(
+                        egui::RichText::new(error)
+                            .size(11.0)
+                            .color(ui.visuals().error_fg_color),
+                    );
+                }
+                let models = self.ai_models.clone();
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
@@ -4757,6 +4822,25 @@ impl EnclaveApp {
                                 .hint_text(ai::DEFAULT_MODEL)
                                 .desired_width(190.0),
                         );
+                        if !models.is_empty() {
+                            let current = if self.ai_config.model.trim().is_empty() {
+                                "Pick a model".to_owned()
+                            } else {
+                                clip_text(self.ai_config.model.trim(), 28)
+                            };
+                            egui::ComboBox::from_id_salt("ai-chat-model-pick")
+                                .width(190.0)
+                                .selected_text(current)
+                                .show_ui(ui, |ui| {
+                                    for model in &models {
+                                        ui.selectable_value(
+                                            &mut self.ai_config.model,
+                                            model.clone(),
+                                            model,
+                                        );
+                                    }
+                                });
+                        }
                     });
                     ui.vertical(|ui| {
                         ui.label("Embedding model");
@@ -4765,6 +4849,25 @@ impl EnclaveApp {
                                 .hint_text(ai::DEFAULT_EMBEDDING_MODEL)
                                 .desired_width(190.0),
                         );
+                        if !models.is_empty() {
+                            let current = if self.ai_config.embedding_model.trim().is_empty() {
+                                "Pick a model".to_owned()
+                            } else {
+                                clip_text(self.ai_config.embedding_model.trim(), 28)
+                            };
+                            egui::ComboBox::from_id_salt("ai-embedding-model-pick")
+                                .width(190.0)
+                                .selected_text(current)
+                                .show_ui(ui, |ui| {
+                                    for model in &models {
+                                        ui.selectable_value(
+                                            &mut self.ai_config.embedding_model,
+                                            model.clone(),
+                                            model,
+                                        );
+                                    }
+                                });
+                        }
                     });
                 });
                 ui.add_space(4.0);
@@ -4827,6 +4930,13 @@ impl EnclaveApp {
                     .color(ui.faint()),
                 );
             });
+        if load_models {
+            self.ai_models_loading = true;
+            self.ai_models_error = None;
+            self.worker.send(Command::AiListModels {
+                config: self.ai_config.clone(),
+            });
+        }
         if save {
             self.worker.send(Command::SaveAiSettings {
                 config: self.ai_config.clone(),
