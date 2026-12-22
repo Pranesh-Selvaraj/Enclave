@@ -143,7 +143,9 @@ fun SettingsScreen(
         val path = pendingBackupPath
         pendingBackupPath = null
         if (uri != null && path != null) {
-            backupMessage = copyToUri(context, path, uri)
+            val (saved, savedMessage) = copyToUri(context, path, uri)
+            backupMessage = savedMessage
+            if (saved) BackupReminder.recordBackup(context)
         } else if (path != null) {
             backupMessage = "Backup cancelled."
         }
@@ -336,7 +338,7 @@ fun SettingsScreen(
             }
             item {
                 Text(
-                    "Encrypted; unreadable without your password.",
+                    "Encrypted; unreadable without your password. " + BackupReminder.lastBackupSummary(context),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -968,12 +970,12 @@ private fun installedVersion(context: Context): Pair<String, Long> = runCatching
     name to PackageInfoCompat.getLongVersionCode(info)
 }.getOrDefault(BuildConfig.VERSION_NAME to BuildConfig.VERSION_CODE.toLong())
 
-private fun copyToUri(context: Context, path: String, uri: Uri): String = runCatching {
+private fun copyToUri(context: Context, path: String, uri: Uri): Pair<Boolean, String> = runCatching {
     val bytes = File(path).readBytes()
     context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
         ?: error("the chosen location could not be opened")
-    "Backup saved (${bytes.size / 1024} KB)."
-}.getOrElse { "Could not save the backup: ${it.message}" }
+    true to "Backup saved (${bytes.size / 1024} KB)."
+}.getOrElse { false to "Could not save the backup: ${it.message}" }
 
 /**
  * Hands a verified APK to the Android package installer. It over-installs the
