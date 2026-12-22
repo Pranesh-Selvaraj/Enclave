@@ -39,7 +39,7 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **79 core tests · 100 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
+| **79 core tests · 103 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
@@ -121,9 +121,10 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 - Marks: bold, italic, strike, inline code and links.
 - Nested lists, tasks, quotes, callouts, toggles, dividers and fenced code.
 - Tables with headers, cell editing and row/column operations.
-- Embedded PNG images on desktop (up to 2 MB, chosen via slash/insert **Image**, page ⋯ **Insert image…**, page ⋯ **Paste image from clipboard**, or dropped onto the window) stored inline in the encrypted page block so they render offline and sync with the document; PDFs, arbitrary files and other formats are planned.
+- Embedded PNG images on desktop (up to 2 MB, chosen via slash/insert **Image**, page ⋯ **Insert image…**, page ⋯ **Paste image from clipboard**, or dropped onto the window) stored inline in the encrypted page block so they render offline and sync with the document; other image formats are planned.
+- File attachments on desktop (any file up to 25 MB, via slash/insert **File attachment**, page ⋯ **Attach file…**, or dropped onto the window) copied into the vault's per-page attachments folder and opened with the system app; attachments are local to the device until sync v4.
 - Slash commands, bubble formatting menu, block drag handles and block menu (desktop).
-- Markdown source toggle, Markdown and self-contained HTML export (clipboard, `.md` or `.html` in the exports folder), Markdown drop-import and a built-in file picker for Markdown import on desktop; encrypted whole-vault backup and restore on both apps (Android SAF picker, desktop Settings → Vault with an in-app backup browser). Rich attachment blocks and OS-native file dialogs are planned.
+- Markdown source toggle, Markdown and self-contained HTML export (clipboard, `.md` or `.html` in the exports folder), Markdown drop-import and a built-in file picker for Markdown import and file attachments on desktop; encrypted whole-vault backup and restore on both apps (Android SAF picker, desktop Settings → Vault with an in-app backup browser). OS-native file dialogs are planned.
 - Find and replace in the open page on desktop (case-sensitive toggle, match count/snippet, previous/next, replace and one-step replace all).
 - Undo/redo, autosave and a native text surface that respects the platform's IME.
 
@@ -213,10 +214,11 @@ Every page toggles between **Paper** (documents) and **Whiteboard** (infinite ca
 | Table | Header row and editable cells |
 | Bookmark | A URL card |
 | Page embed | An inline card for another page |
+| File attachment | A PDF or any attached file, copied into the vault's attachments folder and opened with the system app |
 | Database and linked database | Typed rows with table/kanban/list/gallery/timeline views |
 | Template | Start from a checklist, meeting notes, project plan, journal, book notes or a saved user template (desktop and Android) |
 
-Embedded PNG images render inline on desktop; PDFs, arbitrary file attachments and other image formats are planned ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
+Embedded PNG images render inline on desktop; file attachments show a card with **Open**, and other image formats render a placeholder. Cross-device attachment transfer and cleanup remain part of sync v4 ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)), and video/embed blocks remain planned ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
 
 Formatting lives on the selection: bold, italic, strike, inline code and links. The block handle duplicates, removes, cuts and copies blocks. Page links and backlinks connect the vault; the outline panel tracks the current heading. Inline link autocomplete and mentions are planned.
 

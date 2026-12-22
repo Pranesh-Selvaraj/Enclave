@@ -360,10 +360,11 @@ engine. The canonical document shape is
   Keep typing to filter (for example `/hea`), use **Up/Down** to choose and
   **Enter** to insert; **Esc** closes it. Commands cover headings 1–3, bullet,
   numbered and task lists, code blocks, callouts, tables, bookmarks, toggles,
-  page embeds, page links, images and a 2 × 2 table. **Page link** opens a
-  searchable page picker and inserts a plain `[[Title]]` wikilink into the
-  block, which the backlinks rail resolves; **Image** opens the PNG file
-  picker.
+  page embeds, page links, images, file attachments, databases and a 2 × 2
+  table. **Page link** opens a searchable page picker and inserts a plain
+  `[[Title]]` wikilink into the block, which the backlinks rail resolves;
+  **Image** opens the PNG file picker and **File attachment** opens the
+  attachment browser.
 - **Tables:** click a cell and edit it. **Tab** moves to the next cell and
   **Shift+Tab** to the previous cell, wrapping at the table edges. Cell
   navigation does not mark the note dirty or create undo history. The
@@ -376,9 +377,20 @@ engine. The canonical document shape is
   up to 2 MB are stored as a `data:image/png;base64,...` source inside the
   encrypted `image` block, so they render inline, travel with the document in
   backups and LAN sync, and survive HTML export. Clipboard images (RGB/RGBA)
-  are encoded to PNG first. PDFs, arbitrary files, other image formats and
-  external attachment storage are not implemented; remote/path sources render
-  as a placeholder with their alt text.
+  are encoded to PNG first. Other image formats and external attachment
+  storage are not implemented; remote/path sources render as a placeholder
+  with their alt text.
+- **File attachments:** choose **File attachment** from the slash menu or
+  Insert block grid, **Attach file…** from the page ⋯ menu, or drop a file
+  that is not Markdown or PNG onto the unlocked window with a page open. Any
+  regular file up to 25 MB is copied by the core into
+  `attachments/<page id>/` under the app data directory and the page gets a
+  `file` block (`path`, `name`) compatible with the retired editor's file
+  node. The card shows a 📎, the file name and path, and **Open** launches the
+  system handler through a percent-encoded `file://` URL. Markdown export
+  writes `[name](<path>)` and HTML export writes a sanitized
+  `<div data-file>` link. Attachments stay on this device until sync v4 and
+  the copied files are not removed when the page is deleted yet.
 - **Markdown paste:** pasting multi-line Markdown (headings, lists, tasks,
   tables, quotes, code fences, marks, images) into a top-level paragraph
   converts it into blocks as one undoable edit; the split view uses the same

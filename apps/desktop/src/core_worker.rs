@@ -151,6 +151,12 @@ pub enum Command {
         filename: String,
         data: Vec<u8>,
     },
+    SaveAttachment {
+        document_id: String,
+        filename: String,
+        data: Vec<u8>,
+        after: usize,
+    },
     SetPageMeta {
         id: String,
         icon: Option<String>,
@@ -289,6 +295,15 @@ pub enum Event {
     },
     Exported {
         path: String,
+    },
+    AttachmentSaved {
+        document_id: String,
+        after: usize,
+        name: String,
+        path: String,
+    },
+    AttachmentFailed {
+        message: String,
     },
     NoteMetaUpdated {
         id: String,
@@ -584,6 +599,26 @@ impl CoreWorker {
                                 }
                             }
                         }
+                        Command::SaveAttachment {
+                            document_id,
+                            filename,
+                            data,
+                            after,
+                        } => match core.save_attachment(&document_id, &filename, &data) {
+                            Ok(path) => {
+                                let _ = event_tx.send(Event::AttachmentSaved {
+                                    document_id,
+                                    after,
+                                    name: filename,
+                                    path,
+                                });
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::AttachmentFailed {
+                                    message: error.to_string(),
+                                });
+                            }
+                        },
                         Command::SaveWhiteboard { document_id, json } => {
                             match serde_json::from_str::<serde_json::Value>(&json) {
                                 Ok(content) => {
@@ -2713,5 +2748,60 @@ mod tests {
         assert_eq!(hits[0].snippet, "first match");
         assert!(hits[1].snippet.ends_with('…'));
         assert!(hits[1].snippet.chars().count() <= 121);
+    }
+
+    #[test]
+    fn worker_saves_page_attachment_and_reports_path() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+        worker.send(Command::CreateNote("Attachments".to_owned()));
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        let note_id = notes[0].id.clone();
+
+        worker.send(Command::SaveAttachment {
+            document_id: note_id.clone(),
+            filename: "report.pdf".to_owned(),
+            data: b"%PDF-1.4".to_vec(),
+            after: 2,
+        });
+        let Event::AttachmentSaved {
+            document_id,
+            after,
+            name,
+            path,
+        } = wait_for(&worker, |event| {
+            matches!(event, Event::AttachmentSaved { .. })
+        })
+        else {
+            unreachable!()
+        };
+        assert_eq!(document_id, note_id);
+        assert_eq!(after, 2);
+        assert_eq!(name, "report.pdf");
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.4");
+        assert!(path.contains("attachments"));
+        assert!(path.contains(&note_id));
+
+        // A second file with the same name does not overwrite the first.
+        worker.send(Command::SaveAttachment {
+            document_id: note_id,
+            filename: "report.pdf".to_owned(),
+            data: b"%PDF-1.5".to_vec(),
+            after: 3,
+        });
+        let Event::AttachmentSaved { path: second, .. } = wait_for(&worker, |event| {
+            matches!(event, Event::AttachmentSaved { .. })
+        }) else {
+            unreachable!()
+        };
+        assert_ne!(path, second);
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.4");
+        assert_eq!(std::fs::read(&second).unwrap(), b"%PDF-1.5");
     }
 }

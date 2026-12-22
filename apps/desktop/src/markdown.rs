@@ -209,6 +209,20 @@ fn write_block(node: &ProseMirrorNode, depth: usize, out: &mut String) {
             out.push_str(&src);
             out.push_str(")\n\n");
         }
+        "file" => {
+            let name = attr_text(node, "name");
+            let name = if name.trim().is_empty() {
+                "Attached file".to_owned()
+            } else {
+                name.replace(['[', ']'], "")
+            };
+            let path = attr_text(node, "path");
+            out.push('[');
+            out.push_str(&name);
+            out.push_str("](");
+            out.push_str(&markdown_link_destination(&path));
+            out.push_str(")\n\n");
+        }
         _ => {
             let text = inline_markdown(node);
             if !text.is_empty() {
@@ -306,6 +320,40 @@ fn safe_html_url(url: &str) -> Option<String> {
 
 fn html_attr(node: &ProseMirrorNode, key: &str) -> String {
     attr_text(node, key)
+}
+
+/// Markdown link destination for a local attachment path. Paths with spaces
+/// or parentheses are wrapped in angle brackets so the link stays valid.
+fn markdown_link_destination(path: &str) -> String {
+    if path
+        .chars()
+        .any(|ch| ch.is_whitespace() || matches!(ch, '(' | ')' | '<' | '>'))
+    {
+        format!("<{}>", path.replace('<', "%3C").replace('>', "%3E"))
+    } else {
+        path.to_owned()
+    }
+}
+
+/// Attachment paths are local filesystem paths, not web URLs. Allow paths that
+/// `safe_html_url` rejects only for their whitespace/backslashes, while still
+/// refusing control characters, attribute breakouts and script schemes.
+fn safe_file_href(path: &str) -> Option<String> {
+    if let Some(safe) = safe_html_url(path) {
+        return Some(safe);
+    }
+    let trimmed = path.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let unsafe_scheme = ["javascript:", "data:", "vbscript:", "blob:"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme));
+    let valid = !trimmed.is_empty()
+        && trimmed.len() <= 4096
+        && !unsafe_scheme
+        && !trimmed
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '"' | '\'' | '<' | '>'));
+    valid.then(|| html_escape(trimmed))
 }
 
 fn inline_html(node: &ProseMirrorNode) -> String {
@@ -461,6 +509,22 @@ fn write_html_block(node: &ProseMirrorNode, out: &mut String) {
             } else {
                 out.push_str(&format!("<p>[Image: {}]</p>\n", html_escape(&alt)));
             }
+        }
+        "file" => {
+            let name = html_attr(node, "name");
+            let name = if name.trim().is_empty() {
+                "Attached file".to_owned()
+            } else {
+                name
+            };
+            let path = html_attr(node, "path");
+            out.push_str("<div data-file=\"\">");
+            if let Some(href) = safe_file_href(&path) {
+                out.push_str(&format!("<a href=\"{href}\">📎 {}</a>", html_escape(&name)));
+            } else {
+                out.push_str(&format!("📎 {}", html_escape(&name)));
+            }
+            out.push_str("</div>\n");
         }
         _ => {
             if node.children().is_empty() {
@@ -1446,6 +1510,30 @@ mod tests {
         assert!(html.contains("<details>\n<summary>More</summary>"));
         assert!(html.contains("<th>A</th>"));
         assert!(html.contains("<td>1</td>"));
+    }
+
+    #[test]
+    fn file_attachments_export_to_markdown_and_safe_html() {
+        let doc = ProseMirrorDoc::from_json_str(
+            r#"{"type":"doc","content":[
+                {"type":"file","attrs":{"path":"/vault/attachments/d1/Report Q3.pdf","name":"Report Q3.pdf"}},
+                {"type":"file","attrs":{"path":"javascript:alert(1)","name":"Bad <file>"}},
+                {"type":"file","attrs":{"path":"relative/plain.pdf","name":"Plain"}}
+            ]}"#,
+        )
+        .expect("file nodes");
+        let markdown = to_markdown(&doc);
+        assert!(markdown.contains("[Report Q3.pdf](</vault/attachments/d1/Report Q3.pdf>)"));
+        assert!(markdown.contains("[Plain](relative/plain.pdf)"));
+        let html = to_html(&doc, "Files");
+        assert!(html.contains(
+            "<div data-file=\"\"><a href=\"/vault/attachments/d1/Report Q3.pdf\">📎 Report Q3.pdf</a></div>"
+        ));
+        assert!(html.contains("<div data-file=\"\">📎 Bad &lt;file&gt;</div>"));
+        assert!(
+            html.contains("<div data-file=\"\"><a href=\"relative/plain.pdf\">📎 Plain</a></div>")
+        );
+        assert!(!html.contains("javascript:"));
     }
 
     #[test]
