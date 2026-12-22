@@ -199,6 +199,7 @@ pub struct EnclaveApp {
     markdown_focus: bool,
     markdown_copied: bool,
     bookmark_modal: Option<BookmarkModal>,
+    video_modal: Option<VideoModal>,
     database_options_modal: Option<DatabaseOptionsModal>,
     database_relation_modal: Option<DatabaseRelationModal>,
     page_embed_modal: Option<PageEmbedModal>,
@@ -396,6 +397,7 @@ impl EnclaveApp {
             markdown_focus: false,
             markdown_copied: false,
             bookmark_modal: None,
+            video_modal: None,
             database_options_modal: None,
             database_relation_modal: None,
             page_embed_modal: None,
@@ -796,6 +798,7 @@ impl EnclaveApp {
         self.markdown_error = None;
         self.markdown_copied = false;
         self.bookmark_modal = None;
+        self.video_modal = None;
         self.database_options_modal = None;
         self.database_relation_modal = None;
         self.page_embed_modal = None;
@@ -921,6 +924,7 @@ impl EnclaveApp {
         self.markdown_error = None;
         self.markdown_copied = false;
         self.bookmark_modal = None;
+        self.video_modal = None;
         self.database_options_modal = None;
         self.database_relation_modal = None;
         self.page_embed_modal = None;
@@ -963,6 +967,7 @@ impl EnclaveApp {
         self.markdown_error = None;
         self.markdown_copied = false;
         self.bookmark_modal = None;
+        self.video_modal = None;
         self.database_options_modal = None;
         self.database_relation_modal = None;
         self.page_embed_modal = None;
@@ -1013,6 +1018,7 @@ impl EnclaveApp {
         self.markdown_error = None;
         self.markdown_copied = false;
         self.bookmark_modal = None;
+        self.video_modal = None;
         self.database_options_modal = None;
         self.database_relation_modal = None;
         self.page_embed_modal = None;
@@ -5639,6 +5645,7 @@ impl EnclaveApp {
             || self.graph_open
             || self.markdown_open
             || self.bookmark_modal.is_some()
+            || self.video_modal.is_some()
             || self.database_options_modal.is_some()
             || self.database_relation_modal.is_some()
             || self.page_embed_modal.is_some()
@@ -5729,6 +5736,9 @@ impl EnclaveApp {
         let page_embed_after = (command == SlashCommand::PageEmbed)
             .then(|| state.path.first().copied())
             .flatten();
+        let video_after = (command == SlashCommand::Video)
+            .then(|| state.path.first().copied())
+            .flatten();
         let page_link_path = (command == SlashCommand::PageLink).then(|| state.path.clone());
         let image_after = (command == SlashCommand::Image)
             .then(|| state.path.first().copied())
@@ -5774,6 +5784,7 @@ impl EnclaveApp {
                 Some(editor.selection().path.clone())
             }
             SlashCommand::Bookmark => None,
+            SlashCommand::Video => None,
             SlashCommand::PageEmbed => None,
             SlashCommand::PageLink => Some(state.path.clone()),
             SlashCommand::Image => None,
@@ -5796,6 +5807,9 @@ impl EnclaveApp {
         self.mark_dirty();
         if let Some(after) = bookmark_after {
             self.open_bookmark_new(after);
+        }
+        if let Some(after) = video_after {
+            self.open_video_new(after);
         }
         if let Some(after) = page_embed_after {
             self.open_page_embed_new(after);
@@ -7930,6 +7944,19 @@ impl EnclaveApp {
                 if ui
                     .add_enabled(
                         !self.whiteboard_mode && self.editor.is_some(),
+                        egui::Button::new("Insert video…"),
+                    )
+                    .on_hover_text("Insert a YouTube/Vimeo/generic video link card")
+                    .clicked()
+                {
+                    if let Some(after) = self.insertion_index_for_current_page() {
+                        self.open_video_new(after);
+                    }
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        !self.whiteboard_mode && self.editor.is_some(),
                         egui::Button::new("Paste image from clipboard"),
                     )
                     .clicked()
@@ -8145,6 +8172,7 @@ impl EnclaveApp {
             || self.block_insert.is_some()
             || self.markdown_open
             || self.bookmark_modal.is_some()
+            || self.video_modal.is_some()
             || self.database_options_modal.is_some()
             || self.database_relation_modal.is_some()
             || self.page_embed_modal.is_some()
@@ -8944,6 +8972,104 @@ impl EnclaveApp {
         });
     }
 
+    fn open_video_new(&mut self, after: usize) {
+        self.video_modal = Some(VideoModal {
+            after,
+            url: "https://".to_owned(),
+            title: String::new(),
+            error: None,
+            focus: true,
+        });
+    }
+
+    fn video_modal_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut modal) = self.video_modal.take() else {
+            return;
+        };
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            return;
+        }
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new("Insert video")
+            .id(egui::Id::unique("video-modal"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(430.0)
+            .show(ctx, |ui| {
+                ui.label("Video URL (YouTube, Vimeo or any http/https link)");
+                let url_response = ui.add(
+                    egui::TextEdit::singleline(&mut modal.url)
+                        .id(egui::Id::unique("video-url"))
+                        .desired_width(f32::INFINITY)
+                        .hint_text("https://youtube.com/watch?v=…"),
+                );
+                if std::mem::take(&mut modal.focus) {
+                    url_response.request_focus();
+                }
+                ui.label("Title (optional)");
+                ui.add(
+                    egui::TextEdit::singleline(&mut modal.title)
+                        .id(egui::Id::unique("video-title"))
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Shown on the video card"),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "The desktop opens the link in your browser; it does not embed a web player.",
+                    )
+                    .size(10.5)
+                    .color(ui.faint()),
+                );
+                if let Some(error) = &modal.error {
+                    ui.label(
+                        egui::RichText::new(error)
+                            .size(11.0)
+                            .color(ui.visuals().error_fg_color),
+                    );
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    save = true;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Insert video").clicked() {
+                        save = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel {
+            return;
+        }
+        if !save {
+            self.video_modal = Some(modal);
+            return;
+        }
+        let url = match normalize_bookmark_url(&modal.url) {
+            Ok(url) => url,
+            Err(error) => {
+                modal.error = Some(error);
+                self.video_modal = Some(modal);
+                return;
+            }
+        };
+        let title = modal.title.trim().to_owned();
+        let focus = self.editor.as_mut().and_then(|editor| {
+            editor
+                .insert_video(modal.after, &url, &title)
+                .then(|| editor.selection().path.clone())
+        });
+        if let Some(path) = focus {
+            self.pending_focus = Some(path);
+            self.mark_dirty();
+        } else {
+            modal.error = Some("That video could not be saved.".to_owned());
+            self.video_modal = Some(modal);
+        }
+    }
+
     fn bookmark_modal_ui(&mut self, ctx: &egui::Context) {
         let Some(mut modal) = self.bookmark_modal.take() else {
             return;
@@ -9261,6 +9387,7 @@ impl EnclaveApp {
                 self.markdown_error = None;
                 self.markdown_copied = false;
                 self.bookmark_modal = None;
+                self.video_modal = None;
                 self.database_options_modal = None;
                 self.database_relation_modal = None;
                 self.database_relation_modal = None;
@@ -9334,6 +9461,7 @@ impl EnclaveApp {
         if let Some(command) = chosen {
             match command {
                 SlashCommand::Bookmark => self.open_bookmark_new(menu.index),
+                SlashCommand::Video => self.open_video_new(menu.index),
                 SlashCommand::PageEmbed => self.open_page_embed_new(menu.index),
                 _ => self.insert_block_after(menu.index, command),
             }
@@ -9767,6 +9895,7 @@ impl EnclaveApp {
 
         self.block_insert_ui(ui.ctx());
         self.bookmark_modal_ui(ui.ctx());
+        self.video_modal_ui(ui.ctx());
         self.database_options_ui(ui.ctx());
         self.database_relation_ui(ui.ctx());
         self.page_embed_modal_ui(ui.ctx());
@@ -11712,6 +11841,14 @@ struct BookmarkModal {
     focus: bool,
 }
 
+struct VideoModal {
+    after: usize,
+    url: String,
+    title: String,
+    error: Option<String>,
+    focus: bool,
+}
+
 #[derive(Clone)]
 enum PageEmbedTarget {
     New { after: usize },
@@ -12729,6 +12866,7 @@ fn block_drag_preview(node: &ProseMirrorNode) -> (String, String) {
         "image" => "Image".to_owned(),
         "file" => "File attachment".to_owned(),
         "bookmark" => "Bookmark".to_owned(),
+        "video" => "Video".to_owned(),
         "toggleBlock" => "Toggle".to_owned(),
         "pageEmbed" => "Page embed".to_owned(),
         "database" => "Database".to_owned(),
@@ -12736,7 +12874,7 @@ fn block_drag_preview(node: &ProseMirrorNode) -> (String, String) {
         other => other.to_owned(),
     };
     let mut text = String::new();
-    if node.node_type == "bookmark" {
+    if node.node_type == "bookmark" || node.node_type == "video" {
         let title = attr_str(node, "title").unwrap_or("");
         let url = attr_str(node, "url").unwrap_or("");
         if title.is_empty() {
@@ -12795,6 +12933,7 @@ enum SlashCommand {
     Callout,
     Table,
     Bookmark,
+    Video,
     ToggleBlock,
     PageEmbed,
     PageLink,
@@ -12804,7 +12943,7 @@ enum SlashCommand {
 }
 
 impl SlashCommand {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Paragraph,
         Self::Heading1,
         Self::Heading2,
@@ -12816,6 +12955,7 @@ impl SlashCommand {
         Self::Callout,
         Self::Table,
         Self::Bookmark,
+        Self::Video,
         Self::ToggleBlock,
         Self::PageEmbed,
         Self::PageLink,
@@ -12837,6 +12977,7 @@ impl SlashCommand {
             Self::Callout => "Callout",
             Self::Table => "Table",
             Self::Bookmark => "Bookmark",
+            Self::Video => "Video",
             Self::ToggleBlock => "Toggle",
             Self::PageEmbed => "Page embed",
             Self::PageLink => "Page link",
@@ -14398,6 +14539,62 @@ fn render_block(
             });
             ui.add_space(6.0);
         }
+        "video" => {
+            let url = attr_str(node, "url").unwrap_or("");
+            let stored_title = attr_str(node, "title").unwrap_or("").trim().to_owned();
+            let host = bookmark_host(url);
+            let title = if stored_title.is_empty() {
+                if host.trim().is_empty() {
+                    "Video".to_owned()
+                } else {
+                    host.clone()
+                }
+            } else {
+                stored_title
+            };
+            egui::Frame::new()
+                .fill(ui.surface())
+                .stroke(egui::Stroke::new(1.0, ui.outline()))
+                .corner_radius(ui_corner(ui, 8))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (badge, _) =
+                            ui.allocate_exact_size(egui::vec2(42.0, 30.0), egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            badge,
+                            ui_corner(ui, 6),
+                            ui.accent().gamma_multiply(0.18),
+                        );
+                        ui.painter().text(
+                            badge.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "▶",
+                            egui::FontId::new(14.0, crate::brand::bold()),
+                            ui.accent(),
+                        );
+                        ui.vertical(|ui| {
+                            ui.label(
+                                egui::RichText::new(clip_text(&title, 48))
+                                    .size(13.0)
+                                    .strong(),
+                            );
+                            ui.label(egui::RichText::new(host).size(10.5).color(ui.muted()));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if safe_bookmark_url(url).is_some()
+                                && ui
+                                    .button("Open")
+                                    .on_hover_text("Open the video in the default browser")
+                                    .clicked()
+                            {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                            }
+                        });
+                    });
+                });
+            ui.add_space(6.0);
+        }
         "bookmark" => {
             let url = attr_str(node, "url").unwrap_or("");
             let stored_title = attr_str(node, "title").unwrap_or("").trim().to_owned();
@@ -15929,6 +16126,7 @@ mod tests {
         assert!(empty_block_node(SlashCommand::PageEmbed).is_none());
         assert!(empty_block_node(SlashCommand::PageLink).is_some());
         assert!(empty_block_node(SlashCommand::Image).is_none());
+        assert!(empty_block_node(SlashCommand::Video).is_none());
         assert!(empty_block_node(SlashCommand::File).is_none());
         assert!(empty_block_node(SlashCommand::Database).is_none());
     }

@@ -317,8 +317,8 @@ strikethrough, inline code, links, bullet/ordered/task lists, code fences,
 blockquotes, callouts (`> [!TYPE]`), collapsible toggles (`<details>` +
 `<summary>`), horizontal rules, pipe tables and images (`![alt](src)`). The
 page title is not included in the Markdown body. Nested bullet, ordered and
-task lists round-trip with their indentation. Bookmarks
-export as ordinary Markdown links, and page embeds export as `[[title]]`
+task lists round-trip with their indentation. Bookmarks and video links
+export as ordinary Markdown links (video cards get a ▶ prefix), and page embeds export as `[[title]]`
 wikilinks, so re-applying that Markdown produces a linked paragraph or
 wikilink text rather than a bookmark or embed card. Paste from the system clipboard
 into the source field with Ctrl/Cmd+V.
@@ -380,6 +380,7 @@ engine. The canonical document shape is
 - **Toggles:** insert a Toggle from the slash menu (`/toggle`) or a block grip's **Insert block** menu. The summary row is editable; Enter moves into the body, and the chevron collapses or expands the body (collapsed state is stored in `attrs.collapsed`). Backspace at the start of the summary unwraps the toggle and keeps its body. Toggle nodes use the retired editor's `toggleBlock` + `toggleSummary` schema.
 - **Page embeds:** choose **Page embed** from the slash/insert block menu to pick another page (searchable list). The card shows the page icon and title; clicking opens the embedded page and right-clicking offers **Change embedded page…**. Embed nodes use the retired editor's `pageEmbed` node with `docId` and `title` attributes; an old embed with an empty `docId` shows an **Embed a page…** button to choose one. The card title comes from the stored title until the embed is changed.
 - **Bookmarks:** choose **Bookmark** in the slash/insert block menu, enter a URL (or bare host such as `example.com`, which becomes `https://example.com`) and an optional title. The card shows a letter avatar, title, host, **Open** (default browser) and **Edit** buttons. Only `http://` and `https://` links open; no network metadata is fetched. Bookmarks use the retired editor's `bookmark` node with `url` and `title` attributes and insert followed by a fresh paragraph.
+- **Video links:** choose **Video** in the slash/insert block menu or **Insert video…** in the page ⋯ menu, enter a video URL (YouTube, Vimeo or any HTTP(S) link; a bare host becomes `https://`) and an optional title. The card shows a ▶ badge, title, host and **Open** (default browser); no metadata is fetched and there is no embedded player. Video links use the retired editor's `video` atom with `url` and `title` attributes, insert followed by a fresh paragraph, undo as one edit, and export to Markdown as `[▶ title](url)` and to safe `<figure class="video">` HTML.
 - **Marks:** select text, then use **B**, *I*, **S** or `</>` in the bottom
   toolbar, or the floating bubble that appears above the selection.
 - **Task lists:** click the checkbox to toggle a task through the core.
@@ -396,9 +397,9 @@ engine. The canonical document shape is
 - **Slash menu:** type `/` at the start of a paragraph to open the block menu.
   Keep typing to filter (for example `/hea`), use **Up/Down** to choose and
   **Enter** to insert; **Esc** closes it. Commands cover headings 1–3, bullet,
-  numbered and task lists, code blocks, callouts, tables, bookmarks, toggles,
-  page embeds, page links, images, file attachments, databases and a 2 × 2
-  table. **Page link** opens a searchable page picker and inserts a plain
+  numbered and task lists, code blocks, callouts, tables, bookmarks, video
+  links, toggles, page embeds, page links, images, file attachments, databases
+  and a 2 × 2 table. **Page link** opens a searchable page picker and inserts a plain
   `[[Title]]` wikilink into the block, which the backlinks rail resolves;
   **Image** opens the OS-native PNG picker (**Insert image (in-app picker)…)**
   uses the built-in browser) and **File attachment** opens the OS-native file

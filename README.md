@@ -39,7 +39,7 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **83 core tests · 122 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
+| **83 core tests · 124 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
@@ -108,7 +108,7 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 
 ### Notes and knowledge
 
-- Notes with headings, rich text, lists, tasks, quotes, callouts, toggles, code, tables, bookmarks, page embeds, PNG images and links.
+- Notes with headings, rich text, lists, tasks, quotes, callouts, toggles, code, tables, bookmarks, video links, page embeds, PNG images and links.
 - Folders, tags, favourites, search, trash and archive. (The desktop has folders, tags, favourites, sidebar views, a command palette and a trash view with restore; Android has its own layouts, templates and a Trash screen with restore and confirmed permanent delete.)
 - Page links, backlinks and a table of contents. A **Page link** picker (slash menu and Insert block grid) inserts `[[Title]]` links that resolve in the backlinks rail; typing `[[` in a paragraph opens an inline page picker that completes the link. `@` mentions are planned.
 - Android layouts (List, Gallery, Cards, Icons), sorting and one-handed search; user-created templates on both apps (stored device-locally in the vault).
@@ -214,12 +214,13 @@ Every page toggles between **Paper** (documents) and **Whiteboard** (infinite ca
 | Code block | Monospace editing with a language label |
 | Table | Header row and editable cells |
 | Bookmark | A URL card |
+| Video link | A video URL card that opens in the default browser |
 | Page embed | An inline card for another page |
 | File attachment | A PDF or any attached file, copied into the vault's attachments folder and opened with the system app |
 | Database and linked database | Typed rows with table/kanban/list/gallery/timeline views |
 | Template | Start from a checklist, meeting notes, project plan, journal, book notes or a saved user template (desktop and Android) |
 
-Embedded PNG images render inline on desktop; file attachments show a card with **Open**, and other image formats render a placeholder. Cross-device attachment transfer and cleanup remain part of sync v4 ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)), and video/embed blocks remain planned ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
+Embedded PNG images render inline on desktop; file attachments and video links show cards with **Open**, and other image formats render a placeholder. Cross-device attachment transfer and cleanup remain part of sync v4 ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)), and inline video playback remains planned ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
 
 Formatting lives on the selection: bold, italic, strike, inline code and links. The block handle duplicates, removes, cuts and copies blocks. Page links and backlinks connect the vault; typing `[[` completes `[[Title]]` inline links, and the outline panel tracks the current heading. `@` mentions are planned.
 
