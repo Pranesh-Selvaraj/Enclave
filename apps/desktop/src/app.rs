@@ -3784,6 +3784,55 @@ impl EnclaveApp {
         }
     }
 
+    fn add_mindmap_child(&mut self, parent_id: &str) {
+        let parent = self
+            .whiteboard
+            .iter()
+            .find(|element| element.id == parent_id && element.kind == "mm-node")
+            .cloned();
+        let Some(parent) = parent else {
+            return;
+        };
+        let siblings: Vec<&WhiteboardElement> = self
+            .whiteboard
+            .iter()
+            .filter(|element| {
+                element.kind == "mm-node"
+                    && element
+                        .extra
+                        .get("parentId")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(parent.id.as_str())
+            })
+            .collect();
+        let (x, y) = mindmap_child_position(&parent, &siblings);
+        let mut extra = serde_json::Map::new();
+        extra.insert(
+            "parentId".to_owned(),
+            serde_json::Value::String(parent.id.clone()),
+        );
+        let element = WhiteboardElement {
+            id: whiteboard_id(),
+            kind: "mm-node".to_owned(),
+            x,
+            y,
+            w: 140.0,
+            h: 44.0,
+            text: "Idea".to_owned(),
+            extra,
+        };
+        let id = element.id.clone();
+        self.whiteboard.push(element);
+        self.whiteboard_selected = Some(id.clone());
+        self.whiteboard_edit = Some(WhiteboardEdit {
+            id,
+            text: "Idea".to_owned(),
+        });
+        self.whiteboard_edit_focus = true;
+        self.whiteboard_dirty = true;
+        self.whiteboard_last_edit = Some(Instant::now());
+    }
+
     fn finish_whiteboard_create(&mut self, id: &str, kind: &str, start: egui::Pos2) {
         let mut edit_text = None;
         let mut picker = false;
@@ -4047,6 +4096,7 @@ impl EnclaveApp {
         let mut zoom_out = false;
         let mut present = false;
         let mut export_png = false;
+        let mut tidy_mindmap = false;
         let frame_count = whiteboard_frame_order(&self.whiteboard).len();
         let has_elements = !self.whiteboard.is_empty();
         ui.horizontal_wrapped(|ui| {
@@ -4105,6 +4155,18 @@ impl EnclaveApp {
                 .clicked()
             {
                 export_png = true;
+            }
+            if ui
+                .add_enabled(
+                    self.whiteboard
+                        .iter()
+                        .any(|element| element.kind == "mm-node"),
+                    egui::Button::new("Tidy"),
+                )
+                .on_hover_text("Align mind-map children")
+                .clicked()
+            {
+                tidy_mindmap = true;
             }
             ui.separator();
             if ui
@@ -4292,24 +4354,38 @@ impl EnclaveApp {
                     self.whiteboard_drag = Some(WhiteboardDrag::Resize { id, handle, origin });
                 } else if let Some(id) = hit.clone() {
                     self.whiteboard_selected = Some(id.clone());
-                    let captured = self
+                    let captured = if let Some(frame) = self
                         .whiteboard
                         .iter()
                         .find(|element| element.id == id && element.kind == "frame")
-                        .map(|frame| {
-                            self.whiteboard
-                                .iter()
-                                .filter(|other| {
-                                    other.id != frame.id
-                                        && other.kind != "frame"
-                                        && whiteboard_center_inside(other, frame)
-                                })
-                                .map(|other| {
-                                    (other.id.clone(), other.x - frame.x, other.y - frame.y)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    {
+                        self.whiteboard
+                            .iter()
+                            .filter(|other| {
+                                other.id != frame.id
+                                    && other.kind != "frame"
+                                    && whiteboard_center_inside(other, frame)
+                            })
+                            .map(|other| (other.id.clone(), other.x - frame.x, other.y - frame.y))
+                            .collect()
+                    } else if let Some(node) = self
+                        .whiteboard
+                        .iter()
+                        .find(|element| element.id == id && element.kind == "mm-node")
+                    {
+                        mindmap_descendant_ids(&self.whiteboard, &node.id)
+                            .into_iter()
+                            .filter_map(|child_id| {
+                                let child = self
+                                    .whiteboard
+                                    .iter()
+                                    .find(|element| element.id == child_id)?;
+                                Some((child_id, child.x - node.x, child.y - node.y))
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     self.whiteboard_drag = Some(WhiteboardDrag::Element {
                         id,
                         last: point,
@@ -4331,25 +4407,25 @@ impl EnclaveApp {
                         }
                         WhiteboardDrag::Element { id, last, captured } => {
                             let delta = (point - *last) / self.whiteboard_zoom;
-                            let mut frame_position = None;
+                            let mut anchor_position = None;
                             if let Some(element) =
                                 self.whiteboard.iter_mut().find(|element| &element.id == id)
                             {
                                 element.x += delta.x;
                                 element.y += delta.y;
-                                if element.kind == "frame" {
-                                    frame_position = Some((element.x, element.y));
+                                if !captured.is_empty() {
+                                    anchor_position = Some((element.x, element.y));
                                 }
                             }
-                            if let Some((frame_x, frame_y)) = frame_position {
+                            if let Some((anchor_x, anchor_y)) = anchor_position {
                                 for (child_id, offset_x, offset_y) in captured.clone() {
                                     if let Some(child) = self
                                         .whiteboard
                                         .iter_mut()
                                         .find(|element| element.id == child_id)
                                     {
-                                        child.x = frame_x + offset_x;
-                                        child.y = frame_y + offset_y;
+                                        child.x = anchor_x + offset_x;
+                                        child.y = anchor_y + offset_y;
                                     }
                                 }
                             }
@@ -4508,6 +4584,7 @@ impl EnclaveApp {
                 self.whiteboard_zoom = next;
             }
         }
+        let mut add_child: Option<String> = None;
         response.context_menu(|ui| {
             if let Some(id) = hit.clone().or_else(|| self.whiteboard_selected.clone()) {
                 self.whiteboard_selected = Some(id.clone());
@@ -4532,8 +4609,18 @@ impl EnclaveApp {
                     }
                     ui.close();
                 }
+                if kind == "mm-node" {
+                    if ui.button("Add child").clicked() {
+                        add_child = Some(id.clone());
+                        ui.close();
+                    }
+                    if ui.button("Tidy mind map").clicked() {
+                        tidy_mindmap = true;
+                        ui.close();
+                    }
+                }
                 if ui.button("Delete element").clicked() {
-                    self.whiteboard.retain(|element| element.id != id);
+                    remove_whiteboard_element(&mut self.whiteboard, &id);
                     self.whiteboard_selected = None;
                     self.whiteboard_dirty = true;
                     self.whiteboard_last_edit = Some(Instant::now());
@@ -4541,59 +4628,26 @@ impl EnclaveApp {
                 }
             }
         });
+        if let Some(parent_id) = add_child {
+            self.add_mindmap_child(&parent_id);
+        }
 
         let canvas_focused = ui
             .ctx()
             .memory(|memory| memory.focused() == Some(response.id));
-        if canvas_focused
-            && self.whiteboard_edit.is_none()
+        if self.whiteboard_edit.is_none()
+            && self.whiteboard_embed_picker.is_none()
+            && self.whiteboard_tool == "select"
+            && !ui.ctx().egui_wants_keyboard_input()
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
         {
             if let Some(parent_id) = self.whiteboard_selected.clone() {
-                let parent = self
+                let is_mindmap = self
                     .whiteboard
                     .iter()
-                    .find(|element| element.id == parent_id && element.kind == "mm-node")
-                    .cloned();
-                if let Some(parent) = parent {
-                    let siblings: Vec<&WhiteboardElement> = self
-                        .whiteboard
-                        .iter()
-                        .filter(|element| {
-                            element.kind == "mm-node"
-                                && element
-                                    .extra
-                                    .get("parentId")
-                                    .and_then(serde_json::Value::as_str)
-                                    == Some(parent.id.as_str())
-                        })
-                        .collect();
-                    let (x, y) = mindmap_child_position(&parent, &siblings);
-                    let mut extra = serde_json::Map::new();
-                    extra.insert(
-                        "parentId".to_owned(),
-                        serde_json::Value::String(parent.id.clone()),
-                    );
-                    let element = WhiteboardElement {
-                        id: whiteboard_id(),
-                        kind: "mm-node".to_owned(),
-                        x,
-                        y,
-                        w: 140.0,
-                        h: 44.0,
-                        text: "Idea".to_owned(),
-                        extra,
-                    };
-                    let id = element.id.clone();
-                    self.whiteboard.push(element);
-                    self.whiteboard_selected = Some(id.clone());
-                    self.whiteboard_edit = Some(WhiteboardEdit {
-                        id,
-                        text: "Idea".to_owned(),
-                    });
-                    self.whiteboard_edit_focus = true;
-                    self.whiteboard_dirty = true;
-                    self.whiteboard_last_edit = Some(Instant::now());
+                    .any(|element| element.id == parent_id && element.kind == "mm-node");
+                if is_mindmap {
+                    self.add_mindmap_child(&parent_id);
                 }
             }
         }
@@ -4625,7 +4679,7 @@ impl EnclaveApp {
         }
         if delete {
             if let Some(id) = self.whiteboard_selected.take() {
-                self.whiteboard.retain(|element| element.id != id);
+                remove_whiteboard_element(&mut self.whiteboard, &id);
                 self.whiteboard_dirty = true;
                 self.whiteboard_last_edit = Some(Instant::now());
             }
@@ -4656,6 +4710,11 @@ impl EnclaveApp {
                 self.whiteboard_edit = Some(WhiteboardEdit { id, text });
                 self.whiteboard_edit_focus = true;
             }
+            self.whiteboard_dirty = true;
+            self.whiteboard_last_edit = Some(Instant::now());
+        }
+        if tidy_mindmap && align_mindmap(&mut self.whiteboard, self.whiteboard_selected.as_deref())
+        {
             self.whiteboard_dirty = true;
             self.whiteboard_last_edit = Some(Instant::now());
         }
@@ -9064,6 +9123,194 @@ fn paint_whiteboard_handles(
     }
 }
 
+fn whiteboard_parent_id(element: &WhiteboardElement) -> Option<&str> {
+    element
+        .extra
+        .get("parentId")
+        .and_then(serde_json::Value::as_str)
+}
+
+fn mindmap_descendant_ids(elements: &[WhiteboardElement], root_id: &str) -> Vec<String> {
+    let mut descendants = Vec::new();
+    let mut frontier = vec![root_id.to_owned()];
+    while let Some(parent_id) = frontier.pop() {
+        for element in elements {
+            if element.kind != "mm-node"
+                || element.id == root_id
+                || whiteboard_parent_id(element) != Some(parent_id.as_str())
+                || descendants.iter().any(|id| id == &element.id)
+            {
+                continue;
+            }
+            descendants.push(element.id.clone());
+            frontier.push(element.id.clone());
+        }
+    }
+    descendants
+}
+
+fn remove_whiteboard_element(elements: &mut Vec<WhiteboardElement>, id: &str) {
+    let mut remove = vec![id.to_owned()];
+    if elements
+        .iter()
+        .any(|element| element.id == id && element.kind == "mm-node")
+    {
+        remove.extend(mindmap_descendant_ids(elements, id));
+    }
+    elements.retain(|element| !remove.iter().any(|removed| removed == &element.id));
+}
+
+fn mindmap_children_indices(elements: &[WhiteboardElement], parent_id: &str) -> Vec<usize> {
+    let mut children: Vec<usize> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, element)| {
+            element.kind == "mm-node"
+                && whiteboard_parent_id(element) == Some(parent_id)
+                && element.id != parent_id
+        })
+        .map(|(index, _)| index)
+        .collect();
+    children.sort_by(|&left, &right| {
+        elements[left]
+            .y
+            .total_cmp(&elements[right].y)
+            .then_with(|| elements[left].x.total_cmp(&elements[right].x))
+    });
+    children
+}
+
+fn mindmap_subtree_height(
+    elements: &[WhiteboardElement],
+    node_index: usize,
+    path: &mut Vec<usize>,
+) -> f32 {
+    if path.contains(&node_index) {
+        return elements[node_index].h;
+    }
+    path.push(node_index);
+    let children = mindmap_children_indices(elements, &elements[node_index].id);
+    let height = if children.is_empty() {
+        elements[node_index].h
+    } else {
+        let mut total = 0.0;
+        for &child in &children {
+            total += mindmap_subtree_height(elements, child, path);
+        }
+        total += 24.0 * (children.len() - 1) as f32;
+        total.max(elements[node_index].h)
+    };
+    path.pop();
+    height
+}
+
+fn layout_mindmap_tree(
+    elements: &mut [WhiteboardElement],
+    node_index: usize,
+    visited: &mut Vec<usize>,
+) -> f32 {
+    if visited.contains(&node_index) {
+        return elements[node_index].h;
+    }
+    visited.push(node_index);
+    let children = mindmap_children_indices(elements, &elements[node_index].id.clone());
+    if children.is_empty() {
+        visited.pop();
+        return elements[node_index].h;
+    }
+    let heights: Vec<f32> = children
+        .iter()
+        .map(|&child| mindmap_subtree_height(elements, child, &mut Vec::new()))
+        .collect();
+    let total = heights.iter().sum::<f32>() + 24.0 * (children.len().saturating_sub(1)) as f32;
+    let parent_x = elements[node_index].x;
+    let parent_y = elements[node_index].y;
+    let parent_w = elements[node_index].w;
+    let parent_h = elements[node_index].h;
+    let child_x = parent_x + parent_w + 24.0;
+    let mut cursor_y = parent_y + (parent_h - total) * 0.5;
+    for (&child, &height) in children.iter().zip(heights.iter()) {
+        if child != node_index {
+            elements[child].x = child_x;
+            elements[child].y = cursor_y;
+            layout_mindmap_tree(elements, child, visited);
+        }
+        cursor_y += height + 24.0;
+    }
+    visited.pop();
+    total.max(parent_h)
+}
+
+fn mindmap_root_index(elements: &[WhiteboardElement], start: usize) -> usize {
+    let mut root = start;
+    let mut seen = vec![start];
+    for _ in 0..64 {
+        let Some(parent_id) = whiteboard_parent_id(&elements[root]) else {
+            break;
+        };
+        let Some(parent) = elements
+            .iter()
+            .position(|element| element.id == parent_id && element.kind == "mm-node")
+        else {
+            break;
+        };
+        if seen.contains(&parent) {
+            break;
+        }
+        seen.push(parent);
+        root = parent;
+    }
+    root
+}
+
+fn align_mindmap(elements: &mut [WhiteboardElement], selected: Option<&str>) -> bool {
+    let selected_index = selected.and_then(|id| {
+        elements
+            .iter()
+            .position(|element| element.id == id && element.kind == "mm-node")
+    });
+    let roots: Vec<usize> = if let Some(index) = selected_index {
+        vec![mindmap_root_index(elements, index)]
+    } else {
+        elements
+            .iter()
+            .enumerate()
+            .filter(|(_, element)| {
+                element.kind == "mm-node"
+                    && whiteboard_parent_id(element).is_none_or(|parent_id| {
+                        !elements
+                            .iter()
+                            .any(|parent| parent.id == parent_id && parent.kind == "mm-node")
+                    })
+            })
+            .map(|(index, _)| index)
+            .collect()
+    };
+    if roots.is_empty() {
+        return false;
+    }
+    let before: Vec<(String, f32, f32)> = elements
+        .iter()
+        .filter(|element| element.kind == "mm-node")
+        .map(|element| (element.id.clone(), element.x, element.y))
+        .collect();
+    let mut visited = Vec::new();
+    for root in roots {
+        layout_mindmap_tree(elements, root, &mut visited);
+    }
+    elements
+        .iter()
+        .filter(|element| element.kind == "mm-node")
+        .any(|element| {
+            before
+                .iter()
+                .find(|(id, _, _)| id == &element.id)
+                .is_some_and(|(_, x, y)| {
+                    (x - element.x).abs() > 0.001 || (y - element.y).abs() > 0.001
+                })
+        })
+}
+
 fn mindmap_child_position(
     parent: &WhiteboardElement,
     siblings: &[&WhiteboardElement],
@@ -9249,10 +9496,20 @@ fn paint_whiteboard_scene(
         };
         let parent_rect = whiteboard_rect(parent, origin, pan, zoom);
         let child_rect = whiteboard_rect(element, origin, pan, zoom);
-        painter.line_segment(
-            [parent_rect.right_center(), child_rect.left_center()],
+        let start = parent_rect.right_center();
+        let end = child_rect.left_center();
+        let bend = ((end.x - start.x).abs() * 0.5).max(18.0 * zoom);
+        painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+            [
+                start,
+                egui::pos2(start.x + bend, start.y),
+                egui::pos2(end.x - bend, end.y),
+                end,
+            ],
+            false,
+            egui::Color32::TRANSPARENT,
             egui::Stroke::new(1.5, ui.muted().gamma_multiply(0.7)),
-        );
+        ));
     }
     for element in elements {
         let element_rect = whiteboard_rect(element, origin, pan, zoom);
@@ -12104,6 +12361,77 @@ mod tests {
                 egui::pos2(100.0, 160.0)
             ))
         );
+    }
+
+    #[test]
+    fn mindmap_subtree_delete_drag_helpers_and_tidy_layout() {
+        let node = |id: &str, x: f32, y: f32, parent: Option<&str>| {
+            let mut extra = serde_json::Map::new();
+            if let Some(parent) = parent {
+                extra.insert(
+                    "parentId".to_owned(),
+                    serde_json::Value::String(parent.to_owned()),
+                );
+            }
+            WhiteboardElement {
+                id: id.to_owned(),
+                kind: "mm-node".to_owned(),
+                x,
+                y,
+                w: 140.0,
+                h: 44.0,
+                text: id.to_owned(),
+                extra,
+            }
+        };
+        let mut nodes = vec![
+            node("root", 0.0, 0.0, None),
+            node("other", 1000.0, 50.0, None),
+            node("child1", 300.0, 100.0, Some("root")),
+            node("child2", 300.0, 300.0, Some("root")),
+            node("grandchild", 600.0, 50.0, Some("child1")),
+        ];
+        let mut descendants = mindmap_descendant_ids(&nodes, "root");
+        descendants.sort();
+        assert_eq!(descendants, vec!["child1", "child2", "grandchild"]);
+
+        assert!(align_mindmap(&mut nodes, Some("root")));
+        let by_id = |nodes: &[WhiteboardElement], id: &str| {
+            nodes
+                .iter()
+                .find(|element| element.id == id)
+                .expect("node")
+                .clone()
+        };
+        let child1 = by_id(&nodes, "child1");
+        let child2 = by_id(&nodes, "child2");
+        let grandchild = by_id(&nodes, "grandchild");
+        let other = by_id(&nodes, "other");
+        assert_eq!((child1.x, child1.y), (164.0, -34.0));
+        assert_eq!((child2.x, child2.y), (164.0, 34.0));
+        assert_eq!((grandchild.x, grandchild.y), (328.0, -34.0));
+        assert_eq!((other.x, other.y), (1000.0, 50.0));
+        assert!(!align_mindmap(&mut nodes, Some("root")));
+
+        let child2_index = nodes
+            .iter()
+            .position(|element| element.id == "child2")
+            .unwrap();
+        nodes[child2_index].x += 80.0;
+        assert!(align_mindmap(&mut nodes, Some("child2")));
+        assert_eq!(by_id(&nodes, "child2").x, 164.0);
+
+        let mut copy = nodes.clone();
+        remove_whiteboard_element(&mut copy, "child1");
+        assert!(!copy.iter().any(|element| element.id == "child1"));
+        assert!(!copy.iter().any(|element| element.id == "grandchild"));
+        assert!(copy.iter().any(|element| element.id == "child2"));
+        assert!(copy.iter().any(|element| element.id == "root"));
+        let mut root_copy = nodes.clone();
+        remove_whiteboard_element(&mut root_copy, "root");
+        assert!(!root_copy.iter().any(|element| element.id == "root"));
+        assert!(!root_copy.iter().any(|element| element.id == "child2"));
+        assert!(root_copy.iter().any(|element| element.id == "other"));
     }
 
     #[test]

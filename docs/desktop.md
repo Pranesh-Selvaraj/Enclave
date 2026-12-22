@@ -148,8 +148,12 @@ same as the retired app's.
   **+ Frame** creates a titled frame for grouping/presentation order;
   **+ Page** creates an embed card and opens a page picker (double-click the
   card to open that page, or right-click to choose another); **+ Mindmap** adds a
-  node and **Tab** on a selected node adds a connected child, laid out to the
-  right/below its siblings, with edges drawn to the parent.
+  node. With a mind-map node selected, **Tab** (or right-click **Add child**)
+  adds a connected child to the right and below its siblings, with curved
+  parent edges. Dragging a node carries its whole descendant subtree, deleting
+  a node removes its descendants, and **Tidy** arranges the selected tree's
+  children recursively with 24-unit gaps; with no mind-map selected, **Tidy**
+  aligns every mind-map tree. Text edits auto-size node width.
 - **Present:** **Present** opens a full-window presentation of the frames in
   top-to-bottom, left-to-right order. Each frame is fitted and clipped to its
   bounds with the frame title, slide count and previous/next controls; use
@@ -163,6 +167,7 @@ same as the retired app's.
   pending.
 - **Delete:** select an element and press **Delete**/**Backspace**, use the
   **Delete** toolbar button, or right-click it and choose **Delete element**.
+  Deleting a mind-map node also removes its descendant subtree.
 - **Edit:** double-click an element, press the **Edit** toolbar button, or
   right-click it and choose **Edit text**. Sticky note height grows to fit its
   text. The toolbar shows the current zoom and the page header reflects
@@ -172,8 +177,6 @@ same as the retired app's.
   close. The canvas starts on **Paper** for each page; the whiteboard content is
   retained.
 
-Mind-map child dragging/alignment is not implemented yet
-([#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238)).
 
 ## Split view
 
