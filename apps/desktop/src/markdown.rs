@@ -151,6 +151,20 @@ fn write_block(node: &ProseMirrorNode, depth: usize, out: &mut String) {
             });
             out.push_str("]]\n\n");
         }
+        "video" => {
+            let url = attr_text(node, "url");
+            let title = attr_text(node, "title");
+            let label = if title.trim().is_empty() {
+                "▶ Video".to_owned()
+            } else {
+                format!("▶ {}", title.trim().replace(['[', ']'], ""))
+            };
+            out.push('[');
+            out.push_str(&label);
+            out.push_str("](");
+            out.push_str(&url);
+            out.push_str(")\n\n");
+        }
         "bookmark" => {
             let url = attr_text(node, "url");
             let title = attr_text(node, "title");
@@ -489,6 +503,22 @@ fn write_html_block(node: &ProseMirrorNode, out: &mut String) {
             out.push_str("<p class=\"page-embed\">[[");
             out.push_str(&html_escape(title));
             out.push_str("]]</p>\n");
+        }
+        "video" => {
+            let url = attr_text(node, "url");
+            let title = attr_text(node, "title");
+            let label = if title.trim().is_empty() {
+                "Video".to_owned()
+            } else {
+                title.trim().to_owned()
+            };
+            out.push_str("<figure class=\"video\">");
+            if let Some(href) = safe_html_url(&url) {
+                out.push_str(&format!("<a href=\"{href}\">▶ {}</a>", html_escape(&label)));
+            } else {
+                out.push_str(&format!("▶ {}", html_escape(&label)));
+            }
+            out.push_str("</figure>\n");
         }
         "bookmark" => {
             let url = attr_text(node, "url");
@@ -1676,6 +1706,29 @@ mod tests {
         assert_eq!(mixed.content.len(), 2);
         assert_eq!(mixed.content[0].node_type, "bulletList");
         assert_eq!(mixed.content[1].node_type, "orderedList");
+    }
+
+    #[test]
+    fn video_links_export_to_markdown_and_safe_html() {
+        let doc = ProseMirrorDoc::from_json_str(
+            r#"{"type":"doc","content":[
+                {"type":"video","attrs":{"url":"https://youtu.be/abc","title":"Talk [1]"}},
+                {"type":"video","attrs":{"url":"javascript:alert(1)","title":"Bad"}}
+            ]}"#,
+        )
+        .expect("video nodes");
+        let markdown = to_markdown(&doc);
+        assert!(markdown.contains("[▶ Talk 1](https://youtu.be/abc)"));
+        assert!(
+            markdown.contains("[▶ Bad](javascript:alert(1))"),
+            "markdown is literal text"
+        );
+        let html = to_html(&doc, "Videos");
+        assert!(html.contains(
+            "<figure class=\"video\"><a href=\"https://youtu.be/abc\">▶ Talk [1]</a></figure>"
+        ));
+        assert!(html.contains("<figure class=\"video\">▶ Bad</figure>"));
+        assert!(!html.contains("javascript:"));
     }
 
     #[test]
