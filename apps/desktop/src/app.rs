@@ -164,6 +164,7 @@ pub struct EnclaveApp {
     backlinks_title: String,
     outline_open: bool,
     page_icon: String,
+    icon_search: String,
     page_cover: String,
     meta_open: bool,
     whiteboard_mode: bool,
@@ -359,6 +360,7 @@ impl EnclaveApp {
             backlinks_title: String::new(),
             outline_open: true,
             page_icon: String::new(),
+            icon_search: String::new(),
             page_cover: String::new(),
             meta_open: false,
             whiteboard_mode: false,
@@ -5891,24 +5893,48 @@ impl EnclaveApp {
                         .color(ui.muted()),
                     );
                 } else {
-                    ui.horizontal_wrapped(|ui| {
-                        for icon in PAGE_ICONS {
-                            if ui
-                                .selectable_label(
-                                    self.page_icon == icon,
-                                    egui::RichText::new(icon).size(18.0),
-                                )
-                                .clicked()
-                            {
-                                let cover = if self.page_cover.is_empty() {
-                                    None
-                                } else {
-                                    Some(self.page_cover.clone())
-                                };
-                                self.set_page_meta(&id, Some(icon.to_owned()), cover);
-                            }
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Search").size(11.0).color(ui.muted()));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.icon_search)
+                                .hint_text("work, idea, check, travel…")
+                                .desired_width(210.0),
+                        );
+                        if !self.icon_search.is_empty() && ui.small_button("Clear").clicked() {
+                            self.icon_search.clear();
                         }
                     });
+                    let matches = filter_emojis(&self.icon_search, 80);
+                    egui::ScrollArea::vertical()
+                        .id_salt("emoji-results")
+                        .max_height(150.0)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if matches.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new("No emoji matches.")
+                                            .size(11.0)
+                                            .color(ui.muted()),
+                                    );
+                                }
+                                for icon in matches {
+                                    if ui
+                                        .selectable_label(
+                                            self.page_icon == icon,
+                                            egui::RichText::new(icon).size(18.0),
+                                        )
+                                        .clicked()
+                                    {
+                                        let cover = if self.page_cover.is_empty() {
+                                            None
+                                        } else {
+                                            Some(self.page_cover.clone())
+                                        };
+                                        self.set_page_meta(&id, Some(icon.to_owned()), cover);
+                                    }
+                                }
+                            });
+                        });
                 }
                 if !self.page_icon.is_empty() && ui.small_button("Remove icon").clicked() {
                     let cover = if self.page_cover.is_empty() {
@@ -7596,6 +7622,9 @@ impl EnclaveApp {
                 .on_hover_text("Page icon & cover")
                 .clicked()
             {
+                if !self.meta_open {
+                    self.icon_search.clear();
+                }
                 self.meta_open = !self.meta_open;
             }
             let title_width = (ui.available_width() - 160.0).max(60.0);
@@ -10627,9 +10656,155 @@ const CODE_LANGUAGES: [&str; 19] = [
     "toml",
 ];
 
-const PAGE_ICONS: [&str; 16] = [
-    "📄", "📝", "✅", "💡", "🎯", "📚", "🧠", "🔥", "⭐", "📌", "🗂", "🧭", "☀", "🌱", "🎨", "🔒",
+/// Searchable page-emoji catalog: (emoji, space-separated keywords). The
+/// retired app's sixteen presets come first so an empty search shows them.
+const EMOJI_CATALOG: &[(&str, &str)] = &[
+    ("📄", "page document note file"),
+    ("📝", "memo writing note edit"),
+    ("✅", "check done task complete"),
+    ("💡", "idea light bulb tip insight"),
+    ("🎯", "target goal focus aim"),
+    ("📚", "books reading study library"),
+    ("🧠", "brain think smart idea"),
+    ("🔥", "fire hot streak trending"),
+    ("⭐", "star favorite important"),
+    ("📌", "pin pinned keep"),
+    ("🗂", "files folder organize archive"),
+    ("🧭", "compass travel plan direction"),
+    ("☀", "sun morning weather light"),
+    ("🌱", "plant grow nature seed"),
+    ("🎨", "palette art design paint"),
+    ("🔒", "lock private secure security"),
+    ("📁", "folder directory"),
+    ("📂", "folder open"),
+    ("📅", "calendar date schedule"),
+    ("🗓", "calendar plan schedule"),
+    ("⏰", "alarm clock time reminder"),
+    ("⏳", "hourglass wait pending"),
+    ("🕐", "clock time hour"),
+    ("🏠", "home house"),
+    ("🏢", "office work building"),
+    ("💼", "briefcase work job"),
+    ("💻", "laptop computer code dev"),
+    ("⌨", "keyboard code typing"),
+    ("📱", "phone mobile device"),
+    ("📷", "camera photo picture"),
+    ("🎥", "video movie film camera"),
+    ("🎬", "clapper film movie"),
+    ("🎵", "music note audio song"),
+    ("🎧", "headphones audio music"),
+    ("🎤", "microphone podcast voice"),
+    ("📖", "book read open"),
+    ("📓", "notebook journal notes"),
+    ("📒", "ledger notes bookkeeping"),
+    ("📕", "book closed reading"),
+    ("✏", "pencil write edit draft"),
+    ("🖊", "pen write sign"),
+    ("📏", "ruler measure length"),
+    ("📐", "triangle math geometry"),
+    ("🔍", "search magnify find"),
+    ("🔗", "link chain url"),
+    ("🧩", "puzzle piece integration"),
+    ("⚙", "gear settings config"),
+    ("🛠", "tools build fix"),
+    ("🔧", "wrench fix tool"),
+    ("🧪", "test experiment lab"),
+    ("🔬", "microscope research science"),
+    ("🧬", "dna science biology"),
+    ("🚀", "rocket launch ship release"),
+    ("✈", "plane travel flight trip"),
+    ("🚗", "car drive trip"),
+    ("🚲", "bike cycle ride"),
+    ("🗺", "map travel route"),
+    ("🏔", "mountain travel hike"),
+    ("🌍", "globe world earth"),
+    ("🌙", "moon night sleep"),
+    ("☁", "cloud weather sky"),
+    ("🌧", "rain weather"),
+    ("❄", "snow winter cold"),
+    ("🌸", "flower spring blossom"),
+    ("🌻", "sunflower summer"),
+    ("🍀", "clover luck"),
+    ("🍎", "apple food fruit"),
+    ("☕", "coffee cafe drink"),
+    ("🍵", "tea drink"),
+    ("🍕", "pizza food lunch"),
+    ("🍰", "cake dessert birthday"),
+    ("💰", "money finance budget"),
+    ("💳", "card payment credit"),
+    ("📈", "chart up growth increase"),
+    ("📉", "chart down decline"),
+    ("📊", "chart stats bar report"),
+    ("🧾", "receipt invoice bill"),
+    ("🛒", "cart shop buy"),
+    ("🎁", "gift present reward"),
+    ("🎉", "party celebrate tada"),
+    ("🏆", "trophy win award"),
+    ("🥇", "medal first gold"),
+    ("💬", "chat comment message"),
+    ("📣", "announce megaphone"),
+    ("📮", "mail postbox"),
+    ("✉", "email mail letter"),
+    ("📥", "inbox received"),
+    ("📤", "outbox sent"),
+    ("🔔", "bell notification alert"),
+    ("🔕", "bell mute silent"),
+    ("🔐", "key lock security encrypted"),
+    ("🔑", "key access password"),
+    ("🛡", "shield security protect"),
+    ("⚖", "scales legal balance"),
+    ("👥", "people team group users"),
+    ("👤", "person user profile"),
+    ("🙋", "question person help"),
+    ("👀", "eyes watch review"),
+    ("👍", "thumbs up like approve"),
+    ("👎", "thumbs down dislike"),
+    ("❤", "heart love favorite"),
+    ("💙", "blue heart"),
+    ("🧡", "orange heart"),
+    ("💚", "green heart"),
+    ("💜", "purple heart"),
+    ("✨", "sparkles magic special"),
+    ("🔴", "red circle"),
+    ("🟢", "green circle"),
+    ("🔵", "blue circle"),
+    ("🟡", "yellow circle"),
+    ("⚪", "white circle"),
+    ("⚫", "black circle"),
+    ("🧭", "compass explore"),
+    ("📎", "paperclip attachment clip"),
+    ("🔖", "bookmark tag"),
+    ("🏷", "label tag price"),
+    ("🧹", "broom clean sweep"),
+    ("🗑", "trash delete bin"),
+    ("♻", "recycle reuse"),
+    ("⚡", "lightning fast energy"),
+    ("❓", "question help unknown"),
+    ("❗", "exclamation important warning"),
+    ("⚠", "warning caution"),
+    ("🛑", "stop halt"),
+    ("🔮", "crystal ball future idea"),
+    ("🧭", "compass navigation"),
 ];
+
+/// Filter the emoji catalog by keywords or an exact emoji, case-insensitively.
+fn filter_emojis(query: &str, limit: usize) -> Vec<&'static str> {
+    let trimmed = query.trim();
+    let needle = trimmed.to_lowercase();
+    let mut out: Vec<&'static str> = Vec::new();
+    for (emoji, keywords) in EMOJI_CATALOG {
+        if out.contains(emoji) {
+            continue;
+        }
+        if needle.is_empty() || *emoji == trimmed || keywords.to_lowercase().contains(&needle) {
+            out.push(emoji);
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out
+}
 
 const COVERS: [(&str, egui::Color32, egui::Color32); 6] = [
     (
@@ -15768,6 +15943,27 @@ mod tests {
         assert_eq!(editor.selection().head, 16);
         assert!(editor.undo());
         assert_eq!(editor.doc().content[0].inline_text(), "See [[proj");
+    }
+
+    #[test]
+    fn emoji_catalog_finds_presets_and_keywords() {
+        let all = filter_emojis("", 1000);
+        assert!(
+            all.len() >= 100,
+            "catalog has enough entries: {}",
+            all.len()
+        );
+        for preset in ["📄", "📝", "✅", "💡", "🎯", "📚", "🧠", "🔥", "📌", "🔒"]
+        {
+            assert!(all.contains(&preset), "missing preset {preset}");
+        }
+        assert!(filter_emojis("idea", 10).contains(&"💡"));
+        assert!(filter_emojis("  CHECK ", 10).contains(&"✅"));
+        assert!(filter_emojis("travel", 100).contains(&"✈"));
+        assert!(filter_emojis("💡", 10) == vec!["💡"]);
+        assert!(filter_emojis("zzzz-no-such-emoji", 10).is_empty());
+        assert_eq!(filter_emojis("", 5).len(), 5);
+        assert_eq!(filter_emojis("", 1000).len(), all.len());
     }
 
     #[test]
