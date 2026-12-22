@@ -50,23 +50,41 @@ object NotesPrefs {
     @Volatile
     private var cachedSort: NotesSort? = null
 
-    /** The last known choice, for a first frame that is already correct. */
+    /** The last known root (All pages) choice, for a first frame that is already correct. */
     val layoutNow: NotesLayout get() = cachedLayout ?: NotesLayout.CARDS
 
     val sortNow: NotesSort get() = cachedSort ?: NotesSort.UPDATED
 
-    fun loadLayout(): NotesLayout = NotesLayout.fromId(read(LAYOUT_KEY)).also { cachedLayout = it }
+    /**
+     * Each folder remembers its own layout and sort, keyed beside the global
+     * default inside the vault's settings table. `null` is the "All pages"
+     * root, which keeps the original unsuffixed keys so existing vaults keep
+     * their choice.
+     */
+    internal fun layoutKey(folderId: String?): String =
+        if (folderId == null) LAYOUT_KEY else "$LAYOUT_KEY.$folderId"
 
-    fun saveLayout(layout: NotesLayout) {
-        cachedLayout = layout
-        write(LAYOUT_KEY, layout.id)
+    internal fun sortKey(folderId: String?): String =
+        if (folderId == null) SORT_KEY else "$SORT_KEY.$folderId"
+
+    fun loadLayout(folderId: String? = null): NotesLayout =
+        NotesLayout.fromId(read(layoutKey(folderId))).also {
+            if (folderId == null) cachedLayout = it
+        }
+
+    fun saveLayout(layout: NotesLayout, folderId: String? = null) {
+        if (folderId == null) cachedLayout = layout
+        write(layoutKey(folderId), layout.id)
     }
 
-    fun loadSort(): NotesSort = NotesSort.fromId(read(SORT_KEY)).also { cachedSort = it }
+    fun loadSort(folderId: String? = null): NotesSort =
+        NotesSort.fromId(read(sortKey(folderId))).also {
+            if (folderId == null) cachedSort = it
+        }
 
-    fun saveSort(sort: NotesSort) {
-        cachedSort = sort
-        write(SORT_KEY, sort.id)
+    fun saveSort(sort: NotesSort, folderId: String? = null) {
+        if (folderId == null) cachedSort = sort
+        write(sortKey(folderId), sort.id)
     }
 
     private fun read(key: String): String? = runCatching { Core.ffi.getSetting(key) }.getOrNull()
