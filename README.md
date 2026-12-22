@@ -39,7 +39,7 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **85 core tests · 130 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
+| **85 core tests · 131 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
@@ -109,7 +109,7 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 ### Notes and knowledge
 
 - Notes with headings, rich text, lists, tasks, quotes, callouts, toggles, code, tables, bookmarks, video links, page embeds, PNG/JPEG/GIF/WebP images and links.
-- Folders, tags, favourites, search, trash and archive. (The desktop has folders, tags, favourites, sidebar views, a command palette and a trash view with restore; Android has its own layouts, templates and a Trash screen with restore and confirmed permanent delete.)
+- Folders, tags, favourites, search, trash and archive. (The desktop has a nested folder tree with create/rename/move/delete, tags, favourites, sidebar views, a command palette and a trash view with restore; Android has its own layouts, nested folders, templates and a Trash screen with restore and confirmed permanent delete.)
 - Page links, backlinks and a table of contents. A **Page link** picker (slash menu and Insert block grid) inserts `[[Title]]` links that resolve in the backlinks rail; typing `[[` in a paragraph opens an inline page picker that completes the link. `@` mentions are planned.
 - Android layouts (List, Gallery, Cards, Icons), sorting and one-handed search; user-created templates on both apps (stored device-locally in the vault).
 - Desktop sidebar, split view, graph view and command palette.

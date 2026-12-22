@@ -718,14 +718,64 @@ impl EnclaveCore {
     }
 
     pub fn create_folder(&self, name: &str) -> CoreResult<Folder> {
+        self.create_folder_in(name, None)
+    }
+
+    /// Create a folder, optionally nested under an existing parent folder.
+    pub fn create_folder_in(&self, name: &str, parent_id: Option<&str>) -> CoreResult<Folder> {
         self.with_db(|db| {
+            if let Some(parent_id) = parent_id {
+                let exists = core_db::query_folders(db)
+                    .map_err(db_err)?
+                    .iter()
+                    .any(|folder| folder.id == parent_id);
+                if !exists {
+                    return Err(CoreError::InvalidInput("Parent folder not found".into()));
+                }
+            }
             let folder = Folder {
                 id: uuid::Uuid::new_v4().to_string(),
                 name: name.to_string(),
                 created_at: core_db::now_rfc3339(),
+                parent_id: parent_id.map(str::to_owned),
             };
             core_db::insert_folder(db, &folder).map_err(db_err)?;
             Ok(folder)
+        })
+    }
+
+    /// Move a folder under another folder (`parent_id` None = top level).
+    /// Refuses missing folders, self-parenting and cycles.
+    pub fn move_folder(&self, id: &str, parent_id: Option<&str>) -> CoreResult<()> {
+        self.with_db(|db| {
+            let folders = core_db::query_folders(db).map_err(db_err)?;
+            if !folders.iter().any(|folder| folder.id == id) {
+                return Err(CoreError::InvalidInput("Folder not found".into()));
+            }
+            if let Some(parent_id) = parent_id {
+                if parent_id == id {
+                    return Err(CoreError::InvalidInput(
+                        "A folder cannot be moved into itself".into(),
+                    ));
+                }
+                if !folders.iter().any(|folder| folder.id == parent_id) {
+                    return Err(CoreError::InvalidInput("Parent folder not found".into()));
+                }
+                let mut cursor = Some(parent_id);
+                while let Some(current) = cursor {
+                    if current == id {
+                        return Err(CoreError::InvalidInput(
+                            "A folder cannot be moved into its own subfolder".into(),
+                        ));
+                    }
+                    cursor = folders
+                        .iter()
+                        .find(|folder| folder.id == current)
+                        .and_then(|folder| folder.parent_id.as_deref());
+                }
+            }
+            core_db::move_folder(db, id, parent_id).map_err(db_err)?;
+            Ok(())
         })
     }
 
@@ -1929,9 +1979,63 @@ mod tests {
         core.restore_document(&doc.id).unwrap();
         assert_eq!(core.list_archived_documents().unwrap().len(), 0);
 
-        // Deleting a folder keeps its pages.
+        // Nested folders: create a child, move a grandchild, refuse cycles and
+        // promote children when the parent is deleted.
+        let child = core.create_folder_in("2026", Some(&folder.id)).unwrap();
+        assert_eq!(child.parent_id.as_deref(), Some(folder.id.as_str()));
+        let grandchild = core.create_folder("Q4").unwrap();
+        core.move_folder(&grandchild.id, Some(&child.id)).unwrap();
+        assert_eq!(
+            core.list_folders()
+                .unwrap()
+                .into_iter()
+                .find(|f| f.id == grandchild.id)
+                .unwrap()
+                .parent_id
+                .as_deref(),
+            Some(child.id.as_str())
+        );
+        assert!(core.move_folder(&folder.id, Some(&grandchild.id)).is_err());
+        assert!(core.move_folder(&folder.id, Some(&folder.id)).is_err());
+        assert!(core
+            .create_folder_in("Orphan", Some("missing-parent"))
+            .is_err());
+        assert!(core.move_folder("missing-folder", None).is_err());
+
+        core.move_folder(&grandchild.id, None).unwrap();
+        assert_eq!(
+            core.list_folders()
+                .unwrap()
+                .into_iter()
+                .find(|f| f.id == grandchild.id)
+                .unwrap()
+                .parent_id,
+            None
+        );
+        core.move_folder(&grandchild.id, Some(&child.id)).unwrap();
+
+        // Deleting a folder keeps its pages and promotes child folders.
         core.delete_folder(&folder.id).unwrap();
         assert_eq!(core.get_document(&doc.id).unwrap().folder_id, None);
+        let remaining = core.list_folders().unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(
+            remaining
+                .iter()
+                .find(|f| f.id == child.id)
+                .unwrap()
+                .parent_id,
+            None
+        );
+        assert_eq!(
+            remaining
+                .iter()
+                .find(|f| f.id == grandchild.id)
+                .unwrap()
+                .parent_id
+                .as_deref(),
+            Some(child.id.as_str())
+        );
     }
 
     #[test]

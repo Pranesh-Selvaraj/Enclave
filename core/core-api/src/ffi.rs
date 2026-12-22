@@ -106,6 +106,7 @@ pub struct Folder {
     pub id: String,
     pub name: String,
     pub created_at: String,
+    pub parent_id: Option<String>,
 }
 
 impl From<CoreFolder> for Folder {
@@ -114,6 +115,7 @@ impl From<CoreFolder> for Folder {
             id: f.id,
             name: f.name,
             created_at: f.created_at,
+            parent_id: f.parent_id,
         }
     }
 }
@@ -585,8 +587,25 @@ impl FfiCore {
         Ok(self.core.create_folder(&name)?.into())
     }
 
+    /// Create a folder nested under `parent_id` (None = top level).
+    pub fn create_folder_in(
+        &self,
+        name: String,
+        parent_id: Option<String>,
+    ) -> Result<Folder, EnclaveError> {
+        Ok(self
+            .core
+            .create_folder_in(&name, parent_id.as_deref())?
+            .into())
+    }
+
     pub fn rename_folder(&self, id: String, name: String) -> Result<(), EnclaveError> {
         Ok(self.core.rename_folder(&id, &name)?)
+    }
+
+    /// Move a folder under `parent_id` (None = top level); cycles are refused.
+    pub fn move_folder(&self, id: String, parent_id: Option<String>) -> Result<(), EnclaveError> {
+        Ok(self.core.move_folder(&id, parent_id.as_deref())?)
     }
 
     pub fn delete_folder(&self, id: String) -> Result<(), EnclaveError> {

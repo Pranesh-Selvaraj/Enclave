@@ -306,6 +306,7 @@ pub struct EnclaveApp {
     tag_input: String,
     new_folder_open: bool,
     new_folder_name: String,
+    new_folder_parent: Option<String>,
     renaming_folder: Option<(String, String)>,
     rename_folder_name: String,
     mnemonic: Option<String>,
@@ -510,6 +511,7 @@ impl EnclaveApp {
             tag_input: String::new(),
             new_folder_open: false,
             new_folder_name: String::new(),
+            new_folder_parent: None,
             renaming_folder: None,
             rename_folder_name: String::new(),
             mnemonic: None,
@@ -863,6 +865,7 @@ impl EnclaveApp {
         self.ai_focus_pending = false;
         self.ai_config.api_key.clear();
         self.new_folder_open = false;
+        self.new_folder_parent = None;
         self.renaming_folder = None;
         self.clear_title_state();
         self.dirty = false;
@@ -1176,11 +1179,21 @@ impl EnclaveApp {
             }
             HomeIntent::NewFolder => {
                 self.new_folder_open = true;
+                self.new_folder_parent = None;
+                self.new_folder_name.clear();
+            }
+            HomeIntent::NewSubfolder(parent_id) => {
+                self.new_folder_open = true;
+                self.new_folder_parent = Some(parent_id);
                 self.new_folder_name.clear();
             }
             HomeIntent::RenameFolderStart { id, name } => {
                 self.renaming_folder = Some((id, name.clone()));
                 self.rename_folder_name = name;
+            }
+            HomeIntent::MoveFolder { id, parent_id } => {
+                self.busy = true;
+                self.worker.send(Command::MoveFolder { id, parent_id });
             }
             HomeIntent::DeleteFolder(id) => {
                 if self.active_folder.as_deref() == Some(id.as_str()) {
@@ -1345,6 +1358,7 @@ impl EnclaveApp {
             PaletteItem::NewNote => self.open_composer(),
             PaletteItem::NewFolder => {
                 self.new_folder_open = true;
+                self.new_folder_parent = None;
                 self.new_folder_name.clear();
             }
             PaletteItem::FindInPage => self.open_find(),
@@ -5501,7 +5515,9 @@ impl EnclaveApp {
                         }
 
                         if self.active_folder.is_none() {
-                            for folder in &self.folders {
+                            let tree = folder_tree_order(&self.folders);
+                            for (folder_index, depth) in tree {
+                                let folder = &self.folders[folder_index];
                                 let count = self
                                     .notes
                                     .iter()
@@ -5511,11 +5527,48 @@ impl EnclaveApp {
                                     .count();
                                 let active =
                                     self.active_folder.as_deref() == Some(folder.id.as_str());
-                                let response = sidebar_folder_row(ui, folder, count, active);
+                                let response = sidebar_folder_row(ui, folder, count, active, depth);
                                 if response.clicked() {
                                     intents.push(HomeIntent::SelectFolder(Some(folder.id.clone())));
                                 }
                                 response.context_menu(|ui| {
+                                    if ui.button("New subfolder…").clicked() {
+                                        intents.push(HomeIntent::NewSubfolder(folder.id.clone()));
+                                    }
+                                    ui.menu_button("Move to", |ui| {
+                                        if folder.parent_id.is_some()
+                                            && ui.button("Top level").clicked()
+                                        {
+                                            intents.push(HomeIntent::MoveFolder {
+                                                id: folder.id.clone(),
+                                                parent_id: None,
+                                            });
+                                        }
+                                        let blocked = folder_descendants(&self.folders, &folder.id);
+                                        for (candidate_index, candidate_depth) in
+                                            folder_tree_order(&self.folders)
+                                        {
+                                            let candidate = &self.folders[candidate_index];
+                                            if candidate.id == folder.id
+                                                || blocked.contains(&candidate.id)
+                                                || folder.parent_id.as_deref()
+                                                    == Some(candidate.id.as_str())
+                                            {
+                                                continue;
+                                            }
+                                            let label = format!(
+                                                "{}{}",
+                                                "  ".repeat(candidate_depth),
+                                                candidate.name
+                                            );
+                                            if ui.button(label).clicked() {
+                                                intents.push(HomeIntent::MoveFolder {
+                                                    id: folder.id.clone(),
+                                                    parent_id: Some(candidate.id.clone()),
+                                                });
+                                            }
+                                        }
+                                    });
                                     if ui.button("Rename…").clicked() {
                                         intents.push(HomeIntent::RenameFolderStart {
                                             id: folder.id.clone(),
@@ -10104,38 +10157,56 @@ impl EnclaveApp {
         if self.new_folder_open {
             let mut create = false;
             let mut cancel = false;
-            egui::Window::new("New folder")
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .collapsible(false)
-                .resizable(false)
-                .show(ui.ctx(), |ui| {
-                    ui.label("Name");
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut self.new_folder_name)
-                            .hint_text("Folder name"),
+            let subfolder_of = self
+                .new_folder_parent
+                .as_ref()
+                .map(|parent_id| folder_path(&self.folders, parent_id));
+            egui::Window::new(if subfolder_of.is_some() {
+                "New subfolder"
+            } else {
+                "New folder"
+            })
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                if let Some(parent) = &subfolder_of {
+                    ui.label(
+                        egui::RichText::new(format!("Inside {parent}"))
+                            .size(11.0)
+                            .color(ui.muted()),
                     );
-                    if response.lost_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                    {
+                }
+                ui.label("Name");
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.new_folder_name).hint_text("Folder name"),
+                );
+                if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    create = true;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Create").clicked() {
                         create = true;
                     }
-                    ui.horizontal(|ui| {
-                        if ui.button("Create").clicked() {
-                            create = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                    });
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
                 });
+            });
             if create && !self.new_folder_name.trim().is_empty() {
                 let name = self.new_folder_name.trim().to_owned();
                 self.new_folder_name.clear();
                 self.new_folder_open = false;
-                self.worker.send(Command::CreateFolder(name));
+                if let Some(parent_id) = self.new_folder_parent.take() {
+                    self.worker
+                        .send(Command::CreateSubfolder { name, parent_id });
+                } else {
+                    self.worker.send(Command::CreateFolder(name));
+                }
             }
             if cancel {
                 self.new_folder_open = false;
+                self.new_folder_parent = None;
                 self.new_folder_name.clear();
             }
         }
@@ -10434,6 +10505,7 @@ impl eframe::App for EnclaveApp {
                         self.new_title.clear();
                     } else if self.new_folder_open {
                         self.new_folder_open = false;
+                        self.new_folder_parent = None;
                         self.new_folder_name.clear();
                     } else if self.renaming_folder.is_some() {
                         self.renaming_folder = None;
@@ -10703,9 +10775,14 @@ enum HomeIntent {
     SelectTag(Option<String>),
     EditTags(String),
     NewFolder,
+    NewSubfolder(String),
     RenameFolderStart {
         id: String,
         name: String,
+    },
+    MoveFolder {
+        id: String,
+        parent_id: Option<String>,
     },
     DeleteFolder(String),
     Move {
@@ -11163,6 +11240,7 @@ fn sidebar_folder_row(
     folder: &FolderSummary,
     count: usize,
     active: bool,
+    depth: usize,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -11177,16 +11255,17 @@ fn sidebar_folder_row(
     };
     let painter = ui.painter();
     painter.rect_filled(rect, egui::CornerRadius::same(8), fill);
+    let indent = depth as f32 * 12.0;
     painter.text(
-        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::pos2(rect.left() + 10.0 + indent, rect.center().y),
         egui::Align2::LEFT_CENTER,
         if active { "▾" } else { "▸" },
         egui::FontId::new(11.0, crate::brand::medium()),
         ui.faint(),
     );
-    let max_chars = (((rect.width() - 70.0) / 6.7).max(6.0)) as usize;
+    let max_chars = (((rect.width() - 70.0 - indent) / 6.7).max(6.0)) as usize;
     painter.text(
-        egui::pos2(rect.left() + 26.0, rect.center().y),
+        egui::pos2(rect.left() + 26.0 + indent, rect.center().y),
         egui::Align2::LEFT_CENTER,
         clip_text(&folder.name, max_chars),
         egui::FontId::new(13.0, crate::brand::medium()),
@@ -11200,6 +11279,119 @@ fn sidebar_folder_row(
         ui.faint(),
     );
     response
+}
+
+/// Depth-first folder ordering (name-sorted per level) with indentation depth.
+/// Unknown parents are treated as roots and cycles are guarded by `seen`.
+fn folder_tree_order(folders: &[FolderSummary]) -> Vec<(usize, usize)> {
+    use std::collections::{HashMap, HashSet};
+    let ids: HashSet<&str> = folders.iter().map(|folder| folder.id.as_str()).collect();
+    let mut children: HashMap<Option<&str>, Vec<usize>> = HashMap::new();
+    for (index, folder) in folders.iter().enumerate() {
+        let parent = folder
+            .parent_id
+            .as_deref()
+            .filter(|parent_id| ids.contains(parent_id));
+        children.entry(parent).or_default().push(index);
+    }
+    for entries in children.values_mut() {
+        entries.sort_by(|a, b| {
+            folders[*a]
+                .name
+                .to_lowercase()
+                .cmp(&folders[*b].name.to_lowercase())
+                .then_with(|| folders[*a].name.cmp(&folders[*b].name))
+        });
+    }
+    fn walk(
+        parent: Option<&str>,
+        depth: usize,
+        folders: &[FolderSummary],
+        children: &HashMap<Option<&str>, Vec<usize>>,
+        seen: &mut HashSet<usize>,
+        out: &mut Vec<(usize, usize)>,
+    ) {
+        let Some(entries) = children.get(&parent) else {
+            return;
+        };
+        for &index in entries {
+            if !seen.insert(index) {
+                continue;
+            }
+            out.push((index, depth));
+            walk(
+                Some(folders[index].id.as_str()),
+                depth + 1,
+                folders,
+                children,
+                seen,
+                out,
+            );
+        }
+    }
+    let mut out = Vec::with_capacity(folders.len());
+    let mut seen = HashSet::new();
+    walk(None, 0, folders, &children, &mut seen, &mut out);
+    for index in 0..folders.len() {
+        if seen.insert(index) {
+            out.push((index, 0));
+            walk(
+                Some(folders[index].id.as_str()),
+                1,
+                folders,
+                &children,
+                &mut seen,
+                &mut out,
+            );
+        }
+    }
+    out
+}
+
+/// All descendants of `root_id`, used to keep folder moves cycle-free in the menu.
+fn folder_descendants(
+    folders: &[FolderSummary],
+    root_id: &str,
+) -> std::collections::HashSet<String> {
+    let mut blocked = std::collections::HashSet::new();
+    blocked.insert(root_id.to_owned());
+    loop {
+        let mut changed = false;
+        for folder in folders {
+            if let Some(parent) = &folder.parent_id {
+                if blocked.contains(parent) && blocked.insert(folder.id.clone()) {
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    blocked
+}
+
+/// Slash-joined path from the top-level ancestor down to `id`.
+fn folder_path(folders: &[FolderSummary], id: &str) -> String {
+    let mut parts = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor = Some(id.to_owned());
+    while let Some(current) = cursor {
+        if !seen.insert(current.clone()) {
+            break;
+        }
+        let Some(folder) = folders.iter().find(|folder| folder.id == current) else {
+            break;
+        };
+        parts.push(folder.name.clone());
+        cursor = folder.parent_id.clone();
+    }
+    parts.reverse();
+    if parts.is_empty() {
+        "Folder".to_owned()
+    } else {
+        parts.join(" / ")
+    }
 }
 
 fn tag_row(ui: &mut egui::Ui, name: &str, count: usize, active: bool) -> egui::Response {
@@ -11962,7 +12154,7 @@ fn note_menu(
             if note.folder_id.as_deref() == Some(folder.id.as_str()) {
                 continue;
             }
-            if ui.button(&folder.name).clicked() {
+            if ui.button(folder_path(folders, &folder.id)).clicked() {
                 *intent = Some(HomeIntent::Move {
                     id: note.id.clone(),
                     folder_id: Some(folder.id.clone()),
@@ -17051,5 +17243,81 @@ mod tests {
         let preview = block_drag_preview(&node);
         assert_eq!(preview.0, "File attachment");
         assert!(preview.1.contains("report.pdf"));
+    }
+
+    #[test]
+    fn folder_tree_helpers_order_nest_and_block_cycles() {
+        let folders = vec![
+            FolderSummary {
+                id: "root".to_owned(),
+                name: "Projects".to_owned(),
+                parent_id: None,
+            },
+            FolderSummary {
+                id: "child-b".to_owned(),
+                name: "beta".to_owned(),
+                parent_id: Some("root".to_owned()),
+            },
+            FolderSummary {
+                id: "child-a".to_owned(),
+                name: "Alpha".to_owned(),
+                parent_id: Some("root".to_owned()),
+            },
+            FolderSummary {
+                id: "grand".to_owned(),
+                name: "2026".to_owned(),
+                parent_id: Some("child-a".to_owned()),
+            },
+            FolderSummary {
+                id: "other".to_owned(),
+                name: "Personal".to_owned(),
+                parent_id: None,
+            },
+        ];
+        let order: Vec<(&str, usize)> = folder_tree_order(&folders)
+            .into_iter()
+            .map(|(index, depth)| (folders[index].id.as_str(), depth))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ("other", 0),
+                ("root", 0),
+                ("child-a", 1),
+                ("grand", 2),
+                ("child-b", 1),
+            ],
+            "children sort by name at each level and stay under their parent"
+        );
+        let descendants = folder_descendants(&folders, "root");
+        assert!(descendants.contains("root"));
+        assert!(descendants.contains("child-a"));
+        assert!(descendants.contains("grand"));
+        assert!(descendants.contains("child-b"));
+        assert!(!descendants.contains("other"));
+        assert_eq!(folder_path(&folders, "grand"), "Projects / Alpha / 2026");
+        assert_eq!(folder_path(&folders, "personal"), "Folder");
+
+        // A broken parent reference or cycle does not loop forever.
+        let cyclic = vec![
+            FolderSummary {
+                id: "a".to_owned(),
+                name: "A".to_owned(),
+                parent_id: Some("b".to_owned()),
+            },
+            FolderSummary {
+                id: "b".to_owned(),
+                name: "B".to_owned(),
+                parent_id: Some("a".to_owned()),
+            },
+            FolderSummary {
+                id: "c".to_owned(),
+                name: "C".to_owned(),
+                parent_id: Some("missing".to_owned()),
+            },
+        ];
+        assert_eq!(folder_tree_order(&cyclic).len(), 3);
+        assert_eq!(folder_path(&cyclic, "c"), "C");
+        assert!(!folder_path(&cyclic, "a").is_empty());
     }
 }

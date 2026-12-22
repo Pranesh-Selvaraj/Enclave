@@ -139,6 +139,7 @@ private enum class HomeSheet { LAYOUT, SORT }
 /** What the folder name dialog is currently editing. */
 private sealed interface FolderDialog {
     data object New : FolderDialog
+    data class NewSubfolder(val parent: Folder) : FolderDialog
     data class Rename(val folder: Folder) : FolderDialog
 }
 
@@ -177,6 +178,7 @@ fun HomeScreen(
     var folderDialog by remember { mutableStateOf<FolderDialog?>(null) }
     var folderName by remember { mutableStateOf("") }
     var folderMenu by remember { mutableStateOf<Folder?>(null) }
+    var folderMove by remember { mutableStateOf<Folder?>(null) }
     var folderToDelete by remember { mutableStateOf<Folder?>(null) }
     var noteMenu by remember { mutableStateOf<Document?>(null) }
     var templates by remember { mutableStateOf<List<UserTemplate>>(emptyList()) }
@@ -248,6 +250,8 @@ fun HomeScreen(
             withContext(Dispatchers.IO) {
                 when (target) {
                     FolderDialog.New -> Core.ffi.createFolder(name)
+                    is FolderDialog.NewSubfolder ->
+                        Core.ffi.createFolderIn(name, target.parent.id)
                     is FolderDialog.Rename -> Core.ffi.renameFolder(target.folder.id, name)
                 }
             }
@@ -260,12 +264,19 @@ fun HomeScreen(
     fun deleteFolder(folder: Folder) {
         scope.launch {
             withContext(Dispatchers.IO) { Core.ffi.deleteFolder(folder.id) }
-            // The core moves the folder's notes to the root (see
-            // core_db::delete_folder), so nothing is lost; reload both lists.
+            // The core moves the folder's notes to the root and promotes child
+            // folders (see core_db::delete_folder), so nothing is lost.
             if (folderFilter == folder.id) folderFilter = null
             folders = withContext(Dispatchers.IO) { Core.ffi.listFolders() }
             documents = withContext(Dispatchers.IO) { Core.ffi.homeNotes() }
             WidgetCacheBridge.requestRefresh()
+        }
+    }
+
+    fun moveFolder(folder: Folder, parentId: String?) {
+        scope.launch {
+            withContext(Dispatchers.IO) { Core.ffi.moveFolder(folder.id, parentId) }
+            folders = withContext(Dispatchers.IO) { Core.ffi.listFolders() }
         }
     }
 
@@ -429,9 +440,9 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 28.dp, top = 18.dp, bottom = 4.dp),
                     )
-                    folders.forEach { folder ->
+                    folderTreeOrder(folders).forEach { (folder, depth) ->
                         DrawerRow(
-                            label = folder.name,
+                            label = if (depth == 0) folder.name else "  ".repeat(depth) + folder.name,
                             icon = Icons.AutoMirrored.Filled.List,
                             selected = folderFilter == folder.id,
                             onClick = {
@@ -529,8 +540,9 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                     ) {
                         item { FolderChip("All", folderFilter == null) { folderFilter = null } }
-                        items(folders, key = { it.id }) { folder ->
-                            FolderChip(folder.name, folderFilter == folder.id) { folderFilter = folder.id }
+                        items(folderTreeOrder(folders), key = { it.first.id }) { (folder, depth) ->
+                            val label = if (depth == 0) folder.name else "– ".repeat(depth) + folder.name
+                            FolderChip(label, folderFilter == folder.id) { folderFilter = folder.id }
                         }
                     }
                 }
@@ -689,10 +701,12 @@ fun HomeScreen(
         FolderNameDialog(
             title = when (dialog) {
                 FolderDialog.New -> "New folder"
+                is FolderDialog.NewSubfolder -> "New subfolder in ${dialog.parent.name}"
                 is FolderDialog.Rename -> "Rename folder"
             },
             confirmLabel = when (dialog) {
                 FolderDialog.New -> "Create"
+                is FolderDialog.NewSubfolder -> "Create"
                 is FolderDialog.Rename -> "Save"
             },
             value = folderName,
@@ -704,18 +718,40 @@ fun HomeScreen(
 
     folderMenu?.let { folder ->
         ActionSheet(
-            title = folder.name,
+            title = folderPath(folders, folder.id),
             subtitle = "Folder",
             actions = listOf(
+                ActionItem(Icons.Filled.Add, "New subfolder") {
+                    folderName = ""
+                    folderMenu = null
+                    folderDialog = FolderDialog.NewSubfolder(folder)
+                },
                 ActionItem(Icons.Filled.Create, "Rename") {
                     folderName = folder.name
                     folderDialog = FolderDialog.Rename(folder)
+                },
+                ActionItem(Icons.AutoMirrored.Filled.List, "Move to…") {
+                    folderMenu = null
+                    folderMove = folder
                 },
                 ActionItem(Icons.Filled.Delete, "Delete folder", destructive = true) {
                     folderToDelete = folder
                 },
             ),
             onDismiss = { folderMenu = null },
+        )
+    }
+
+    folderMove?.let { folder ->
+        OptionSheet(
+            title = "Move “${folder.name}”",
+            options = folderMoveTargets(folders, folder),
+            selected = folder.parentId,
+            onSelect = { parentId ->
+                folderMove = null
+                moveFolder(folder, parentId)
+            },
+            onDismiss = { folderMove = null },
         )
     }
 
@@ -751,7 +787,7 @@ fun HomeScreen(
             title = { Text("Delete “${folder.name}”?") },
             text = {
                 Text(
-                    "The notes inside move back to the root list. Nothing is deleted.",
+                    "The notes inside move back to the root list and subfolders move up one level. Nothing is deleted.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },

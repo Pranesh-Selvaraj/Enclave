@@ -839,6 +839,10 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -869,6 +873,8 @@ fun uniffi_core_api_checksum_method_fficore_connect_peer(
 fun uniffi_core_api_checksum_method_fficore_create_document(
 ): Short
 fun uniffi_core_api_checksum_method_fficore_create_folder(
+): Short
+fun uniffi_core_api_checksum_method_fficore_create_folder_in(
 ): Short
 fun uniffi_core_api_checksum_method_fficore_create_vault(
 ): Short
@@ -917,6 +923,8 @@ fun uniffi_core_api_checksum_method_fficore_lock_vault(
 fun uniffi_core_api_checksum_method_fficore_merge_snapshot(
 ): Short
 fun uniffi_core_api_checksum_method_fficore_move_document(
+): Short
+fun uniffi_core_api_checksum_method_fficore_move_folder(
 ): Short
 fun uniffi_core_api_checksum_method_fficore_network_status(
 ): Short
@@ -1043,6 +1051,8 @@ fun uniffi_core_api_fn_method_fficore_create_document(`ptr`: Pointer,`title`: Ru
 ): RustBuffer.ByValue
 fun uniffi_core_api_fn_method_fficore_create_folder(`ptr`: Pointer,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_core_api_fn_method_fficore_create_folder_in(`ptr`: Pointer,`name`: RustBuffer.ByValue,`parentId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_core_api_fn_method_fficore_create_vault(`ptr`: Pointer,`password`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_core_api_fn_method_fficore_delete_block(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1091,6 +1101,8 @@ fun uniffi_core_api_fn_method_fficore_merge_snapshot(`ptr`: Pointer,`docsJson`: 
 ): RustBuffer.ByValue
 fun uniffi_core_api_fn_method_fficore_move_document(`ptr`: Pointer,`id`: RustBuffer.ByValue,`folderId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_core_api_fn_method_fficore_move_folder(`ptr`: Pointer,`id`: RustBuffer.ByValue,`parentId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_core_api_fn_method_fficore_network_status(`ptr`: Pointer,
 ): Long
 fun uniffi_core_api_fn_method_fficore_preview_text(`ptr`: Pointer,`docJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1293,6 +1305,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_core_api_checksum_method_fficore_create_folder() != 29036.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_core_api_checksum_method_fficore_create_folder_in() != 8110.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_core_api_checksum_method_fficore_create_vault() != 3491.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1363,6 +1378,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_core_api_checksum_method_fficore_move_document() != 58940.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_core_api_checksum_method_fficore_move_folder() != 54326.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_core_api_checksum_method_fficore_network_status() != 47908.toShort()) {
@@ -1979,6 +1997,11 @@ public interface FfiCoreInterface {
     fun `createFolder`(`name`: kotlin.String): Folder
     
     /**
+     * Create a folder nested under `parent_id` (None = top level).
+     */
+    fun `createFolderIn`(`name`: kotlin.String, `parentId`: kotlin.String?): Folder
+    
+    /**
      * Create a vault protected by `password`; returns the recovery mnemonic
      * to show once. CPU-heavy (Argon2id) — call off the main thread.
      */
@@ -2041,6 +2064,11 @@ public interface FfiCoreInterface {
     fun `mergeSnapshot`(`docsJson`: kotlin.String, `blocksJson`: kotlin.String): SyncStats
     
     fun `moveDocument`(`id`: kotlin.String, `folderId`: kotlin.String?): Document
+    
+    /**
+     * Move a folder under `parent_id` (None = top level); cycles are refused.
+     */
+    fun `moveFolder`(`id`: kotlin.String, `parentId`: kotlin.String?)
     
     suspend fun `networkStatus`(): NetworkStatus
     
@@ -2363,6 +2391,22 @@ open class FfiCore: Disposable, AutoCloseable, FfiCoreInterface
     uniffiRustCallWithError(EnclaveException) { _status ->
     UniffiLib.INSTANCE.uniffi_core_api_fn_method_fficore_create_folder(
         it, FfiConverterString.lower(`name`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Create a folder nested under `parent_id` (None = top level).
+     */
+    @Throws(EnclaveException::class)override fun `createFolderIn`(`name`: kotlin.String, `parentId`: kotlin.String?): Folder {
+            return FfiConverterTypeFolder.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EnclaveException) { _status ->
+    UniffiLib.INSTANCE.uniffi_core_api_fn_method_fficore_create_folder_in(
+        it, FfiConverterString.lower(`name`),FfiConverterOptionalString.lower(`parentId`),_status)
 }
     }
     )
@@ -2706,6 +2750,21 @@ open class FfiCore: Disposable, AutoCloseable, FfiCoreInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Move a folder under `parent_id` (None = top level); cycles are refused.
+     */
+    @Throws(EnclaveException::class)override fun `moveFolder`(`id`: kotlin.String, `parentId`: kotlin.String?)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(EnclaveException) { _status ->
+    UniffiLib.INSTANCE.uniffi_core_api_fn_method_fficore_move_folder(
+        it, FfiConverterString.lower(`id`),FfiConverterOptionalString.lower(`parentId`),_status)
+}
+    }
+    
     
 
     
@@ -3388,7 +3447,8 @@ public object FfiConverterTypeEmbedding: FfiConverterRustBuffer<Embedding> {
 data class Folder (
     var `id`: kotlin.String, 
     var `name`: kotlin.String, 
-    var `createdAt`: kotlin.String
+    var `createdAt`: kotlin.String, 
+    var `parentId`: kotlin.String?
 ) {
     
     companion object
@@ -3403,19 +3463,22 @@ public object FfiConverterTypeFolder: FfiConverterRustBuffer<Folder> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
     override fun allocationSize(value: Folder) = (
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterString.allocationSize(value.`createdAt`)
+            FfiConverterString.allocationSize(value.`createdAt`) +
+            FfiConverterOptionalString.allocationSize(value.`parentId`)
     )
 
     override fun write(value: Folder, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`createdAt`, buf)
+            FfiConverterOptionalString.write(value.`parentId`, buf)
     }
 }
 
