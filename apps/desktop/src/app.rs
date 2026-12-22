@@ -731,6 +731,44 @@ impl EnclaveApp {
         self.worker.send(Command::SyncStatus);
     }
 
+    fn export_open_page_markdown(&mut self) {
+        let Some(doc) = self.editor.as_ref().map(|editor| editor.doc().clone()) else {
+            self.notice = Some(("Open a page to export Markdown".to_owned(), Instant::now()));
+            return;
+        };
+        let title = self
+            .selected
+            .as_ref()
+            .and_then(|id| self.notes.iter().find(|note| &note.id == id))
+            .map(|note| note.title.as_str())
+            .unwrap_or("note");
+        let filename = export_markdown_filename(title);
+        self.worker.send(Command::ExportMarkdown {
+            filename: filename.clone(),
+            text: crate::markdown::to_markdown(&doc),
+        });
+        self.notice = Some((format!("Exporting {filename}…"), Instant::now()));
+    }
+
+    fn export_open_page_html(&mut self) {
+        let Some(doc) = self.editor.as_ref().map(|editor| editor.doc().clone()) else {
+            self.notice = Some(("Open a page to export HTML".to_owned(), Instant::now()));
+            return;
+        };
+        let title = self
+            .selected
+            .as_ref()
+            .and_then(|id| self.notes.iter().find(|note| &note.id == id))
+            .map(|note| note.title.as_str())
+            .unwrap_or("note");
+        let filename = export_html_filename(title);
+        self.worker.send(Command::ExportMarkdown {
+            filename: filename.clone(),
+            text: crate::markdown::to_html(&doc, title),
+        });
+        self.notice = Some((format!("Exporting {filename}…"), Instant::now()));
+    }
+
     fn open_restore(&mut self) {
         self.restore_open = true;
         self.restore_path.clear();
@@ -1226,6 +1264,12 @@ impl EnclaveApp {
             (PaletteItem::Ai, "Ask AI"),
             (PaletteItem::SyncDevices, "Sync devices"),
             (PaletteItem::ToggleArchive, archive_label),
+            (PaletteItem::ImportMarkdown, "Import Markdown file"),
+            (PaletteItem::ExportMarkdown, "Export page as Markdown"),
+            (PaletteItem::ExportHtml, "Export page as HTML"),
+            (PaletteItem::BackupVault, "Back up vault"),
+            (PaletteItem::RestoreBackup, "Restore from backup"),
+            (PaletteItem::CheckUpdates, "Check for updates"),
             (PaletteItem::Settings, settings_label),
             (PaletteItem::Shortcuts, "Keyboard shortcuts"),
             (PaletteItem::Split, split_label),
@@ -1237,7 +1281,7 @@ impl EnclaveApp {
                 items.push((item, label.to_owned()));
             }
         }
-        items.truncate(16);
+        items.truncate(24);
         items
     }
 
@@ -1260,6 +1304,22 @@ impl EnclaveApp {
                 if self.show_archive {
                     self.worker.send(Command::ListArchived);
                 }
+            }
+            PaletteItem::ImportMarkdown => self.native_import_markdown(),
+            PaletteItem::ExportMarkdown => self.export_open_page_markdown(),
+            PaletteItem::ExportHtml => self.export_open_page_html(),
+            PaletteItem::BackupVault => {
+                self.busy = true;
+                self.worker.send(Command::BackupVault);
+            }
+            PaletteItem::RestoreBackup => self.open_restore(),
+            PaletteItem::CheckUpdates => {
+                self.settings_open = true;
+                self.update_checking = true;
+                self.update_status = None;
+                self.update_path = None;
+                self.error = None;
+                self.worker.send(Command::CheckUpdate);
             }
             PaletteItem::Settings => self.settings_open = !self.settings_open,
             PaletteItem::Shortcuts => self.shortcuts_open = true,
@@ -10256,6 +10316,12 @@ enum PaletteItem {
     Ai,
     SyncDevices,
     ToggleArchive,
+    ImportMarkdown,
+    ExportMarkdown,
+    ExportHtml,
+    BackupVault,
+    RestoreBackup,
+    CheckUpdates,
     Settings,
     Shortcuts,
     Theme,
