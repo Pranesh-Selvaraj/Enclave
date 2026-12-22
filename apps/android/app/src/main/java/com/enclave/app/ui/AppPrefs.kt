@@ -118,6 +118,8 @@ object AppPrefs {
     private const val KEY_PAGE_WIDTH = "editor_page_width"
     private const val KEY_CUSTOM_ACCENT = "custom_accent"
     private const val KEY_CREATE_DEFAULT = "create_default"
+    private const val KEY_HAPTICS = "haptics_enabled"
+    private const val KEY_REDUCE_MOTION = "reduce_motion"
 
     var themeMode by mutableStateOf(ThemeMode.SYSTEM)
         private set
@@ -156,6 +158,12 @@ object AppPrefs {
     var createDefault by mutableStateOf(CreateDefault.STACK)
         private set
 
+    var hapticsEnabled by mutableStateOf(true)
+        private set
+
+    var reduceMotion by mutableStateOf(false)
+        private set
+
     fun load(context: Context) {
         val prefs = prefs(context)
         themeMode = ThemeMode.fromId(prefs.getString(KEY_THEME, null))
@@ -166,6 +174,8 @@ object AppPrefs {
         editorTextSize = EditorTextSize.fromId(prefs.getString(KEY_TEXT_SIZE, null))
         editorWidth = EditorWidth.fromId(prefs.getString(KEY_PAGE_WIDTH, null))
         createDefault = CreateDefault.fromId(prefs.getString(KEY_CREATE_DEFAULT, null))
+        hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true)
+        reduceMotion = prefs.getBoolean(KEY_REDUCE_MOTION, false)
     }
 
     fun setThemeMode(context: Context, mode: ThemeMode) {
@@ -210,6 +220,16 @@ object AppPrefs {
     fun setCreateDefault(context: Context, value: CreateDefault) {
         createDefault = value
         prefs(context).edit().putString(KEY_CREATE_DEFAULT, value.id).apply()
+    }
+
+    fun setHapticsEnabled(context: Context, enabled: Boolean) {
+        hapticsEnabled = enabled
+        prefs(context).edit().putBoolean(KEY_HAPTICS, enabled).apply()
+    }
+
+    fun setReduceMotion(context: Context, enabled: Boolean) {
+        reduceMotion = enabled
+        prefs(context).edit().putBoolean(KEY_REDUCE_MOTION, enabled).apply()
     }
 
     private fun prefs(context: Context) =

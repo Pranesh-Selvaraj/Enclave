@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -39,6 +40,8 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import com.enclave.app.ui.EnclaveMono
+import com.enclave.app.ui.HapticKind
+import com.enclave.app.ui.Motion
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 
@@ -258,6 +261,7 @@ private fun ListBlock(block: ContainerBlock, ordered: Boolean, onChanged: () -> 
 
 @Composable
 private fun TaskListBlock(block: ContainerBlock, onChanged: () -> Unit) {
+    val view = LocalView.current
     Column(
         modifier = Modifier.padding(start = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -268,9 +272,13 @@ private fun TaskListBlock(block: ContainerBlock, onChanged: () -> Unit) {
                 ListMarker {
                     Checkbox(
                         checked = checked,
-                        onCheckedChange = {
-                            checked = it
-                            child.attrs["checked"] = it
+                        onCheckedChange = { newChecked ->
+                            Motion.tick(
+                                view,
+                                if (newChecked) HapticKind.ToggleOn else HapticKind.ToggleOff,
+                            )
+                            checked = newChecked
+                            child.attrs["checked"] = newChecked
                             onChanged()
                         },
                         modifier = Modifier.size(20.dp),

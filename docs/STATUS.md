@@ -85,7 +85,7 @@ Last updated: 2026-12-22 — `main` is **native-only**. The Tauri/Svelte desktop
 - Notes home: search, four layouts, sort (remembered per folder), folder chips, create stack, default new-note type, user templates, long-press actions with a one-time discoverability tip, emoji icons, Keep-inspired drawer.
 - Editable block editor over the ProseMirror contract, task toggles, debounced saves, golden-fixture round-trip.
 - Sync controller, foreground service, mDNS/manual peer, encrypted frames; widgets, Quick Settings tile, launcher shortcuts and share target over the Keystore-wrapped cache.
-- Settings, theme/accent, editor size/width, auto-lock, backup/restore, update check, About; one-call `home_notes()` and core-side previews.
+- Settings, theme/accent, editor size/width, haptic feedback and reduce motion (also follows the system animator setting), auto-lock, backup/restore, update check, About; one-call `home_notes()` and core-side previews.
 
 ## Native Android — next
 
