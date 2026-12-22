@@ -88,7 +88,14 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
 
-private enum class SettingsSheet { THEME, ACCENT, AUTO_LOCK, TEXT_SIZE, PAGE_WIDTH }
+private enum class SettingsSheet {
+    THEME,
+    ACCENT,
+    AUTO_LOCK,
+    TEXT_SIZE,
+    PAGE_WIDTH,
+    CREATE_DEFAULT,
+}
 
 /**
  * Settings: appearance (device-local), security (the widget-hide dial is vault
@@ -230,6 +237,20 @@ fun SettingsScreen(
                 SettingsRow("Page width", AppPrefs.editorWidth.label) {
                     sheet = SettingsSheet.PAGE_WIDTH
                 }
+            }
+
+            item { SectionTitle("Notes") }
+            item {
+                SettingsRow("Default new note", AppPrefs.createDefault.label) {
+                    sheet = SettingsSheet.CREATE_DEFAULT
+                }
+            }
+            item {
+                Text(
+                    "With a default set, + creates that note directly; the small arrow still opens the full create menu.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             item { SectionTitle("Security") }
@@ -477,6 +498,14 @@ fun SettingsScreen(
             options = EditorWidth.entries.map { it to it.label },
             selected = AppPrefs.editorWidth,
             onSelect = { AppPrefs.setEditorWidth(context, it); sheet = null },
+            onDismiss = { sheet = null },
+        )
+
+        SettingsSheet.CREATE_DEFAULT -> OptionSheet(
+            title = "Default new note",
+            options = CreateDefault.entries.map { it to it.label },
+            selected = AppPrefs.createDefault,
+            onSelect = { AppPrefs.setCreateDefault(context, it); sheet = null },
             onDismiss = { sheet = null },
         )
 
