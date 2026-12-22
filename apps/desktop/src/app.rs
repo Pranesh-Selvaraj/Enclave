@@ -167,6 +167,7 @@ pub struct EnclaveApp {
     outline_open: bool,
     page_icon: String,
     icon_search: String,
+    icon_error: Option<String>,
     page_cover: String,
     meta_open: bool,
     whiteboard_mode: bool,
@@ -367,6 +368,7 @@ impl EnclaveApp {
             outline_open: true,
             page_icon: String::new(),
             icon_search: String::new(),
+            icon_error: None,
             page_cover: String::new(),
             meta_open: false,
             whiteboard_mode: false,
@@ -868,6 +870,7 @@ impl EnclaveApp {
         self.page_icon.clear();
         self.page_cover.clear();
         self.meta_open = false;
+        self.icon_error = None;
         self.templates.clear();
         self.new_note_user_template = None;
         self.save_template_open = false;
@@ -1008,6 +1011,7 @@ impl EnclaveApp {
         self.page_icon.clear();
         self.page_cover.clear();
         self.meta_open = false;
+        self.icon_error = None;
         self.whiteboard_mode = false;
         self.whiteboard.clear();
         self.whiteboard_dirty = false;
@@ -1057,6 +1061,7 @@ impl EnclaveApp {
         self.page_icon.clear();
         self.page_cover.clear();
         self.meta_open = false;
+        self.icon_error = None;
         self.whiteboard_mode = false;
         self.whiteboard.clear();
         self.whiteboard_dirty = false;
@@ -3139,6 +3144,7 @@ impl EnclaveApp {
                         .iter()
                         .find(|note| note.id == node.id)
                         .and_then(|note| note.emoji.as_deref())
+                        .filter(|emoji| !is_custom_icon(emoji))
                         .unwrap_or("")
                 };
                 let label = if hovered {
@@ -6152,6 +6158,7 @@ impl EnclaveApp {
     fn set_page_meta(&mut self, id: &str, icon: Option<String>, cover: Option<String>) {
         self.page_icon = icon.clone().unwrap_or_default();
         self.page_cover = cover.clone().unwrap_or_default();
+        self.icon_error = None;
         self.busy = true;
         self.worker.send(Command::SetPageMeta {
             id: id.to_owned(),
@@ -6160,8 +6167,30 @@ impl EnclaveApp {
         });
     }
 
+    fn choose_icon_image(&mut self, id: &str) {
+        let Some(path) = native_open_file(
+            "Choose a page icon",
+            "Image",
+            &["png", "jpg", "jpeg", "gif", "webp"],
+        ) else {
+            return;
+        };
+        match read_page_icon_file(&path) {
+            Ok(uri) => {
+                let cover = if self.page_cover.is_empty() {
+                    None
+                } else {
+                    Some(self.page_cover.clone())
+                };
+                self.set_page_meta(id, Some(uri), cover);
+            }
+            Err(error) => self.icon_error = Some(error),
+        }
+    }
+
     fn page_meta_ui(&mut self, ctx: &egui::Context, id: String) {
         let mut open = true;
+        let mut upload_icon = false;
         egui::Window::new("Page icon & cover")
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
@@ -6222,6 +6251,35 @@ impl EnclaveApp {
                             });
                         });
                 }
+                if !crate::brand::is_monochrome(ui.ctx()) {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button("Upload image…")
+                            .on_hover_text("Use a PNG, JPEG, GIF or WebP image up to 512 KB")
+                            .clicked()
+                        {
+                            upload_icon = true;
+                        }
+                        if is_custom_icon(&self.page_icon) {
+                            if let Some(image) = page_icon_image(&self.page_icon, 24.0) {
+                                ui.add(image);
+                            }
+                            ui.label(
+                                egui::RichText::new("Custom icon")
+                                    .size(11.0)
+                                    .color(ui.muted()),
+                            );
+                        }
+                    });
+                    if let Some(error) = &self.icon_error {
+                        ui.label(
+                            egui::RichText::new(error)
+                                .size(11.0)
+                                .color(ui.visuals().error_fg_color),
+                        );
+                    }
+                }
                 if !self.page_icon.is_empty() && ui.small_button("Remove icon").clicked() {
                     let cover = if self.page_cover.is_empty() {
                         None
@@ -6271,8 +6329,12 @@ impl EnclaveApp {
                     self.set_page_meta(&id, icon, None);
                 }
             });
+        if upload_icon && open {
+            self.choose_icon_image(&id);
+        }
         if !open {
             self.meta_open = false;
+            self.icon_error = None;
         }
     }
 
@@ -7568,15 +7630,40 @@ impl EnclaveApp {
                         continue;
                     }
                     let active = self.split_note_id.as_deref() == Some(note.id.as_str());
-                    let icon = if crate::brand::is_monochrome(ui.ctx()) {
-                        "▤".to_owned()
+                    let mono = crate::brand::is_monochrome(ui.ctx());
+                    let custom_icon = !mono && note.emoji.as_deref().is_some_and(is_custom_icon);
+                    let clicked = if custom_icon {
+                        if let Some(image) = note
+                            .emoji
+                            .as_deref()
+                            .and_then(|icon| page_icon_image(icon, 15.0))
+                        {
+                            ui.horizontal(|ui| {
+                                ui.add(image);
+                                ui.selectable_label(active, clip_text(&note.title, 38))
+                            })
+                            .inner
+                            .clicked()
+                        } else {
+                            ui.selectable_label(
+                                active,
+                                format!("▤  {}", clip_text(&note.title, 38)),
+                            )
+                            .clicked()
+                        }
                     } else {
-                        note.emoji.clone().unwrap_or_else(|| "▤".to_owned())
-                    };
-                    if ui
-                        .selectable_label(active, format!("{icon}  {}", clip_text(&note.title, 38)))
+                        let icon = if mono {
+                            "▤".to_owned()
+                        } else {
+                            note.emoji.clone().unwrap_or_else(|| "▤".to_owned())
+                        };
+                        ui.selectable_label(
+                            active,
+                            format!("{icon}  {}", clip_text(&note.title, 38)),
+                        )
                         .clicked()
-                    {
+                    };
+                    if clicked {
                         chosen = Some(note.id.clone());
                         ui.close();
                     }
@@ -7898,18 +7985,31 @@ impl EnclaveApp {
         }
         let mut title = self.title_edit.clone();
         ui.horizontal(|ui| {
-            let icon = if self.page_icon.is_empty() || crate::brand::is_monochrome(ui.ctx()) {
-                "▤".to_owned()
+            let mono = crate::brand::is_monochrome(ui.ctx());
+            let icon_clicked = if !mono && is_custom_icon(&self.page_icon) {
+                if let Some(image) = page_icon_image(&self.page_icon, 20.0) {
+                    ui.add(egui::Button::image(image).frame(false))
+                        .on_hover_text("Page icon & cover")
+                        .clicked()
+                } else {
+                    ui.add(egui::Button::new(egui::RichText::new("▤").size(20.0)).frame(false))
+                        .on_hover_text("Page icon & cover")
+                        .clicked()
+                }
             } else {
-                self.page_icon.clone()
+                let icon = if self.page_icon.is_empty() || mono {
+                    "▤".to_owned()
+                } else {
+                    self.page_icon.clone()
+                };
+                ui.add(egui::Button::new(egui::RichText::new(icon).size(20.0)).frame(false))
+                    .on_hover_text("Page icon & cover")
+                    .clicked()
             };
-            if ui
-                .add(egui::Button::new(egui::RichText::new(icon).size(20.0)).frame(false))
-                .on_hover_text("Page icon & cover")
-                .clicked()
-            {
+            if icon_clicked {
                 if !self.meta_open {
                     self.icon_search.clear();
+                    self.icon_error = None;
                 }
                 self.meta_open = !self.meta_open;
             }
@@ -8988,13 +9088,30 @@ impl EnclaveApp {
                                 .color(ui.muted()),
                         );
                     }
+                    let mono = crate::brand::is_monochrome(ui.ctx());
                     for (id, title, icon) in &pages {
-                        let label = format!("{icon}  {}", clip_text(title, 44));
-                        if ui
-                            .selectable_label(false, label)
-                            .on_hover_text(title)
-                            .clicked()
-                        {
+                        let custom_icon = !mono && is_custom_icon(icon);
+                        let clicked = if custom_icon {
+                            if let Some(image) = page_icon_image(icon, 16.0) {
+                                ui.horizontal(|ui| {
+                                    ui.add(image);
+                                    ui.selectable_label(false, clip_text(title, 44))
+                                        .on_hover_text(title)
+                                })
+                                .inner
+                                .clicked()
+                            } else {
+                                ui.selectable_label(false, format!("▤  {}", clip_text(title, 44)))
+                                    .on_hover_text(title)
+                                    .clicked()
+                            }
+                        } else {
+                            let label = format!("{icon}  {}", clip_text(title, 44));
+                            ui.selectable_label(false, label)
+                                .on_hover_text(title)
+                                .clicked()
+                        };
+                        if clicked {
                             chosen = Some((id.clone(), title.clone()));
                         }
                     }
@@ -10844,26 +10961,48 @@ fn sidebar_note_row(
     };
     let painter = ui.painter();
     painter.rect_filled(rect, egui::CornerRadius::same(8), fill);
-    let leading = if crate::brand::is_monochrome(ui.ctx()) {
-        if note.is_favorite { "★" } else { "▤" }.to_owned()
-    } else {
-        note.emoji
-            .clone()
-            .unwrap_or_else(|| if note.is_favorite { "★" } else { "▤" }.to_owned())
-    };
-    painter.text(
-        egui::pos2(rect.left() + 10.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        leading,
-        egui::FontId::new(12.0, crate::brand::medium()),
-        if note.is_favorite {
-            ui.warning()
-        } else if selected {
-            ui.accent()
+    let mono = crate::brand::is_monochrome(ui.ctx());
+    let custom_icon = !mono && note.emoji.as_deref().is_some_and(is_custom_icon);
+    let icon_painted = if custom_icon {
+        if let Some(image) = note
+            .emoji
+            .as_deref()
+            .and_then(|icon| page_icon_image(icon, 14.0))
+        {
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 17.0, rect.center().y),
+                egui::vec2(14.0, 14.0),
+            );
+            image.paint_at(ui, icon_rect);
+            true
         } else {
-            ui.faint()
-        },
-    );
+            false
+        }
+    } else {
+        false
+    };
+    if !icon_painted {
+        let leading = if mono || custom_icon {
+            if note.is_favorite { "★" } else { "▤" }.to_owned()
+        } else {
+            note.emoji
+                .clone()
+                .unwrap_or_else(|| if note.is_favorite { "★" } else { "▤" }.to_owned())
+        };
+        painter.text(
+            egui::pos2(rect.left() + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            leading,
+            egui::FontId::new(12.0, crate::brand::medium()),
+            if note.is_favorite {
+                ui.warning()
+            } else if selected {
+                ui.accent()
+            } else {
+                ui.faint()
+            },
+        );
+    }
     let max_chars = (((rect.width() - 64.0) / 6.7).max(6.0)) as usize;
     painter.text(
         egui::pos2(rect.left() + 28.0, rect.center().y),
@@ -11506,12 +11645,25 @@ fn note_card(
                 if star_button.clicked() {
                     intent = Some(HomeIntent::ToggleFavorite(note.id.clone()));
                 }
-                let label = if crate::brand::is_monochrome(ui.ctx()) {
+                let mono = crate::brand::is_monochrome(ui.ctx());
+                let custom_icon = !mono && note.emoji.as_deref().is_some_and(is_custom_icon);
+                if custom_icon {
+                    if let Some(image) = note
+                        .emoji
+                        .as_deref()
+                        .and_then(|icon| page_icon_image(icon, 15.0))
+                    {
+                        ui.add(image);
+                    }
+                }
+                let label = if mono {
                     note.title.clone()
                 } else {
                     match &note.emoji {
-                        Some(emoji) => format!("{emoji}  {}", note.title),
-                        None => note.title.clone(),
+                        Some(emoji) if !is_custom_icon(emoji) => {
+                            format!("{emoji}  {}", note.title)
+                        }
+                        _ => note.title.clone(),
                     }
                 };
                 let title = ui.add(
@@ -11566,7 +11718,9 @@ fn note_tile(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let badge = if crate::brand::is_monochrome(ui.ctx()) {
+                let mono = crate::brand::is_monochrome(ui.ctx());
+                let custom_icon = !mono && note.emoji.as_deref().is_some_and(is_custom_icon);
+                let badge = if mono || custom_icon {
                     note.title
                         .chars()
                         .next()
@@ -11590,13 +11744,27 @@ fn note_tile(
                     egui::CornerRadius::same(9),
                     ui.accent().gamma_multiply(0.20),
                 );
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    badge,
-                    egui::FontId::new(16.0, crate::brand::semibold()),
-                    ui.accent(),
-                );
+                let custom_image = if custom_icon {
+                    note.emoji
+                        .as_deref()
+                        .and_then(|icon| page_icon_image(icon, 26.0))
+                } else {
+                    None
+                };
+                if let Some(image) = custom_image {
+                    image.paint_at(
+                        ui,
+                        egui::Rect::from_center_size(rect.center(), egui::vec2(26.0, 26.0)),
+                    );
+                } else {
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        badge,
+                        egui::FontId::new(16.0, crate::brand::semibold()),
+                        ui.accent(),
+                    );
+                }
                 let width = ui.available_width();
                 ui.vertical(|ui| {
                     ui.set_width(width);
@@ -11777,7 +11945,9 @@ fn note_icon_tile(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
-                let badge = if crate::brand::is_monochrome(ui.ctx()) {
+                let mono = crate::brand::is_monochrome(ui.ctx());
+                let custom_icon = !mono && note.emoji.as_deref().is_some_and(is_custom_icon);
+                let badge = if mono || custom_icon {
                     note.title
                         .chars()
                         .next()
@@ -11794,7 +11964,19 @@ fn note_icon_tile(
                         })
                         .unwrap_or_else(|| "▤".to_owned())
                 };
-                ui.label(egui::RichText::new(badge).size(24.0));
+                if custom_icon {
+                    if let Some(image) = note
+                        .emoji
+                        .as_deref()
+                        .and_then(|icon| page_icon_image(icon, 28.0))
+                    {
+                        ui.add(image);
+                    } else {
+                        ui.label(egui::RichText::new(badge).size(24.0));
+                    }
+                } else {
+                    ui.label(egui::RichText::new(badge).size(24.0));
+                }
                 let title = ui.add(
                     egui::Label::new(
                         egui::RichText::new(&note.title)
@@ -12032,6 +12214,55 @@ fn detect_embedded_image_mime(bytes: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+const MAX_PAGE_ICON_BYTES: usize = 512 * 1024;
+
+fn is_custom_icon(icon: &str) -> bool {
+    icon.starts_with("data:image/")
+}
+
+fn page_icon_image(icon: &str, size: f32) -> Option<egui::Image<'static>> {
+    if !is_custom_icon(icon) {
+        return None;
+    }
+    let bytes = decode_embedded_image(icon)?;
+    let uri = embedded_image_uri(&bytes);
+    Some(
+        egui::Image::from_bytes(uri, bytes)
+            .fit_to_exact_size(egui::vec2(size, size))
+            .corner_radius(4),
+    )
+}
+
+fn page_icon_data_uri(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() > MAX_PAGE_ICON_BYTES {
+        return Err("Icon images must be 512 KB or smaller.".to_owned());
+    }
+    let Some(mime) = detect_embedded_image_mime(bytes) else {
+        return Err("Choose a PNG, JPEG, GIF or WebP image.".to_owned());
+    };
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{mime};base64,{encoded}"))
+}
+
+fn read_page_icon_file(path: &Path) -> Result<String, String> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "image".to_owned());
+    let metadata =
+        std::fs::metadata(path).map_err(|error| format!("Could not read {name}: {error}"))?;
+    if !metadata.is_file() {
+        return Err(format!("{name} is not a regular file"));
+    }
+    if metadata.len() > MAX_PAGE_ICON_BYTES as u64 {
+        return Err(format!(
+            "{name} is larger than 512 KB and cannot be used as an icon"
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|error| format!("Could not read {name}: {error}"))?;
+    page_icon_data_uri(&bytes)
 }
 
 fn decode_embedded_image(src: &str) -> Option<Vec<u8>> {
@@ -16582,6 +16813,24 @@ mod tests {
                 .is_none()
         );
         assert!(decode_embedded_image("data:image/jpeg;base64,!!!").is_none());
+    }
+
+    #[test]
+    fn page_icon_images_validate_and_encode() {
+        let png = b"\x89PNG\r\n\x1a\nicon";
+        let uri = page_icon_data_uri(png).expect("png icon");
+        assert!(uri.starts_with("data:image/png;base64,"));
+        assert!(is_custom_icon(&uri));
+        assert_eq!(decode_embedded_image(&uri), Some(png.to_vec()));
+        let jpeg = b"\xFF\xD8\xFF\xE0icon";
+        assert!(page_icon_data_uri(jpeg)
+            .expect("jpeg icon")
+            .starts_with("data:image/jpeg;base64,"));
+        assert!(page_icon_data_uri(b"<svg></svg>").is_err());
+        assert!(page_icon_data_uri(&vec![0u8; MAX_PAGE_ICON_BYTES + 1]).is_err());
+        assert!(!is_custom_icon("🎯"));
+        assert!(page_icon_image("🎯", 20.0).is_none());
+        assert!(page_icon_image(&uri, 20.0).is_some());
     }
 
     #[test]

@@ -39,7 +39,7 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **84 core tests · 127 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
+| **84 core tests · 128 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
@@ -228,7 +228,7 @@ Formatting lives on the selection: bold, italic, strike, inline code and links. 
 ### Editor chrome
 
 - Command palette (`Ctrl/Cmd+K`), new page and sidebar toggle.
-- Page emoji (searchable picker), cover, tags and favourite state.
+- Page emoji (searchable picker) or an uploaded custom icon image (PNG/JPEG/GIF/WebP up to 512 KB), cover, tags and favourite state.
 - Created/modified time and word count.
 - Delete-to-trash with restore (desktop).
 - Markdown source toggle and Markdown export/import (desktop).
