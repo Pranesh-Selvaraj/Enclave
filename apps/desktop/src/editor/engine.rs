@@ -11,6 +11,15 @@ use crate::editor::selection::Selection;
 
 const MAX_HISTORY: usize = 100;
 
+/// One text match in the document, addressed by block path and char offsets in
+/// the block's flattened inline text (the same coordinates editing commands use).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindMatch {
+    pub path: NodePath,
+    pub start: usize,
+    pub end: usize,
+}
+
 #[derive(Debug, Clone)]
 struct Snapshot {
     doc: ProseMirrorDoc,
@@ -114,6 +123,49 @@ impl Editor {
         }
     }
 
+    /// Every non-overlapping match of `query` in document order. Matching runs
+    /// against each text block's flattened inline text so the returned char
+    /// offsets can be passed straight to `set_selection`/`replace_range`.
+    pub fn find_matches(&self, query: &str, case_sensitive: bool) -> Vec<FindMatch> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let needle: Vec<char> = query.chars().collect();
+        let mut matches = Vec::new();
+        let mut path = Vec::new();
+        for (index, node) in self.doc.content.iter().enumerate() {
+            path.push(index);
+            collect_find_matches(node, &mut path, &needle, case_sensitive, &mut matches);
+            path.pop();
+        }
+        matches
+    }
+
+    /// Replace every match in one undoable step. Edits are applied back to
+    /// front so earlier offsets in the same block stay valid.
+    pub fn replace_all(&mut self, query: &str, replacement: &str, case_sensitive: bool) -> usize {
+        let matches = self.find_matches(query, case_sensitive);
+        if matches.is_empty() {
+            return 0;
+        }
+        let before = self.snapshot();
+        let previous_selection = self.selection.clone();
+        let mut replaced = 0;
+        for found in matches.into_iter().rev() {
+            self.selection = Selection::range(found.path, found.start, found.end);
+            if self.insert_text_inner(replacement) {
+                replaced += 1;
+            }
+        }
+        self.selection = previous_selection;
+        if replaced == 0 {
+            self.clamp_selection();
+            return 0;
+        }
+        self.finish_edit(before);
+        replaced
+    }
+
     pub fn delete_backward(&mut self) -> bool {
         let before = self.snapshot();
         if self.delete_backward_inner() {
@@ -151,7 +203,7 @@ impl Editor {
         let Some(block) = self.doc.node_mut(&self.selection.path) else {
             return false;
         };
-        if !block.is_text_block() {
+        if !block.is_text_block() || block.node_type == "toggleSummary" {
             return false;
         }
         if level == 0 {
@@ -184,7 +236,7 @@ impl Editor {
         let Some(block) = self.doc.node_mut(&self.selection.path) else {
             return false;
         };
-        if !block.is_text_block() {
+        if !block.is_text_block() || block.node_type == "toggleSummary" {
             return false;
         }
         block.node_type = node_type.to_owned();
@@ -627,7 +679,7 @@ impl Editor {
         let Some(block) = self.doc.node(&path).cloned() else {
             return false;
         };
-        if !block.is_text_block() {
+        if !block.is_text_block() || block.node_type == "toggleSummary" {
             return false;
         }
         let item = ProseMirrorNode {
@@ -686,6 +738,482 @@ impl Editor {
             }
         }
         false
+    }
+
+    /// Wrap the current top-level text block in a callout, or change the type
+    /// when the caret is already inside one. Matches the retired editor's
+    /// `callout` node with a `type` attribute.
+    pub fn set_callout(&mut self, kind: &str) -> bool {
+        let kind = callout_kind(kind);
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        let Some(node) = self.doc.content.get(index) else {
+            return false;
+        };
+        let before = self.snapshot();
+        if node.node_type == "callout" {
+            let Some(node) = self.doc.content.get_mut(index) else {
+                return false;
+            };
+            set_callout_type(node, kind);
+            self.finish_edit(before);
+            return true;
+        }
+        if !node.is_text_block() {
+            return false;
+        }
+        let block = node.clone();
+        self.doc.content[index] = ProseMirrorNode {
+            node_type: "callout".to_owned(),
+            attrs: Some(json!({ "type": kind })),
+            content: Some(vec![block]),
+            marks: None,
+            text: None,
+        };
+        self.selection.path.insert(1, 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Cycle a callout through info → tip → warning → danger. Used by the
+    /// callout header button.
+    pub fn cycle_callout(&mut self, path: &[usize]) -> bool {
+        for end in (1..=path.len()).rev() {
+            let prefix = &path[..end];
+            if self
+                .doc
+                .node(prefix)
+                .is_some_and(|node| node.node_type == "callout")
+            {
+                let current = self
+                    .doc
+                    .node(prefix)
+                    .and_then(|node| node.attrs.as_ref())
+                    .and_then(|attrs| attrs.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("info");
+                let next = match callout_kind(current) {
+                    "info" => "tip",
+                    "tip" => "warning",
+                    "warning" => "danger",
+                    _ => "info",
+                };
+                let before = self.snapshot();
+                if let Some(node) = self.doc.node_mut(prefix) {
+                    set_callout_type(node, next);
+                } else {
+                    return false;
+                }
+                self.finish_edit(before);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Replace the current top-level text block with an empty collapsible
+    /// toggle: an empty `toggleSummary` and one body paragraph, caret in the
+    /// summary. Matches the retired editor's `toggleBlock` schema.
+    pub fn set_toggle_block(&mut self) -> bool {
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        let Some(node) = self.doc.content.get(index) else {
+            return false;
+        };
+        if !node.is_text_block() || node.node_type == "toggleSummary" {
+            return false;
+        }
+        let before = self.snapshot();
+        let summary = ProseMirrorNode {
+            node_type: "toggleSummary".to_owned(),
+            attrs: None,
+            content: None,
+            marks: None,
+            text: None,
+        };
+        self.doc.content[index] = ProseMirrorNode {
+            node_type: "toggleBlock".to_owned(),
+            attrs: Some(json!({ "collapsed": false })),
+            content: Some(vec![summary, ProseMirrorNode::paragraph(Vec::new())]),
+            marks: None,
+            text: None,
+        };
+        self.selection = Selection::caret(vec![index, 0], 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Collapse or expand the toggle block containing `path`. Collapsing while
+    /// the caret is in the body moves it to the end of the summary so typing
+    /// cannot land in hidden content.
+    pub fn toggle_toggle_block(&mut self, path: &[usize]) -> bool {
+        for end in (1..=path.len()).rev() {
+            let prefix = path[..end].to_vec();
+            let Some(node) = self.doc.node(&prefix) else {
+                continue;
+            };
+            if node.node_type != "toggleBlock" {
+                continue;
+            }
+            let collapsed = node
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("collapsed"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let before = self.snapshot();
+            if let Some(node) = self.doc.node_mut(&prefix) {
+                set_collapsed(node, !collapsed);
+            } else {
+                return false;
+            }
+            if !collapsed
+                && self.selection.path.starts_with(&prefix)
+                && self.selection.path.get(prefix.len()).copied().unwrap_or(0) > 0
+            {
+                let mut summary = prefix;
+                summary.push(0);
+                let len = self
+                    .doc
+                    .node(&summary)
+                    .map(|node| node.inline_text().chars().count())
+                    .unwrap_or(0);
+                self.selection = Selection::caret(summary, len);
+            }
+            self.finish_edit(before);
+            return true;
+        }
+        false
+    }
+
+    /// Replace the current top-level block with a database atom carrying the
+    /// retired editor's JSON `data` attribute.
+    pub fn set_database(&mut self, data: &str) -> bool {
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        if index >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        self.doc.content[index] = database_node(data);
+        self.selection = Selection::caret(vec![index], 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Insert a database after a top-level block followed by a fresh paragraph.
+    pub fn insert_database_after(&mut self, after: usize, data: &str) -> bool {
+        if after >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        self.doc.content.insert(after + 1, database_node(data));
+        self.doc
+            .content
+            .insert(after + 2, ProseMirrorNode::paragraph(Vec::new()));
+        self.selection = Selection::caret(vec![after + 2], 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Update the JSON payload of a source database block and refresh every
+    /// linked database whose `sourceId` matches its `data.id`.
+    pub fn update_database(&mut self, path: &[usize], data: &str) -> bool {
+        let Some(node) = self.doc.node(path) else {
+            return false;
+        };
+        if node.node_type != "database" {
+            return false;
+        }
+        if node
+            .attrs
+            .as_ref()
+            .and_then(|attrs| attrs.get("sourceId"))
+            .and_then(Value::as_str)
+            .is_some_and(|source_id| !source_id.is_empty())
+        {
+            return false;
+        }
+        let before = self.snapshot();
+        let Some(node) = self.doc.node_mut(path) else {
+            return false;
+        };
+        let attrs = node.attrs.get_or_insert_with(|| json!({}));
+        if let Value::Object(map) = attrs {
+            map.insert("data".to_owned(), Value::String(data.to_owned()));
+        } else {
+            node.attrs = Some(json!({ "data": data }));
+        }
+        if let Some(source_id) = crate::database::parse(data).and_then(|database| database.id) {
+            mirror_linked_databases(&mut self.doc.content, &source_id, data);
+        }
+        self.finish_edit(before);
+        true
+    }
+
+    /// Insert a read-only linked database mirror after a top-level block.
+    pub fn insert_linked_database_after(
+        &mut self,
+        after: usize,
+        source_id: &str,
+        data: &str,
+    ) -> bool {
+        if after >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        self.doc.content.insert(
+            after + 1,
+            ProseMirrorNode {
+                node_type: "database".to_owned(),
+                attrs: Some(json!({ "data": data, "sourceId": source_id })),
+                content: None,
+                marks: None,
+                text: None,
+            },
+        );
+        self.doc
+            .content
+            .insert(after + 2, ProseMirrorNode::paragraph(Vec::new()));
+        self.selection = Selection::caret(vec![after + 2], 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Insert a page-embed card after a top-level block, followed by a fresh
+    /// empty paragraph. `pageEmbed` is an atom with `docId` and `title`.
+    pub fn insert_page_embed(&mut self, after: usize, doc_id: &str, title: &str) -> bool {
+        if after >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        self.doc.content.insert(
+            after + 1,
+            ProseMirrorNode {
+                node_type: "pageEmbed".to_owned(),
+                attrs: Some(json!({ "docId": doc_id, "title": title })),
+                content: None,
+                marks: None,
+                text: None,
+            },
+        );
+        self.doc
+            .content
+            .insert(after + 2, ProseMirrorNode::paragraph(Vec::new()));
+        self.selection = Selection::caret(vec![after + 2], 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Choose or change the target page of an embed card as one undoable edit.
+    pub fn update_page_embed(&mut self, path: &[usize], doc_id: &str, title: &str) -> bool {
+        let Some(node) = self.doc.node(path) else {
+            return false;
+        };
+        if node.node_type != "pageEmbed" {
+            return false;
+        }
+        let before = self.snapshot();
+        let Some(node) = self.doc.node_mut(path) else {
+            return false;
+        };
+        node.attrs = Some(json!({ "docId": doc_id, "title": title }));
+        self.finish_edit(before);
+        true
+    }
+
+    /// Insert a bookmark link card after a top-level block, followed by a new
+    /// empty paragraph for continued typing. Bookmarks are atom nodes with
+    /// `url` and `title` attributes, matching the retired editor.
+    pub fn insert_bookmark(&mut self, after: usize, url: &str, title: &str) -> bool {
+        if after >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        let bookmark = ProseMirrorNode {
+            node_type: "bookmark".to_owned(),
+            attrs: Some(json!({ "url": url, "title": title })),
+            content: None,
+            marks: None,
+            text: None,
+        };
+        self.doc.content.insert(after + 1, bookmark);
+        self.doc
+            .content
+            .insert(after + 2, ProseMirrorNode::paragraph(Vec::new()));
+        self.selection = Selection::caret(vec![after + 2], 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Update the URL/title of an existing bookmark card as one undoable edit.
+    pub fn update_bookmark(&mut self, path: &[usize], url: &str, title: &str) -> bool {
+        let Some(node) = self.doc.node(path) else {
+            return false;
+        };
+        if node.node_type != "bookmark" {
+            return false;
+        }
+        let before = self.snapshot();
+        let Some(node) = self.doc.node_mut(path) else {
+            return false;
+        };
+        node.attrs = Some(json!({ "url": url, "title": title }));
+        self.finish_edit(before);
+        true
+    }
+
+    /// Replace the whole document (e.g. from Markdown source) as one undoable
+    /// edit. The replacement must validate and keep at least one top-level
+    /// block; the caret lands in the first text block.
+    pub fn replace_document(&mut self, doc: ProseMirrorDoc) -> bool {
+        if doc.validate().is_err() || doc.content.is_empty() {
+            return false;
+        }
+        let path = first_text_block_path(&doc.content).unwrap_or_else(|| vec![0]);
+        let before = self.snapshot();
+        self.doc = doc;
+        self.selection = Selection::caret(path, 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Replace one top-level block with a sequence of blocks in a single undo
+    /// step. Used by Markdown paste, where a paragraph becomes headings,
+    /// lists or multiple paragraphs.
+    pub fn replace_block_with_blocks(&mut self, index: usize, nodes: Vec<ProseMirrorNode>) -> bool {
+        if index >= self.doc.content.len() || nodes.is_empty() {
+            return false;
+        }
+        let candidate = ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: nodes.clone(),
+        };
+        if candidate.validate().is_err() {
+            return false;
+        }
+        let before = self.snapshot();
+        self.doc
+            .content
+            .splice(index..=index, nodes.iter().cloned());
+        let selection_path = first_text_block_path(&nodes)
+            .map(|relative| {
+                let mut path = vec![index];
+                path.extend(relative);
+                path
+            })
+            .or_else(|| first_text_block_path(&self.doc.content))
+            .unwrap_or_else(|| vec![index.min(self.doc.content.len().saturating_sub(1))]);
+        self.selection = Selection::caret(selection_path, 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Move the top-level block containing the caret one position up or down.
+    pub fn move_block(&mut self, up: bool) -> bool {
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        let Some(target) = (if up {
+            index.checked_sub(1)
+        } else {
+            Some(index + 1)
+        }) else {
+            return false;
+        };
+        if target >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        self.doc.content.swap(index, target);
+        self.selection.path[0] = target;
+        self.finish_edit(before);
+        true
+    }
+
+    /// Insert a new top-level block after `index` and put the caret in its
+    /// first text position. Used by the block insertion menu; the inserted
+    /// node is validated by the caller's document shape.
+    pub fn insert_block_after(&mut self, index: usize, node: ProseMirrorNode) -> bool {
+        if index >= self.doc.content.len() {
+            return false;
+        }
+        let mut path = vec![index + 1];
+        path.extend(first_text_path_in_node(&node));
+        let before = self.snapshot();
+        self.doc.content.insert(index + 1, node);
+        self.selection = Selection::caret(path, 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Move the top-level block containing the caret to a specific index in
+    /// the resulting list. Used by the drag handle; out-of-range targets clamp
+    /// to the end, and a no-op returns false without touching undo history.
+    pub fn move_block_to(&mut self, target: usize) -> bool {
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        let Some(last) = self.doc.content.len().checked_sub(1) else {
+            return false;
+        };
+        let target = target.min(last);
+        if index > last || target == index {
+            return false;
+        }
+        let before = self.snapshot();
+        let node = self.doc.content.remove(index);
+        self.doc.content.insert(target, node);
+        self.selection.path[0] = target;
+        self.finish_edit(before);
+        true
+    }
+
+    /// Duplicate the top-level block containing the caret and put the caret in
+    /// the copy.
+    pub fn duplicate_block(&mut self) -> bool {
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        let Some(node) = self.doc.content.get(index).cloned() else {
+            return false;
+        };
+        let mut path = vec![index + 1];
+        path.extend(first_text_path_in_node(&node));
+        let before = self.snapshot();
+        self.doc.content.insert(index + 1, node);
+        self.selection = Selection::caret(path, 0);
+        self.finish_edit(before);
+        true
+    }
+
+    /// Delete the top-level block containing the caret. The document always
+    /// keeps at least one empty paragraph.
+    pub fn delete_block(&mut self) -> bool {
+        let Some(index) = self.selection.path.first().copied() else {
+            return false;
+        };
+        if index >= self.doc.content.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        if self.doc.content.len() <= 1 {
+            self.doc.content[0] = ProseMirrorNode::paragraph(Vec::new());
+            self.selection = Selection::caret(vec![0], 0);
+        } else {
+            self.doc.content.remove(index);
+            let next = index.min(self.doc.content.len() - 1);
+            let mut path = vec![next];
+            if let Some(node) = self.doc.content.get(next) {
+                path.extend(first_text_path_in_node(node));
+            }
+            self.selection = Selection::caret(path, 0);
+        }
+        self.finish_edit(before);
+        true
     }
 
     pub fn undo(&mut self) -> bool {
@@ -787,10 +1315,58 @@ impl Editor {
             self.selection.head = end - 1;
             return true;
         }
+        if self.unwrap_toggle_at_summary() {
+            return true;
+        }
         if self.remove_empty_list_item() {
             return true;
         }
         self.merge_previous()
+    }
+
+    /// Backspace at the start of a toggle summary unwraps the toggle, keeping
+    /// its body blocks (the summary row is dropped), matching the retired
+    /// editor's keyboard contract.
+    fn unwrap_toggle_at_summary(&mut self) -> bool {
+        let path = self.selection.path.clone();
+        let Some((&summary_index, toggle_path)) = path.split_last() else {
+            return false;
+        };
+        if summary_index != 0 {
+            return false;
+        }
+        let Some(toggle) = self.doc.node(toggle_path).cloned() else {
+            return false;
+        };
+        if toggle.node_type != "toggleBlock" {
+            return false;
+        }
+        let body: Vec<ProseMirrorNode> = toggle.children().iter().skip(1).cloned().collect();
+        let body = if body.is_empty() {
+            vec![ProseMirrorNode::paragraph(Vec::new())]
+        } else {
+            body
+        };
+        let toggle_path = toggle_path.to_vec();
+        if self.doc.remove_node(&toggle_path).is_none() {
+            return false;
+        }
+        for (offset, child) in body.into_iter().enumerate() {
+            let mut target = toggle_path.clone();
+            let Some(last) = target.last_mut() else {
+                return false;
+            };
+            *last += offset;
+            if !self.doc.insert_node(&target, child) {
+                return false;
+            }
+        }
+        let mut selection_path = toggle_path.clone();
+        if let Some(node) = self.doc.node(&toggle_path) {
+            selection_path.extend(first_text_path_in_node(node));
+        }
+        self.selection = Selection::caret(selection_path, 0);
+        true
     }
 
     /// Backspace in an empty list item removes the item. The first item of a
@@ -916,12 +1492,53 @@ impl Editor {
         let (before, after) = split_pieces(pieces, offset);
         let mut first = block.clone();
         rebuild_inline(&mut first, before);
+        let is_toggle_summary = block.node_type == "toggleSummary";
         let mut second = block;
-        if second.node_type == "heading" {
+        if second.node_type == "heading" || is_toggle_summary {
             second.node_type = "paragraph".to_owned();
             second.attrs = None;
         }
         rebuild_inline(&mut second, after);
+
+        if is_toggle_summary {
+            if path.len() < 2 {
+                return false;
+            }
+            let toggle_path = path[..path.len() - 1].to_vec();
+            let is_toggle = self
+                .doc
+                .node(&toggle_path)
+                .is_some_and(|node| node.node_type == "toggleBlock");
+            if !is_toggle {
+                return false;
+            }
+            let reuse_body = second.inline_text().is_empty()
+                && self
+                    .doc
+                    .node(&toggle_path)
+                    .and_then(|toggle| toggle.children().get(1))
+                    .is_some_and(|body| {
+                        body.node_type == "paragraph" && body.inline_text().is_empty()
+                    });
+            let Some(slot) = self.doc.node_mut(&path) else {
+                return false;
+            };
+            *slot = first;
+            let Some(toggle) = self.doc.node_mut(&toggle_path) else {
+                return false;
+            };
+            set_collapsed(toggle, false);
+            if !reuse_body {
+                let Some(children) = toggle.children_mut() else {
+                    return false;
+                };
+                children.insert(1, second);
+            }
+            let mut next_path = toggle_path;
+            next_path.push(1);
+            self.selection = Selection::caret(next_path, 0);
+            return true;
+        }
 
         if let Some((item_path, list_path, item_index)) = single_child_list_item(&self.doc, &path) {
             let Some(item) = self.doc.node(&item_path).cloned() else {
@@ -979,7 +1596,11 @@ impl Editor {
         let Some(current) = self.doc.node(&path).cloned() else {
             return false;
         };
-        if !previous.is_text_block() || !current.is_text_block() {
+        if !previous.is_text_block()
+            || !current.is_text_block()
+            || previous.node_type == "toggleSummary"
+            || current.node_type == "toggleSummary"
+        {
             return false;
         }
         let previous_len = flatten_inline(&previous)
@@ -1010,7 +1631,11 @@ impl Editor {
         let Some(current) = self.doc.node(&path).cloned() else {
             return false;
         };
-        if !next.is_text_block() || !current.is_text_block() {
+        if !next.is_text_block()
+            || !current.is_text_block()
+            || next.node_type == "toggleSummary"
+            || current.node_type == "toggleSummary"
+        {
             return false;
         }
         let mut merged = flatten_inline(&current);
@@ -1022,6 +1647,58 @@ impl Editor {
         self.doc.remove_node(&next_path);
         true
     }
+}
+
+fn mirror_linked_databases(nodes: &mut [ProseMirrorNode], source_id: &str, data: &str) {
+    for node in nodes {
+        if node.node_type == "database"
+            && node
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("sourceId"))
+                .and_then(Value::as_str)
+                == Some(source_id)
+        {
+            if let Some(attrs) = node.attrs.as_mut().and_then(Value::as_object_mut) {
+                attrs.insert("data".to_owned(), Value::String(data.to_owned()));
+            }
+        }
+        if let Some(children) = node.content.as_mut() {
+            mirror_linked_databases(children, source_id, data);
+        }
+    }
+}
+
+fn database_node(data: &str) -> ProseMirrorNode {
+    ProseMirrorNode {
+        node_type: "database".to_owned(),
+        attrs: Some(json!({ "data": data, "sourceId": "" })),
+        content: None,
+        marks: None,
+        text: None,
+    }
+}
+
+fn set_collapsed(node: &mut ProseMirrorNode, collapsed: bool) {
+    let attrs = node.attrs.get_or_insert_with(|| json!({}));
+    if let Value::Object(map) = attrs {
+        map.insert("collapsed".to_owned(), Value::Bool(collapsed));
+    } else {
+        node.attrs = Some(json!({ "collapsed": collapsed }));
+    }
+}
+
+fn callout_kind(kind: &str) -> &'static str {
+    match kind {
+        "tip" => "tip",
+        "warning" => "warning",
+        "danger" => "danger",
+        _ => "info",
+    }
+}
+
+fn set_callout_type(node: &mut ProseMirrorNode, kind: &str) {
+    node.attrs = Some(json!({ "type": kind }));
 }
 
 fn table_cell(node_type: &str) -> ProseMirrorNode {
@@ -1112,6 +1789,13 @@ fn single_child_list_item(
     None
 }
 
+fn first_text_path_in_node(node: &ProseMirrorNode) -> NodePath {
+    if node.is_text_block() {
+        return Vec::new();
+    }
+    first_text_block_path(node.content.as_deref().unwrap_or(&[])).unwrap_or_default()
+}
+
 fn first_text_block_path(nodes: &[ProseMirrorNode]) -> Option<NodePath> {
     fn walk(nodes: &[ProseMirrorNode], prefix: &mut NodePath) -> Option<NodePath> {
         for (index, node) in nodes.iter().enumerate() {
@@ -1149,6 +1833,61 @@ enum InlinePiece {
         marks: Option<Vec<ProseMirrorMark>>,
     },
     Atom(ProseMirrorNode),
+}
+
+fn searchable_chars(block: &ProseMirrorNode) -> Vec<char> {
+    let mut chars = Vec::new();
+    for piece in flatten_inline(block) {
+        match piece {
+            InlinePiece::Text { text, .. } => chars.extend(text.chars()),
+            InlinePiece::Atom(node) => chars.push(if node.node_type == "hardBreak" {
+                '\n'
+            } else {
+                '\u{fffc}'
+            }),
+        }
+    }
+    chars
+}
+
+fn collect_find_matches(
+    node: &ProseMirrorNode,
+    path: &mut NodePath,
+    needle: &[char],
+    case_sensitive: bool,
+    out: &mut Vec<FindMatch>,
+) {
+    if node.is_text_block() {
+        let haystack = searchable_chars(node);
+        let mut index = 0;
+        while index + needle.len() <= haystack.len() {
+            let matched = (0..needle.len()).all(|offset| {
+                let left = haystack[index + offset];
+                let right = needle[offset];
+                if case_sensitive {
+                    left == right
+                } else {
+                    left.to_lowercase().eq(right.to_lowercase())
+                }
+            });
+            if matched {
+                out.push(FindMatch {
+                    path: path.clone(),
+                    start: index,
+                    end: index + needle.len(),
+                });
+                index += needle.len();
+            } else {
+                index += 1;
+            }
+        }
+        return;
+    }
+    for (child_index, child) in node.children().iter().enumerate() {
+        path.push(child_index);
+        collect_find_matches(child, path, needle, case_sensitive, out);
+        path.pop();
+    }
 }
 
 fn flatten_inline(block: &ProseMirrorNode) -> Vec<InlinePiece> {
@@ -1793,6 +2532,368 @@ mod tests {
     }
 
     #[test]
+    fn moves_duplicates_and_deletes_top_level_blocks() {
+        let text = |value: &str| ProseMirrorNode {
+            node_type: "text".to_owned(),
+            attrs: None,
+            content: None,
+            marks: None,
+            text: Some(value.to_owned()),
+        };
+        let doc = ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![
+                ProseMirrorNode::paragraph(vec![text("one")]),
+                ProseMirrorNode::paragraph(vec![text("two")]),
+            ],
+        };
+        let mut editor = Editor::new(doc);
+        editor.set_selection(Selection::caret(vec![0], 0));
+        assert!(editor.move_block(false));
+        assert_eq!(editor.doc().content[0].inline_text(), "two");
+        assert_eq!(editor.doc().content[1].inline_text(), "one");
+        assert_eq!(editor.selection().path, vec![1]);
+
+        assert!(editor.duplicate_block());
+        assert_eq!(editor.doc().content.len(), 3);
+        assert_eq!(editor.doc().content[2].inline_text(), "one");
+
+        assert!(editor.delete_block());
+        assert_eq!(editor.doc().content.len(), 2);
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content.len(), 3);
+
+        editor.set_selection(Selection::caret(vec![0], 0));
+        assert!(editor.move_block_to(2));
+        assert_eq!(editor.doc().content[0].inline_text(), "one");
+        assert_eq!(editor.doc().content[1].inline_text(), "one");
+        assert_eq!(editor.doc().content[2].inline_text(), "two");
+        assert_eq!(editor.selection().path, vec![2]);
+        assert!(!editor.move_block_to(2));
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content[0].inline_text(), "two");
+    }
+
+    #[test]
+    fn toggle_blocks_edit_split_collapse_and_unwrap() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("intro", None),
+            ])],
+        });
+        assert!(editor.set_toggle_block());
+        assert_eq!(editor.doc().content[0].node_type, "toggleBlock");
+        assert_eq!(editor.selection().path, vec![0, 0]);
+        assert!(editor.insert_text("Why"));
+        assert_eq!(editor.doc().content[0].children()[0].inline_text(), "Why");
+        assert!(editor.split_block());
+        assert_eq!(editor.selection().path, vec![0, 1]);
+        assert_eq!(editor.doc().content[0].children().len(), 2);
+        assert!(editor.insert_text("Because"));
+        assert_eq!(
+            editor.doc().content[0].children()[1].inline_text(),
+            "Because"
+        );
+        assert!(editor.toggle_toggle_block(&[0]));
+        assert_eq!(
+            editor.doc().content[0]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("collapsed"))
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(editor.selection().path, vec![0, 0]);
+        assert_eq!(editor.selection().anchor, 3);
+        // Backspace at the start of the summary unwraps, keeping the body.
+        editor.set_selection(Selection::caret(vec![0, 0], 0));
+        assert!(editor.delete_backward());
+        assert_eq!(editor.doc().content.len(), 1);
+        assert_eq!(editor.doc().content[0].node_type, "paragraph");
+        assert_eq!(editor.doc().content[0].inline_text(), "Because");
+        // The whole sequence is undoable.
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content[0].node_type, "toggleBlock");
+    }
+
+    #[test]
+    fn databases_replace_insert_update_and_undo() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("intro", None),
+            ])],
+        });
+        assert!(editor.set_database("{\"columns\":[],\"rows\":[]}"));
+        assert_eq!(editor.doc().content.len(), 1);
+        assert_eq!(editor.doc().content[0].node_type, "database");
+        assert!(editor.update_database(&[0], "{\"columns\":[],\"rows\":[1]}"));
+        assert_eq!(
+            editor.doc().content[0]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("data"))
+                .and_then(Value::as_str),
+            Some("{\"columns\":[],\"rows\":[1]}")
+        );
+        assert!(!editor.update_database(&[1], "{}"));
+        assert!(editor.undo());
+        assert!(editor.insert_database_after(0, "{\"columns\":[],\"rows\":[]}"));
+        assert_eq!(editor.doc().content.len(), 3);
+        assert_eq!(editor.doc().content[1].node_type, "database");
+        assert_eq!(editor.doc().content[2].node_type, "paragraph");
+        assert_eq!(editor.selection().path, vec![2]);
+
+        let mut mirrored = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![
+                ProseMirrorNode {
+                    node_type: "database".to_owned(),
+                    attrs: Some(json!({
+                        "data": "{\"id\":\"shared\",\"columns\":[],\"rows\":[]}",
+                        "sourceId": ""
+                    })),
+                    content: None,
+                    marks: None,
+                    text: None,
+                },
+                ProseMirrorNode {
+                    node_type: "database".to_owned(),
+                    attrs: Some(json!({
+                        "data": "{\"id\":\"shared\",\"columns\":[],\"rows\":[]}",
+                        "sourceId": "shared"
+                    })),
+                    content: None,
+                    marks: None,
+                    text: None,
+                },
+            ],
+        });
+        assert!(mirrored.update_database(
+            &[0],
+            "{\"id\":\"shared\",\"columns\":[],\"rows\":[{\"id\":\"r1\"}]}"
+        ));
+        assert_eq!(
+            mirrored.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("data"))
+                .and_then(Value::as_str),
+            Some("{\"id\":\"shared\",\"columns\":[],\"rows\":[{\"id\":\"r1\"}]}")
+        );
+        assert!(!mirrored.update_database(&[1], "{}"));
+        assert!(mirrored.undo());
+        assert_eq!(
+            mirrored.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("data"))
+                .and_then(Value::as_str),
+            Some("{\"id\":\"shared\",\"columns\":[],\"rows\":[]}")
+        );
+        assert!(mirrored.insert_linked_database_after(
+            0,
+            "shared",
+            "{\"id\":\"shared\",\"columns\":[],\"rows\":[]}"
+        ));
+    }
+
+    #[test]
+    fn page_embeds_insert_update_and_undo() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("intro", None),
+            ])],
+        });
+        assert!(editor.insert_page_embed(0, "doc-1", "Alpha"));
+        assert_eq!(editor.doc().content.len(), 3);
+        assert_eq!(editor.doc().content[1].node_type, "pageEmbed");
+        assert_eq!(editor.selection().path, vec![2]);
+        assert_eq!(
+            editor.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("docId"))
+                .and_then(Value::as_str),
+            Some("doc-1")
+        );
+        assert!(editor.update_page_embed(&[1], "doc-2", "Beta"));
+        assert_eq!(
+            editor.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("title"))
+                .and_then(Value::as_str),
+            Some("Beta")
+        );
+        assert!(!editor.update_page_embed(&[0], "doc-2", "No"));
+        assert!(editor.undo());
+        assert_eq!(
+            editor.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("title"))
+                .and_then(Value::as_str),
+            Some("Alpha")
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content.len(), 1);
+    }
+
+    #[test]
+    fn bookmarks_insert_update_and_undo() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("intro", None),
+            ])],
+        });
+        assert!(editor.insert_bookmark(0, "https://example.com", "Example"));
+        assert_eq!(editor.doc().content.len(), 3);
+        assert_eq!(editor.doc().content[1].node_type, "bookmark");
+        assert_eq!(editor.doc().content[2].node_type, "paragraph");
+        assert_eq!(editor.selection().path, vec![2]);
+        assert_eq!(
+            editor.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("title"))
+                .and_then(Value::as_str),
+            Some("Example")
+        );
+        assert!(editor.update_bookmark(&[1], "https://example.org", "Updated"));
+        assert_eq!(
+            editor.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("url"))
+                .and_then(Value::as_str),
+            Some("https://example.org")
+        );
+        assert!(!editor.update_bookmark(&[0], "https://example.org", "No"));
+        assert!(editor.undo());
+        assert_eq!(
+            editor.doc().content[1]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("url"))
+                .and_then(Value::as_str),
+            Some("https://example.com")
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content.len(), 1);
+    }
+
+    #[test]
+    fn callouts_wrap_and_cycle_with_undo() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("note", None),
+            ])],
+        });
+        assert!(editor.set_callout("info"));
+        assert_eq!(editor.doc().content[0].node_type, "callout");
+        assert_eq!(
+            editor.doc().content[0]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("type"))
+                .and_then(Value::as_str),
+            Some("info")
+        );
+        assert_eq!(editor.selection().path, vec![0, 0]);
+        assert_eq!(editor.doc().content[0].children()[0].inline_text(), "note");
+        assert!(editor.cycle_callout(&[0, 0]));
+        assert_eq!(
+            editor.doc().content[0]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("type"))
+                .and_then(Value::as_str),
+            Some("tip")
+        );
+        assert!(editor.undo());
+        assert_eq!(
+            editor.doc().content[0]
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("type"))
+                .and_then(Value::as_str),
+            Some("info")
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content[0].node_type, "paragraph");
+    }
+
+    #[test]
+    fn replacing_the_document_is_one_undoable_edit() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("before", None),
+            ])],
+        });
+        let replacement = ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![
+                ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("one", None)]),
+                ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("two", None)]),
+            ],
+        };
+        assert!(editor.replace_document(replacement));
+        assert_eq!(editor.doc().content.len(), 2);
+        assert_eq!(editor.doc().content[0].inline_text(), "one");
+        assert_eq!(editor.selection().path, vec![0]);
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content.len(), 1);
+        assert_eq!(editor.doc().content[0].inline_text(), "before");
+        assert!(!editor.replace_document(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: Vec::new(),
+        }));
+    }
+
+    #[test]
+    fn inserts_a_block_after_an_index_with_the_caret_in_it() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![
+                ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("one", None)]),
+                ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("two", None)]),
+            ],
+        });
+        assert!(editor.insert_block_after(
+            0,
+            ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node("inserted", None)])
+        ));
+        assert_eq!(editor.doc().content.len(), 3);
+        assert_eq!(editor.doc().content[0].inline_text(), "one");
+        assert_eq!(editor.doc().content[1].inline_text(), "inserted");
+        assert_eq!(editor.doc().content[2].inline_text(), "two");
+        assert_eq!(editor.selection().path, vec![1]);
+        assert!(editor.undo());
+        assert_eq!(editor.doc().content.len(), 2);
+        assert!(!editor.insert_block_after(9, ProseMirrorNode::paragraph(vec![])));
+    }
+
+    #[test]
+    fn deleting_the_only_block_leaves_an_empty_paragraph() {
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: vec![ProseMirrorNode::paragraph(vec![
+                ProseMirrorNode::text_node("only", None),
+            ])],
+        });
+        assert!(editor.delete_block());
+        assert_eq!(editor.doc().content.len(), 1);
+        assert_eq!(editor.doc().content[0].node_type, "paragraph");
+        assert!(editor.doc().content[0].inline_text().is_empty());
+    }
+
+    #[test]
     fn toggles_tasks_and_marks_and_undoes_both() {
         let mut editor = editor();
         editor.set_selection(Selection::caret(vec![5, 0, 0], 0));
@@ -1882,6 +2983,86 @@ mod tests {
             .find(|child| child.text.as_deref() == Some("BOLD"))
             .expect("replacement keeps the run");
         assert!(has_mark(&bold.marks, &ProseMirrorMark::new("bold")));
+    }
+
+    #[test]
+    fn two_thousand_block_typing_latency() {
+        let content: Vec<ProseMirrorNode> = (0..2000)
+            .map(|index| {
+                ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node(
+                    format!("Block {index} with a short line of representative body text."),
+                    None,
+                )])
+            })
+            .collect();
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content,
+        });
+        let path = vec![1999];
+        let base = text_at(&editor, &path);
+        let started = std::time::Instant::now();
+        let rounds = 50;
+        for i in 0..rounds {
+            let len = base.chars().count() + i.to_string().chars().count();
+            assert!(editor.replace_range(path.clone(), len - 1, len, ""));
+        }
+        let per_edit = started.elapsed() / rounds;
+        assert!(
+            per_edit < std::time::Duration::from_millis(20),
+            "2,000-block edit took {per_edit:?}"
+        );
+    }
+
+    #[test]
+    fn finds_matches_across_blocks_and_replaces_all_in_one_undo_step() {
+        let mut editor = Editor::from_json_str(
+            r#"{"type":"doc","content":[
+                {"type":"paragraph","content":[{"type":"text","text":"Hello world, hello you."}]},
+                {"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"Say hello again"}]}]}]},
+                {"type":"paragraph","content":[{"type":"text","text":"HELLO there"}]}
+            ]}"#,
+        )
+        .expect("doc");
+        let matches = editor.find_matches("hello", false);
+        assert_eq!(matches.len(), 4);
+        assert_eq!(matches[0].path, vec![0]);
+        assert_eq!((matches[0].start, matches[0].end), (0, 5));
+        assert_eq!(matches[1].path, vec![0]);
+        assert_eq!((matches[1].start, matches[1].end), (13, 18));
+        assert_eq!(matches[2].path, vec![1, 0, 0]);
+        assert_eq!(matches[3].path, vec![2]);
+
+        assert_eq!(editor.find_matches("hello", true).len(), 2);
+        assert!(editor.find_matches("", false).is_empty());
+        assert!(editor.find_matches("missing", false).is_empty());
+
+        let original = editor.to_json_string();
+        assert_eq!(editor.replace_all("hello", "hi", false), 4);
+        let text: Vec<String> = editor
+            .doc()
+            .content
+            .iter()
+            .map(|node| match node.node_type.as_str() {
+                "paragraph" => node.inline_text(),
+                "bulletList" => node
+                    .children()
+                    .first()
+                    .and_then(|item| item.children().first())
+                    .map(|paragraph| paragraph.inline_text())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            })
+            .collect();
+        assert_eq!(text[0], "hi world, hi you.");
+        assert_eq!(text[1], "Say hi again");
+        assert_eq!(text[2], "hi there");
+
+        assert!(editor.undo(), "replace-all is one undo step");
+        assert_eq!(editor.to_json_string(), original);
+        assert!(editor.redo());
+        assert_eq!(editor.find_matches("hello", false).len(), 0);
+        assert_eq!(editor.find_matches("hi", false).len(), 4);
     }
 
     #[test]

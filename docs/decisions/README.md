@@ -31,6 +31,7 @@ This directory is the project's long-form memory: **what we chose, why, what we 
 | [0013](0013-fully-rust-desktop.md) | Desktop app: fully Rust, with an in-house headless editor engine | Accepted | Stack / Architecture |
 | [0014](0014-native-only-repository.md) | Native-only repository: retire the Tauri/Svelte app | Accepted | Repository / Distribution |
 | [0015](0015-dependency-policy.md) | Dependency policy: own the product, audit the edges | Accepted | Security / Supply chain |
+| [0016](0016-search-index-is-a-rebuildable-projection.md) | Search index is a rebuildable projection of encrypted blocks | Accepted | Storage / Search |
 
 ## Decision map
 
@@ -53,6 +54,7 @@ graph TD
     I --> J["0012 · Multiple vaults<br/>proposed: no discovery surface"]
     L --> M["0015 · Dependency policy<br/>cargo-deny gate · SBOM · pinned CI"]
     M --> G
+    F --> N["0016 · Search index projection<br/>schema v2 rebuild, block JSON unchanged"]
 ```
 
 ## Adding a record

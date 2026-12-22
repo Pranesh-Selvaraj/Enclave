@@ -20,15 +20,15 @@ Operating rules, from ADR 0006:
 
 ## 1. Vault schema — v1
 
-`core-db::SCHEMA_VERSION` (currently `1`) is stored in SQLite's `PRAGMA user_version`, inside the encrypted database file, so any build can tell exactly how old a vault is.
+`core-db::SCHEMA_VERSION` (currently `2`) is stored in SQLite's `PRAGMA user_version`, inside the encrypted database file, so any build can tell exactly how old a vault is.
 
-Tables in v1: `documents`, `blocks`, `folders`, `embeddings`, `blocks_fts` (FTS5) and `settings`. The `documents` columns are `id`, `title`, `created_at`, `updated_at`, `is_favorite`, `is_archived`, `rev`, `deleted_at`, `folder_id`; `rev` is the LWW clock for sync, `deleted_at` is a tombstone, `folder_id` is the parent folder (`NULL` = root).
+Tables introduced in v1: `documents`, `blocks`, `folders`, `embeddings`, `blocks_fts` (FTS5) and `settings`. The `documents` columns are `id`, `title`, `created_at`, `updated_at`, `is_favorite`, `is_archived`, `rev`, `deleted_at`, `folder_id`; `rev` is the LWW clock for sync, `deleted_at` is a tombstone, `folder_id` is the parent folder (`NULL` = root). Schema v2 keeps these tables and columns unchanged; it rebuilds the derived FTS projection with spaces between adjacent block nodes so search tokenization and snippets respect paragraph boundaries ([ADR 0016](decisions/0016-search-index-is-a-rebuildable-projection.md)).
 
 Rules:
 
 - Opening a vault runs `migrate`: every step is guarded by its version and idempotent, ordered, and only ever moves forward. Existing migrations are never rewritten or renumbered.
-- A fresh vault is stamped with `SCHEMA_VERSION`; a vault from before versioning (`user_version = 0`) is migrated to v1 on open.
-- A vault written by a **newer** build is refused with `vault schema vN is newer than this build supports (v1) — update Enclave` — never half-read.
+- A fresh vault is stamped with `SCHEMA_VERSION`; a vault from before versioning (`user_version = 0`) is migrated through v1 and v2 on open. A v1 vault receives the FTS rebuild on its first v2 open.
+- A vault written by a **newer** build is refused with `vault schema vN is newer than this build supports (v2) — update Enclave` — never half-read.
 - Columns are append-only within a version. Removing or renaming one requires a version bump and a migration.
 
 ## 2. Block / document JSON — v1
@@ -122,11 +122,11 @@ The boundary is versioned with the core's semver: **additive changes within a co
 | --- | --- | --- | --- | --- |
 | Tauri app v1.15.0 (desktop + Android) | core 1.x | v3 | v1 | **Retired historical release.** Code and installers remain at the tag; not built from `main`. Vaults and fixtures remain the migration baseline. |
 | Tauri app v1.13.0–v1.14.0 | core 1.x | v3 | v1 | Historical releases; same schema/protocol. Kept for vault migration and compatibility evidence. |
-| Native Android `0.2.0-native` (`main`) | core 1.x | v3 | v1 | In development, not released. Must open Tauri-created vaults; sync must be exercised against the Rust desktop and historical fixtures. |
-| Rust desktop (`main`, in development) | core 1.x | v3 now; v4 planned | v1 (or migrated) | Direct Rust dependency on `core-api`; must pass the fixture, IME and accessibility gate before it ships. |
-| Anything released before v1.9.0 | — | no `v` field | unversioned, migrated to v1 on open | Cannot sync with current builds; refused with update guidance. |
+| Native Android `0.2.0-native` (`main`) | core 1.x | v3 | v2 (migrates v1) | In development, not released. Must open Tauri-created vaults; sync must be exercised against the Rust desktop and historical fixtures. |
+| Rust desktop (`main`, in development) | core 1.x | v3 now; v4 planned | v2 (migrates v1) | Direct Rust dependency on `core-api`; must pass the fixture, IME and accessibility gate before it ships. |
+| Anything released before v1.9.0 | — | no `v` field | unversioned, migrated through v1 and v2 on open | Cannot sync with current builds; refused with update guidance. |
 
-The matrix is about **interoperation**, not feature parity. `main` builds only the two native apps; a Tauri v1.15.0 vault must still open in both, because the schema and wire format are unchanged. The Tauri source is history, not a third build target.
+The matrix is about **interoperation**, not feature parity. `main` builds only the two native apps; a Tauri v1.15.0 vault must still open in both. The v2 migration changes only the derived FTS projection and `user_version`; document tables/columns, block JSON v1 and sync protocol v3 are unchanged. The Tauri source is history, not a third build target.
 
 ## Verifying the contract
 

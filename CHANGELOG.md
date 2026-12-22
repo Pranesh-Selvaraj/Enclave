@@ -4,6 +4,35 @@ All notable changes to Enclave are documented here. The format is based on [Keep
 
 Releases are listed newest first. Every release uses the same layout: a `## [X.Y.Z] - YYYY-MM-DD` heading, an emoji on each section, and one emoji-prefixed, single-line entry per change.
 
+## [0.2.0] - 2026-12-22
+
+The first native release train: the Rust desktop preview and the native Kotlin/Compose Android app replace the retired Tauri/Svelte builds, both running on the shared Rust core (`core-db`, `core-network`, `core-api`). The Tauri app is preserved in Git history and the historical `v1.15.0` tag; the vault, block JSON and sync formats are unchanged, so existing vaults open in the native apps.
+
+### ✨ Added
+
+- 🖥 **Native Rust desktop preview.** A fully native egui/eframe shell over `core-api` (no webview, no C ABI) with the vault gate, warm-charcoal sidebar tree (favorites, folders, root pages, tag counts, trash), Home dashboard, List/Cards/Gallery/Icons layouts with persisted sort, FTS command palette, page header with tags/favorite/archive, page info, keyboard shortcuts and an idle auto-lock.
+- ✍️ **In-house block editor.** A headless ProseMirror-JSON engine drives paragraphs, headings, marks, links, task/bullet/ordered lists, quotes, code blocks, callouts, tables, toggles, bookmarks, page embeds, page links, dividers and rules, with split/merge, list indentation, table row/column operations, slash menu, bubble marks, block drag handles, insert menu, find & replace, multi-line Markdown paste into blocks, Markdown source/round-trip, `.md` drop-import, Markdown/HTML export, undo/redo and debounced autosave through the core.
+- 🎨 **Desktop appearance.** Auto/Dark/Light/**Monochrome** themes (Monochrome is strict neutral grayscale with a bundled mono lockup and no colour), six accent presets plus custom `#RRGGBB`, Matte/Soft glow/Glassy backgrounds, OLED true black, Standard/Rounded/Rounder corners, Reduce motion, Narrow/Normal/Wide density, Compact/Wide/Full page width, Small–Extra large editor text and Inter/System/Serif/Mono typefaces, all stored in the encrypted vault.
+- 🧠 **Desktop workspace surfaces.** Per-page whiteboard (stickies, shapes, text, arrows, frames, page embeds, mind maps with subtree drag/delete/tidy, presentation mode, PNG export), native databases (typed cells, Table/List/Kanban/Gallery/Timeline views, sorting, filters, grouping, select options, progress, relations, linked read-only mirrors, Markdown export), backlink graph, split view with independent autosave, 16 preset page icons and six gradient covers, user-saved templates from any page (up to 50 in the encrypted vault, shown in the New page composer with right-click delete), in-page find & replace with case toggle, match navigation/snippet, replace and one-step replace all, and inline PNG images embedded as data URIs in the encrypted block (2 MB cap, rendered through egui's image loader).
+- 🔄 **Desktop LAN sync screen.** Sidebar **Sync** starts/stops the core mDNS + WebSocket sync network, persists the device-local preference, shows the local address, discovered peers (Connected/Waiting), last-sync time and manual `host:port` connect for networks that block discovery; core sync outcomes surface as completion/failure toasts and refresh lists plus a clean open page.
+- 🔐 **Desktop backup, restore and updates.** Settings → Vault writes an encrypted `VACUUM INTO` snapshot and restores one by path (or the in-app `.db`/`.sqlite` browser) + password or 12-word recovery phrase with re-validation, atomic swap, re-lock and a 512 MiB cap; Settings → About checks GitHub releases and downloads the platform asset into `updates/` only after the core's SHA-256 and pinned Ed25519 checks pass.
+- 📱 **Native Android preview.** Kotlin + Compose app on the shared core with vault gate, recovery-phrase/PIN flows, four note layouts, folders, user templates, per-note emoji, block editor, LAN foreground sync service, Glance widgets, pinned note, quick capture, Quick Settings tile, launcher shortcuts, share target, SAF backup/restore and update check.
+- 🏗 **Native release engineering.** `.github/workflows/desktop-release.yml` builds a Linux AppImage + `.deb`, a per-user Windows NSIS `.exe` and a macOS `.app`/`.dmg`, signs every asset with the Ed25519 updater key and attaches them with changelog notes; `scripts/release-check.sh` enforces tag, desktop Cargo version, Android `versionName`/`versionCode` and `CHANGELOG` agreement; `cargo deny` gates both workspaces and releases attach signed CycloneDX SBOMs.
+- 🧪 **Contract and regression gates.** 77 core tests cover vault schema v2, crypto fixtures, storage, search, sync frames and the updater; 100 desktop tests cover the worker lifecycle, appearance, sync settings/network start-stop, backup/restore, user templates, file-picker filtering, clipboard PNG encoding, Markdown/HTML export, Markdown paste, databases, whiteboard helpers, the headless engine fixture/find-replace and a 2,000-block edit/render latency budget.
+
+### 🔧 Changed
+
+- 🗂 **Native-only repository.** ADR 0014 retires Tauri/Svelte from `main`; the Rust desktop and native Android app are the only products, and the historical Tauri builds remain available at `v1.15.0` and earlier tags.
+- 🧹 **Documentation and site aligned with shipping state.** README, desktop guide, parity tables and the homepage now distinguish shipped native features from roadmap items; AI, attachments, tray/widgets, native menus/dialogs and background sync notifications are labelled planned instead of implied.
+- 🗑 **Undoable trash on desktop.** Archiving a page shows a six-second **Undo** toast that restores it through the core; the Trash view keeps restore and confirmed permanent delete.
+
+### 📝 Notes
+
+- **Native preview, not feature parity.** The desktop is still a development preview: real IME, screen-reader/keyboard-only and real-UI 2,000-block acceptance passes remain open, as do attachments, video/embed blocks, native file dialogs/menus, AI and sync v4.
+- **Compatibility unchanged.** Vault schema v2 (derived FTS rebuild from v1), block JSON v1 and sync protocol v3; Tauri-created vaults open in both native apps and sync with a native peer.
+- **Signing and notarisation are pipeline-dependent.** The desktop release workflow signs assets with the updater key; macOS Developer ID signing/notarisation and Android release signing require the repository secrets, and the Android `versionCode` is committed at 3 for this train.
+- **AI is not in this release.** The retired Tauri app's AI layer is reference only; the planned native AI work is tracked in #239.
+
 ## [1.15.0] - 2026-11-12
 
 A repository and interface release. The shipping Tauri desktop and Android builds are unchanged apart from being rebuilt, and the native Android app is still the next stable rather than part of this release — what this version records is the work that happened on a real device and in the repository since v1.14.0: the homepage now shows the native app, the README stopped duplicating it, the scheduled UI audit retired with the web UI it audited, and the app's home screen and create stack were reworked on the phone until they behaved.

@@ -29,19 +29,19 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | --- | --- | --- |
 | Create vault, recovery phrase shown once, acknowledgement | ✅ | Branded vault gate + numbered recovery grid + worker |
 | Unlock with password, lock now | ✅ | Branded desktop gate; lock now from the shell |
-| Restore from a backup; restore with recovery phrase; forgotten-password flow | 🟡 | Core supports restore; desktop UI pending [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Auto-lock (Off/1/5/15/30 min) | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Restore from a backup; restore with recovery phrase; forgotten-password flow | 🟡 | Settings → **Restore from backup…** takes a backup path (typed or chosen in the in-app `.db` browser) + password or recovery phrase, re-validates and swaps the vault atomically (512 MiB cap); OS-native picker and forgotten-password dialog pending [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236), [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Auto-lock (Off/1/5/15/30 min) | 🟡 | Persisted in vault settings, idle timer locks the shell; manual idle verification [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Multiple vaults with no discovery surface (ADR 0012) | ⬜ | #222, [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| Home: recents, favorites, pinned notes | 🟡 | Note list exists; favorites/pins [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Folder tree: create, rename, delete, move pages | ⬜ | [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Tags and tag filtering | ⬜ | [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Search: FTS, command palette entry, scoped search | ⬜ | [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Four note layouts (List/Gallery/Cards/Icons), sort orders | ⬜ | [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Trash/archive screens, undo delete | ⬜ | [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Page templates and user templates (ADR 0010) | ⬜ | [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Create stack: text, checklist, folder, templates | 🟡 | New-note modal and text/checklist core; folder/template UI [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Command palette and keyboard shortcuts | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
-| Split view with autosaving panes | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Home: recents, favorites, pinned notes | 🟡 | Dashboard with greeting, recent-pages panel, quick actions, favorites rail and sidebar Favorites; pins/recents filtering [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Folder tree: create, rename, delete, move pages | 🟡 | Sidebar folder rows with counts, create/rename/delete, per-folder page list and per-note "Move to"; nested folder hierarchy [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Tags and tag filtering | ✅ | Inline tag strip on the page header with add/remove, context-menu editor, sidebar tag list with live counts and Home/palette filtering; existing `tags` block format |
+| Search: FTS, command palette entry, scoped search | ✅ | Command palette debounces FTS over titles/content with snippets and tag matching; active folder/tag scope the results |
+| Four note layouts (List/Gallery/Cards/Icons), sort orders | ✅ | Dashboard List panel, Cards, Gallery tiles and a 3-column Icons grid, with persisted Updated/Title/Created sort |
+| Trash/archive screens, undo delete | ✅ | Sidebar Trash view with restore and confirmed permanent delete; archiving shows a six-second **Undo** toast that restores the page |
+| Page templates and user templates (ADR 0010) | ✅ | Built-in Blank/Checklist/Meeting Notes/Project Plan/Daily Journal/Book Notes in the create composer; desktop **Save as template…** on the page ⋯ menu stores up to 50 user templates (512 KB each, 64-char names) in encrypted vault settings; composer lists them with right-click delete; Android template editor/store |
+| Create stack: text, checklist, folder, templates | ✅ | New page, Today's Journal, folder creation and the five built-in templates from the composer |
+| Command palette and keyboard shortcuts | 🟡 | Ctrl/Cmd+K palette with FTS pages, snippets, tag matches and actions (new page, new folder, find in page, graph, sync devices, trash, settings, light/dark theme, keyboard shortcuts, lock); grouped shortcuts dialog from palette/Settings; Ctrl/Cmd+N/F/B/L/S/Z/Shift+Z/Esc; import/export/sync/update commands remain [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Split view with autosaving panes | ✅ | Split view from the page ⋯ menu or palette with an independent right-pane editor, per-pane autosave/Ctrl+S/close/lock flush, page picker, draggable divider and close button (right pane keeps body editing and card dialogs; slash/bubble/handles/title editing stay in the left pane) |
 | Desktop wallpaper widget / tray quick capture | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Native menus, file dialogs, drag-and-drop, notifications, global shortcuts | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Printing / PDF export | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
@@ -50,38 +50,49 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 
 | Feature | Status | Where it lands / issue |
 | --- | --- | --- |
-| Paragraphs, headings 1–3, bold/italic/strike/code/link | ✅ | Headless engine + native view |
+| Paragraphs, headings 1–3, bold/italic/strike/code/link | ✅ | Headless engine + native view; bold uses the shipped Inter Bold face |
 | Page title rename | ✅ | Inline title field, saved through the core |
 | Bullet, ordered and task lists; task toggles | ✅ | Rendering, toolbar creation, task toggle, Enter-to-new-item, empty-item Backspace and Tab/Shift+Tab nesting [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Block split/merge, Backspace merge, Enter split | 🟡 | Implemented; list/table edge cases [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Undo/redo across edits | 🟡 | Engine history + toolbar; text-editor shortcut polish [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Quote/blockquote, code blocks, horizontal rules | ✅ | Render/edit; language selector [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
 | Tables: render and edit cells | 🟡 | Render/edit, Tab/Shift+Tab navigation, insert 2 × 2 table, add/delete rows and columns; merged cells and column widths remain [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Images and PDF/file attachment blocks | 🟡 | Image placeholder only; attachment storage/sync [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Callouts, toggles, bookmarks, page embeds, video/embed blocks | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Database blocks: typed tables, kanban/list/gallery/timeline, linked databases, filters/grouping/sort | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Slash commands, bubble menu, block drag handles/menu | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Page links `[[`, mentions `@`, backlinks | 🟡 | Core backlinks; UI [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
-| Table of contents/outline | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Markdown source toggle, Markdown paste/input rules | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Markdown/HTML export, per-page import/export | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Copy/paste rich text, images, files; clipboard HTML sanitization | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
-| Find/replace | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Images and PDF/file attachment blocks | 🟡 | Slash/insert **Image** opens the built-in picker (PNG up to 2 MB) and embeds the image as a base64 data URI inside the encrypted image block, rendered inline and synced with the document; PDFs, arbitrary files, other image formats and external attachment storage remain [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Page icon, cover and emoji | 🟡 | 16 preset emoji icons and six gradient covers, stored as `icon`/`meta` blocks and reflected in the sidebar; custom images/emoji search [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Callouts (info/tip/warning/danger) | ✅ | `callout` node compatible with the retired editor; slash/insertion creation, tinted frame, click header to cycle types, one undo step; Markdown round-trips as `> [!TYPE]` |
+| Bookmark link cards | ✅ | Retired editor's `bookmark` node with `url`/`title`; slash/insert creation dialog, URL normalization, http/https-only Open action, inline Edit, letter avatar card, followed by a fresh paragraph; Markdown exports a plain link |
+| Collapsible toggles | ✅ | Retired editor's `toggleBlock` + `toggleSummary` schema; slash/insert creation, editable summary (Enter enters body, Backspace unwraps), chevron collapse with persisted `collapsed`, hidden-block count, markdown `<details>`/`<summary>` round-trip |
+| Page embeds | ✅ | Retired editor's `pageEmbed` atom (`docId`, `title`); slash/insert searchable page picker, click-to-open, right-click change, placeholder button for old empty embeds, engine insert/update/undo; Markdown exports `[[title]]` |
+| Video/embed blocks | ⬜ | [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Database blocks: typed tables, kanban/list/gallery/timeline, linked databases, filters/grouping/sort | ✅ | Native `database` atom with the retired editor's `data` JSON: all five views, Kanban drag-between-lanes by card grip, grouped Select lanes, Timeline date-column creation and Date/updated grouping, Gallery cards, List cards; inline cell/column editing, all 12 column types with coercion, sort/filter/grouping, Select/Multi-select option menus + modal editor, progress sliders, timestamps, relation page picker, read-only linked mirrors refreshed on source saves, unknown-field preservation, Markdown pipe export, drag preview. linked mirrors are same-document, matching the retired editor |
+| Slash commands, bubble menu, block drag handles and menu | ✅ | `/` block menu, selection bubble, a page-menu Block group (move/duplicate/delete/turn into) and a left-gutter grip that drags any top-level block to a new index with an insertion line and undo |
+| Inline block insertion menu | ✅ | Clicking a block's gutter grip opens a compact grid that inserts Paragraph, Heading 1–3, bullet/numbered/task list, code block or a 2 × 2 table immediately after that block |
+| Drag ghost / insertion-gap preview | ✅ | A floating type-and-text card follows the pointer, alongside the accent insertion line and the source block staying in place until drop |
+| Page links `[[`, mentions `@`, backlinks | 🟡 | Backlinks rail resolves `[[title]]`, with page jump; slash menu and Insert block grid include **Page link**, which opens a searchable page picker and inserts `[[Title]]`; inline `[[` autocomplete and mentions remain [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Table of contents/outline | ✅ | Right rail lists headings with indentation and jumps to the block |
+| Markdown source toggle | ✅ | Page ⋯ **Markdown source…** edits the body as Markdown, Apply replaces the document as one undoable edit, Copy exports to the clipboard; headings, marks, lists, tasks, code, quotes, rules, tables, images round-trip |
+| Markdown paste/input rules | ✅ | Input rules for headings, bullet/ordered/task lists on typing, clipboard paste into the source field, and multi-line Markdown pasted into a top-level paragraph converts to blocks (headings, lists, tables, marks, code, quotes, images...) as one undoable edit; single-line markdown syntax pasted inline stays text [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Markdown/HTML export, per-page file import/export | 🟡 | Markdown body copies to clipboard, saves as `.md`, dropped `.md`/`.markdown`/`.txt` files or page ⋯ **Import Markdown file…** (in-app file browser) import as new pages (2 MB UTF-8 cap); **Save .html file** writes a self-contained HTML page with escaped text and safe-URL filtering (`markdown::to_html`). OS-native Open/Save dialogs, language-tagged fences and nested-list indentation preservation remain [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237), [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Copy/paste rich text, images, files; clipboard HTML sanitization | 🟡 | Desktop clipboard images paste as embedded PNGs through page ⋯ **Paste image from clipboard** (Arboard RGBA → PNG, 2 MB cap) and dropped `.png` files embed on the current page; rich-text clipboard round-trip, file paste and clipboard HTML sanitization remain [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
+| Find/replace | ✅ | **Find & replace** from Ctrl/Cmd+F, the page ⋯ menu or palette: searchable across all text blocks (including nested lists/tables), case-sensitive toggle, Previous/Next through matches with a context snippet, **Replace** for the current match and **Replace all** as one undo step; engine `find_matches`/`replace_all` covered by tests |
 | IME (CJK, dead keys, combining sequences) | 🟡 | TextEdit/IME guard exists; real IME pass pending [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Accessibility (AccessKit tree, screen reader, keyboard-only) | 🟡 | Gate fields, icon controls, task checkboxes and the painted lockup have AccessKit roles/labels; real screen-reader and keyboard-only pass pending [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| 2,000-block typing latency / large-vault virtualization | ⬜ | [#233](https://github.com/Pranesh-Selvaraj/Enclave/issues/233) gate |
+| 2,000-block typing latency / large-vault virtualization | 🟡 | Automated budget test covers a 2,000-block engine edit (~1 ms in debug) and a warm headless frame (~50 ms debug); full-window virtualization and a real-device typing pass remain [#233](https://github.com/Pranesh-Selvaraj/Enclave/issues/233) |
 
 ## 3. Whiteboard, graph and workspaces
 
 | Feature | Status | Where it lands / issue |
 | --- | --- | --- |
-| Infinite whiteboard: pan/zoom/select | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
-| Sticky notes, rectangles, ellipses, arrows, text, frames, page embeds | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
-| Mind maps (Tab child), drag/align | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
-| Presentation mode, PNG export | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
-| Whiteboard layout persisted per page | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
-| Backlink graph, zoom/pan/focus | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
-| Split view, draggable divider, autosave both panes | ⬜ | [#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238) |
+| Infinite whiteboard: pan/zoom/select | ✅ | Paper/Whiteboard toggle on each page; drag the canvas to pan, scroll to zoom, **Fit** frames the content, click to select, drag to move, Delete/Backspace removes |
+| Sticky notes, rectangles, ellipses, text | ✅ | Toolbar adds the four basic elements; sticky text auto-sizes, double-click any element to edit it, and the selection gets an accent stroke |
+| Arrows, frames, page embeds | ✅ | Toolbar placement with fixed defaults; arrowheads, titled frame with child containment on drag, embed page picker + double-click open; compatible `arrow`/`frame`/`embed` elements |
+| Resize handles | ✅ | Selected elements show eight handles (edges/corners) with directional cursors and a 24-unit minimum; arrows expose start/end handles; press-origin hit testing keeps handle drags stable; handles are hidden in presentation/export |
+| Drag-to-create elements | ✅ | Second-row **Tool** picker (Select, Sticky, Rectangle, Ellipse, Arrow, Text, Frame, Page embed, Mind map); drag sizes from the press point, click/tiny drags place defaults, text/mm-node open the editor and embed opens the picker; single-shot return to Select and Esc cancel; arrows preserve signed start/end points |
+| Mind maps (Tab child), drag/align | ✅ | `mm-node` elements with curved parent edges and auto-width text; Tab or right-click **Add child** creates right/below children; dragging a node carries its descendant subtree; deleting removes the subtree; **Tidy** recursively aligns children with 24-unit gaps for the selected tree or all trees |
+| Presentation mode, PNG export | ✅ | **Present** shows frames full-window in y/x order with fit-and-clip camera, title, count, arrow buttons and ←/→/Space/↑/↓/Esc keys; **Export PNG** renders bounds + 48 padding to the exports folder via a viewport screenshot + PNG encoder (current window resolution; native Save dialog pending) |
+| Whiteboard layout persisted per page | ✅ | One `whiteboard` block per document (`{docId}-whiteboard`, sort 1), block-JSON v1 compatible with the retired app; view mode resets to Paper on open |
+| Backlink graph, zoom/pan/focus | ✅ | Sidebar **Graph** and palette **Graph view**: active pages as nodes, `[[title]]` references as undirected edges, deterministic force layout, hover link highlight, click-to-open, drag pan, pointer-anchored zoom, Fit and Refresh; first 150 pages by title, archived excluded |
+| Split view, draggable divider, autosave both panes | ✅ | Two-pane editor with page picker, draggable divider (32–68% bounds), independent save state and crash-safe flush; see section 1 row for details |
 
 ## 4. AI and knowledge
 
@@ -99,12 +110,12 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 
 | Feature | Status | Where it lands / issue |
 | --- | --- | --- |
-| mDNS discovery, manual peer, encrypted WebSocket sync | ✅ | Core; desktop sync UI pending |
-| Sync screen: address, peers, add peer, status/last sync | ⬜ | [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
-| Background sync, notification/status | ⬜ | [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
+| mDNS discovery, manual peer, encrypted WebSocket sync | ✅ | Core; desktop **Sync** screen + Android sync service |
+| Sync screen: address, peers, add peer, status/last sync | ✅ | Desktop sidebar **Sync** / palette **Sync devices**: enable toggle, local address, discovered peers with Connected/Waiting, last sync time, manual host:port connect, Refresh |
+| Background sync, notification/status | 🟡 | Android foreground service; desktop sync runs while the app is open, forwards core `SyncEvent`s into completion/failure toasts with page/block counts and refreshes note/folder/tag lists (reloading the open page when clean); OS notifications and background sync when closed pending [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
 | Conflict handling and document-level LWW | ✅ | Core; UI surfacing pending |
 | Sync v4: block deltas, compression, attachments, settings/templates, resumable transfers | ⬜ | Core work first (benefits Android); [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
-| Backup/export, restore, same-vault rule (ADR 0007) | 🟡 | Core; desktop UI pending [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Backup/export, restore, same-vault rule (ADR 0007) | ✅ | Core `VACUUM INTO` backup + staged restore; desktop Settings → Vault backup/restore (path input, 512 MiB cap), Android SAF backup/restore; native file picker pending [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Open Tauri v1.x vaults and fixtures | ✅ | Core contract/fixtures; no Tauri build needed |
 | Multiple vaults (ADR 0012) | ⬜ | #222, [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 
@@ -112,14 +123,18 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 
 | Feature | Status | Where it lands / issue |
 | --- | --- | --- |
-| Auto/light/dark/Monochrome, accent presets, custom accent | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| Background styles (Matte/Soft glow/Glass), corners, fonts, density, OLED, reduced motion | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| Editor font size/page width | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| Backup/restore settings, update channel, About | 🟡 | Core version/updater pieces; UI [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Auto/light/dark, accent presets and custom accent | ✅ | Auto/Dark/Light, six accessible presets and a colour well storing `#RRGGBB`; the on-accent ink follows custom colours |
+| Monochrome theme | ✅ | `desktop_theme=monochrome` selects a strict neutral dark grayscale palette with no hue; accent controls note grayscale-only, OLED is disabled, page/template emoji are hidden, covers/stickies are desaturated, and the gate uses the bundled monochrome lockup |
+| Background styles (Matte/Soft glow/Glassy) | ✅ | Matte solid; Soft glow accent ambient gradient behind central content; Glassy stronger gradient with translucent panel/window surfaces (native approximation, no backdrop blur) |
+| OLED true black | ✅ | `desktop_oled` switch makes dark surfaces pure black in dark mode; persisted in the encrypted vault |
+| Corner presets and reduced motion | ✅ | Standard/Rounded/Rounder scales egui windows/menus/widgets and custom-painted card radii via a theme-derived delta; Reduce motion sets `Style::animation_time` to zero |
+| Typeface selection and density | ✅ | Inter (bundled default), System, Serif and Mono (`desktop_typeface`); System/Serif load common platform faces with bundled Inter fallback, and Mono uses JetBrains Mono across UI and editor. Narrow/Normal/Wide density controls sidebar width and spacing |
+| Editor font size/page width | ✅ | Compact/Wide/Full page width plus Small/Default/Large/Extra large editor text scaling |
+| Backup/restore settings, update channel, About | 🟡 | Settings now has **Vault** backup/restore and **About** version + opt-in update check/verified download; update channel selector pending [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Native menus, file dialogs, drag-and-drop, notifications, global shortcuts | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Tray/wallpaper widget, quick capture | ⬜ | [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
-| Signed installers (.deb/.AppImage, .msi/NSIS, .dmg) and notarisation | ⬜ | [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241) |
-| Verified auto-update (SHA-256 + Ed25519) | 🟡 | Core verifier exists; desktop orchestration [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241) |
+| Signed installers (.deb/.AppImage, .msi/NSIS, .dmg) and notarisation | 🟡 | Desktop release workflow builds AppImage/.deb, NSIS `.exe` and `.dmg` and signs assets with the updater key; Apple signing/notarisation are conditional on secrets, tag cut still paused [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241) |
+| Verified auto-update (SHA-256 + Ed25519) | 🟡 | Core verifier + desktop Settings **Check for updates** / **Download update** (verified into `updates/`); installer launch/install remains manual and tag assets await the release cut [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241) |
 | Android share target/widgets/Quick Settings tile | ✅ (Android) | Native Android, not desktop |
 | iOS | ⬜ | Roadmap: a native iOS app on the same core/contract; not part of desktop parity |
 
@@ -134,7 +149,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Tauri-created vaults open and sync | ✅ Core fixtures; manual pass per release |
 | Golden block fixture round-trips | ✅ `block-schema-v1.json` tests |
 | Sync protocol v3 compatibility; v4 planned | ✅ Core / ⬜ v4 |
-| Desktop release signatures/updates | ⬜ [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241) |
+| Desktop release signatures/updates | 🟡 | Desktop release workflow signs assets with the pinned key and the app verifies downloads; tag cut awaits version bump/secrets [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241) |
 
 ## Retired with the Tauri app
 

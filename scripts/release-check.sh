@@ -47,7 +47,25 @@ else
 fi
 
 if [[ -n "$tag_arg" ]]; then
-  echo "  ! tag/version policy is owned by #241; not enforced yet"
+  tag_ver="${tag_arg#v}"
+  if [[ "$desktop_ver" == "$tag_ver" ]]; then
+    pass "desktop version matches the release tag ($tag_ver)"
+  else
+    fail "desktop version ($desktop_ver) does not match the release tag ($tag_ver)"
+  fi
+  if grep -q "^## \\[$tag_ver\\]" CHANGELOG.md; then
+    pass "CHANGELOG has an entry for $tag_ver"
+  else
+    fail "CHANGELOG has no '## [$tag_ver]' entry"
+  fi
+  android_base="${android_name%-native}"
+  if [[ "$android_base" == "$tag_ver" ]]; then
+    pass "Android versionName matches the release tag ($android_name)"
+  else
+    fail "Android versionName ($android_name) does not match the release tag ($tag_ver)"
+  fi
+elif [[ -n "$changelog_ver" ]]; then
+  echo "  (tag/version policy is enforced when a tag is passed: release-check.sh vX.Y.Z)"
 fi
 
 echo "── Native Android pre-flight ──"

@@ -80,7 +80,7 @@ enclave/
 
 ## Releases
 
-Native release pipelines are tracked in [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241). Until they land, tag releases pause; existing Tauri releases remain installable. `scripts/release-check.sh` validates the desktop version, Android `version.properties` and the CHANGELOG before tagging.
+Native release pipelines are tracked in [#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241). `.github/workflows/desktop-release.yml` builds and signs the Linux AppImage/.deb, Windows NSIS `.exe` and macOS `.dmg`, and `.github/workflows/android-app.yml` builds/signs the Android APK/AAB on tags. Version declarations are prepared for the first native train, `0.2.0` (`0.2.0-native`, versionCode 3), with a matching `CHANGELOG.md` entry; `scripts/release-check.sh v0.2.0` validates the versions, Android `version.properties` and CHANGELOG before tagging. Cutting the tag still requires the repository signing secrets and the open acceptance passes (src/desktop IME/accessibility/real-UI latency, Android device pass) to be signed off. Historical Tauri releases remain installable.
 
 Release notes follow the standing rule: a detailed, self-contained prose description in `CHANGELOG.md` and the same text on the forge release page. Never substitute generated PR lists or commit logs for the notes.
 

@@ -187,10 +187,10 @@
             <span class="tab-label">Graph</span>
             <span class="tab-copy" aria-hidden="true"><span class="tab-title">See the connections</span><span class="tab-text">Every link becomes a map of how your notes fit together.</span></span>
           </button>
-          <button class="tour-tab" type="button" role="tab" id="tab-ai" aria-controls="view-ai" aria-selected="false" tabindex="-1" aria-label="Local AI" data-window-title="Local assistant">
+          <button class="tour-tab" type="button" role="tab" id="tab-ai" aria-controls="view-ai" aria-selected="false" tabindex="-1" aria-label="Local AI (planned)" data-window-title="Local assistant">
             <span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"/></svg></span>
-            <span class="tab-label">Local AI</span>
-            <span class="tab-copy" aria-hidden="true"><span class="tab-title">An assistant you host</span><span class="tab-text">Opt-in, and only the endpoint you configure. Local models never need the internet.</span></span>
+            <span class="tab-label">Local AI · planned</span>
+            <span class="tab-copy" aria-hidden="true"><span class="tab-title">An assistant you host</span><span class="tab-text">Planned, not in the current native builds: opt-in, and only the endpoint you configure.</span></span>
           </button>
           <span class="tab-rule" aria-hidden="true"></span>
         </div>
@@ -393,7 +393,7 @@
               <section class="app-panel" id="view-ai" role="tabpanel" aria-labelledby="tab-ai">
                 <header class="view-head">
                   <h2 class="view-title"><span class="view-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"/></svg></span> An assistant you host</h2>
-                  <p>Choose an endpoint you trust. This preview uses sample answers; the app calls only the endpoint you configure.</p>
+                  <p>Planned, not yet in the native apps. This preview uses sample answers to show the intended flow; when it ships it will talk only to the endpoint you configure.</p>
                 </header>
                 <div class="demo ai-demo" data-demo="ai">
                   <div class="ai-head">
@@ -418,7 +418,7 @@
                     <input class="ai-input" type="text" name="prompt" placeholder="Ask about your notes…" aria-label="Ask the local assistant" autocomplete="off" maxlength="160">
                     <button class="btn btn-primary btn-small" type="submit">Ask</button>
                   </form>
-                  <p class="ai-note">Sample answers in this preview. In the app, answers come only from the endpoint you configure.</p>
+                  <p class="ai-note">Sample answers in this preview. Local AI is on the roadmap and is not yet in the native builds.</p>
                 </div>
               </section>
             </div>
@@ -429,7 +429,7 @@
             <button type="button" data-try="sync"><svg class="icon" aria-hidden="true"><use href="#i-network"/></svg> Send a change</button>
             <button type="button" data-try="board"><svg class="icon" aria-hidden="true"><use href="#i-sticky"/></svg> Add a sticky</button>
             <button type="button" data-try="graph"><svg class="icon" aria-hidden="true"><use href="#i-graph"/></svg> Follow a link</button>
-            <button type="button" data-try="ai"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"/></svg> Ask local AI</button>
+            <button type="button" data-try="ai"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"/></svg> Preview local AI</button>
           </div>
           <div class="hero-fine">
             <span class="fine-live"><span class="live-dot" aria-hidden="true"></span> Live preview — try it, or take the controls.</span>
@@ -455,7 +455,7 @@
           <li class="fact" data-reveal><p class="fact-num">0</p><p>cloud servers. Your notes never need one.</p></li>
           <li class="fact" data-reveal><p class="fact-num">1</p><p>encrypted vault for pages, blocks, search and embeddings.</p></li>
           <li class="fact" data-reveal><p class="fact-num">12</p><p>words recover your vault without a password.</p></li>
-          <li class="fact" data-reveal><p class="fact-num">100%</p><p>offline by default. Sync and AI are opt-in.</p></li>
+          <li class="fact" data-reveal><p class="fact-num">100%</p><p>offline by default. Sync and updates are opt-in.</p></li>
         </ul>
       </div>
     </section>
@@ -526,9 +526,9 @@
 
           <article class="tile tile-ai" data-reveal>
             <div class="tile-ai-copy">
-              <p class="label">Local AI</p>
+              <p class="label">Roadmap · Local AI</p>
               <h3><svg class="icon" aria-hidden="true"><use href="#i-sparkles"/></svg> AI on your terms</h3>
-              <p>The assistant is opt-in and talks only to the endpoint you configure: Ollama, llama.cpp, LM Studio, vLLM — or an API you choose. Embeddings can run fully offline inside the app.</p>
+              <p>Planned, not in the current native builds: an opt-in assistant that talks only to the endpoint you configure — Ollama, llama.cpp, LM Studio, vLLM or an API you choose. Embeddings will run fully offline inside the app.</p>
             </div>
             <div class="tile-visual viz-ai" aria-hidden="true">
               <div class="va-head"><span>127.0.0.1</span><i>local</i></div>
@@ -627,7 +627,7 @@
             <span class="icon-box"><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg></span>
             <div>
               <h3>Nothing phones home</h3>
-              <p>No account, no analytics, no crash reporting and no license check. The optional assistant contacts only the endpoint you configure — or nothing at all.</p>
+              <p>No account, no analytics, no crash reporting and no license check. There is no AI service today; the planned assistant will contact only the endpoint you configure.</p>
               <ul class="spec">
                 <li><code>No account</code> no identity server</li>
                 <li><code>No telemetry</code> no analytics SDK</li>
@@ -750,11 +750,11 @@
         <div class="faq" data-reveal>
           <details>
             <summary>Does Enclave need an internet connection?</summary>
-            <p>No. Creating, editing and searching work entirely offline. Sync uses your local Wi‑Fi. The optional assistant can use a local endpoint that never touches the internet, and update checks are strictly opt-in.</p>
+            <p>No. Creating, editing and searching work entirely offline. Sync uses your local Wi‑Fi, and update checks are strictly opt-in.</p>
           </details>
           <details>
             <summary>Where are my notes stored?</summary>
-            <p>In one encrypted SQLCipher vault on your device. Backups are still-encrypted snapshots, and there is no server that holds a copy. The desktop app can export Markdown and HTML when you want a portable copy.</p>
+            <p>In one encrypted SQLCipher vault on your device. Backups are still-encrypted snapshots, and there is no server that holds a copy. The desktop app can export Markdown or a self-contained HTML page when you want a portable copy.</p>
           </details>
           <details>
             <summary>What happens if I forget my password?</summary>
@@ -773,8 +773,8 @@
             <p>The native Android app is part of the move away from the old webview shell. It builds, signs and runs the same encrypted core, but real-device sync, widgets and a TalkBack pass are still tracked as open work.</p>
           </details>
           <details>
-            <summary>What does the AI assistant send?</summary>
-            <p>Only the prompt and page context you ask it to use, and only to the endpoint you configure. With a local endpoint such as Ollama, nothing leaves your machine; Enclave has no cloud AI service. The homepage demo uses sample answers and sends nothing.</p>
+            <summary>Is there an AI assistant yet?</summary>
+            <p>Not in the current native builds; it is on the roadmap. The planned design is opt-in and sends only the prompt and page context you ask it to use to the endpoint you configure. With a local endpoint such as Ollama, nothing would leave your machine; Enclave has no cloud AI service. The homepage demo uses sample answers and sends nothing.</p>
           </details>
           <details>
             <summary>Does sync work over the internet?</summary>

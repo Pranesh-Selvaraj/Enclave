@@ -88,7 +88,7 @@ fn set_cipher_pragmas(conn: &Connection, key: &[u8]) -> rusqlite::Result<()> {
 /// changes. The value lives in SQLite's `user_version`, so it travels with the
 /// encrypted database file and any build can tell exactly how old a vault is.
 /// Versions are never renumbered.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -176,8 +176,17 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         version = 1;
     }
 
-    // Future migrations append here:
-    // if version < 2 { apply_v2(conn)?; set_schema_version(conn, 2)?; version = 2; }
+    // v2 rebuilds the derived FTS projection with separators between block
+    // nodes. Older indexes concatenated adjacent paragraphs/headings, which
+    // produced unreadable search snippets and merged adjacent tokens.
+    if version < 2 {
+        rebuild_fts_index(conn)
+            .map_err(|e| format!("Failed to rebuild the full-text search index: {e}"))?;
+        set_schema_version(conn, 2)
+            .map_err(|e| format!("Failed to record vault schema v2: {e}"))?;
+        version = 2;
+    }
+
     let _ = version;
 
     Ok(())
@@ -219,11 +228,31 @@ fn extract_text(value: &serde_json::Value, out: &mut String) {
             }
         }
         serde_json::Value::Object(map) => {
-            for (k, v) in map {
-                if k == "type" || k == "attrs" {
-                    continue;
+            if let Some(text) = map.get("text").and_then(serde_json::Value::as_str) {
+                out.push_str(text);
+                return;
+            }
+            if let Some(content) = map.get("content") {
+                // Block nodes are nested content containers. Put a word
+                // boundary before the next one so FTS and search snippets do
+                // not merge the end of one paragraph with the start of the
+                // next. Inline text runs have no `content` field, so their
+                // exact spacing and marks remain untouched.
+                if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                    out.push(' ');
                 }
-                extract_text(v, out)
+                extract_text(content, out);
+            } else if map.get("type").and_then(serde_json::Value::as_str) == Some("hardBreak")
+                && !out.is_empty()
+                && !out.ends_with(char::is_whitespace)
+            {
+                out.push(' ');
+            } else {
+                for (key, value) in map {
+                    if key != "type" && key != "attrs" {
+                        extract_text(value, out);
+                    }
+                }
             }
         }
         _ => {}
@@ -282,6 +311,38 @@ fn fts_index_block(db: &Connection, block: &Block) -> rusqlite::Result<()> {
         rusqlite::params![block.document_id, block.id, title, text],
     )?;
     Ok(())
+}
+
+/// Rebuild the FTS projection after its extraction semantics change. The
+/// source documents and blocks are authoritative; this derived index can
+/// always be recreated without touching user content.
+fn rebuild_fts_index(db: &Connection) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    tx.execute("DELETE FROM blocks_fts", [])?;
+
+    {
+        let mut stmt = tx.prepare("SELECT id, title FROM documents WHERE deleted_at IS NULL")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, title) = row?;
+            fts_index_doc_title(&tx, &id, &title)?;
+        }
+    }
+
+    {
+        let mut stmt = tx.prepare(&format!(
+            "{BLOCK_COLS} WHERE b.type = 'doc'
+             AND EXISTS (SELECT 1 FROM documents d WHERE d.id = b.document_id AND d.deleted_at IS NULL)"
+        ))?;
+        let rows = stmt.query_map([], row_to_block)?;
+        for row in rows {
+            fts_index_block(&tx, &row?)?;
+        }
+    }
+
+    tx.commit()
 }
 
 // ── Embeddings (RAG) — manual sync, mirrors FTS ─────────────────────────────
@@ -1744,6 +1805,56 @@ mod tests {
     }
 
     #[test]
+    fn fts_v2_rebuilds_old_concatenated_block_text() {
+        let conn = Connection::open_in_memory().unwrap();
+        create_tables(&conn).unwrap();
+        set_schema_version(&conn, 1).unwrap();
+        let now = "t";
+        let doc = Document {
+            id: "d1".into(),
+            title: "Boundary test".into(),
+            created_at: now.into(),
+            updated_at: now.into(),
+            is_favorite: false,
+            is_archived: false,
+            rev: 0,
+            deleted_at: None,
+            folder_id: None,
+        };
+        insert_document(&conn, &doc).unwrap();
+        insert_block(
+            &conn,
+            &Block {
+                id: "b1".into(),
+                document_id: "d1".into(),
+                block_type: "doc".into(),
+                content: serde_json::json!({"type":"doc","content":[
+                    {"type":"paragraph","content":[{"type":"text","text":"first"}]},
+                    {"type":"paragraph","content":[{"type":"text","text":"second"}]}
+                ]}),
+                sort_order: 0.0,
+                created_at: now.into(),
+                updated_at: now.into(),
+            },
+        )
+        .unwrap();
+        // Simulate the v1 FTS projection, which indexed adjacent blocks as one
+        // token and could not find `second` independently.
+        conn.execute(
+            "UPDATE blocks_fts SET content = 'firstsecond' WHERE block_id = 'b1'",
+            [],
+        )
+        .unwrap();
+        assert!(search_all(&conn, "second").unwrap().is_empty());
+
+        migrate(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 2);
+        let results = search_all(&conn, "second").unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].block_content, "first second");
+    }
+
+    #[test]
     fn fts_query_escapes_user_input() {
         assert_eq!(fts_match_query("hello"), "\"hello\"*");
         assert_eq!(fts_match_query("a b"), "\"a\"* AND \"b\"*");
@@ -1754,12 +1865,16 @@ mod tests {
     #[test]
     fn extract_text_walks_doc_json() {
         let v = serde_json::json!({"type":"doc","content":[
-            {"type":"paragraph","content":[{"type":"text","text":"alpha "}]},
-            {"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"beta"}]}
+            {"type":"paragraph","content":[{"type":"text","text":"alpha"}]},
+            {"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"beta"}]},
+            {"type":"paragraph","content":[
+                {"type":"text","text":"bold"},
+                {"type":"text","text":" and plain"}
+            ]}
         ]});
         let mut out = String::new();
         extract_text(&v, &mut out);
-        assert_eq!(out, "alpha beta");
+        assert_eq!(out, "alpha beta bold and plain");
     }
 
     #[test]

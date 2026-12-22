@@ -10,7 +10,9 @@
 mod app;
 mod brand;
 mod core_worker;
+mod database;
 mod editor;
+mod markdown;
 
 fn main() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/icon.png"))

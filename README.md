@@ -39,13 +39,13 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **76 core tests · 36 desktop tests** | Contract fixtures, crypto, storage, editor and worker flows |
+| **77 core tests · 100 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
 | **MIT** | Fully open source, including the editor engine |
 
-> **Project status:** the native Android app is the current reference build; the Rust desktop is under active development. The website below is the best way to see the product.
+> **Project status:** the repository is native-only. The native Android app is the release-shaped side of the product, while the Rust desktop is an actively developed preview with broad feature coverage but no signed installers or update path yet. Tag releases are paused until the native release pipelines land; see [`docs/STATUS.md`](docs/STATUS.md). The website below is the best way to see the product.
 
 <p align="center">
   <a href="https://pranesh-selvaraj.github.io/Enclave/"><strong>Take the interactive product tour →</strong></a>
@@ -65,7 +65,7 @@
 
 The vault is one SQLCipher-encrypted SQLite file containing documents, blocks, folders, settings and derived search data. The master key is derived from your password/recovery phrase and exists in memory only while unlocked.
 
-Sync carries **documents, blocks and folders**. Full-text indexes, embeddings and device settings stay local; the encryption key never leaves the device. The only optional outbound traffic is an AI provider you explicitly configure.
+Sync carries **documents, blocks and folders**. Full-text indexes, embeddings and device settings stay local; the encryption key never leaves the device. No AI provider is contacted today; when the planned AI support ships, a provider you explicitly configure would be the only optional outbound traffic.
 
 </details>
 
@@ -73,7 +73,7 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 
 - **Your notes never leave your devices.** The vault is encrypted before it touches disk. Sync is peer-to-peer on your LAN, not a relay.
 - **Native, not a web app in a window.** A Rust desktop and a Kotlin/Compose Android app, both on one audited Rust core. No browser engine, no JavaScript runtime, no C ABI.
-- **A real workspace, not a text box.** Rich text, tables, tasks, code, images, databases, whiteboards, a backlink graph and split view.
+- **A real workspace, not a text box.** Rich text, tables, tasks, code, databases, a whiteboard, a backlink graph and split view.
 - **AI on your terms.** Opt-in, local-first retrieval, explicit remote consent, citations, and agent tools that the app executes after approval — not the model.
 - **Open source end to end.** MIT core, fixtures and editor engine. The security model is documented; the vault format is versioned.
 
@@ -102,42 +102,43 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 ### Vault and account
 
 - One encrypted vault per install, created with a password and a 12-word recovery phrase shown once.
-- Unlock with the password or the recovery phrase; change the password without re-encrypting the vault.
-- Auto-lock, manual lock, encrypted backup and same-vault restore.
+- Unlock with the password; recovery-phrase restore is in the Android app, and the desktop **Restore from backup…** dialog accepts either the password or the 12-word phrase (the forgotten-password dialog is planned).
+- Auto-lock and manual lock on both apps; encrypted backup and same-vault restore are in both apps (desktop takes a backup path in Settings → Vault until native file dialogs land).
 - No account, no Enclave server, no telemetry. The app works fully offline.
 
 ### Notes and knowledge
 
-- Notes with headings, rich text, lists, tasks, quotes, code, tables, images, files and links.
-- Folders, tags, favourites, search, trash and archive.
-- Page links, backlinks, mentions, page embeds and a table of contents.
-- Built-in and user-created templates.
-- Android layouts (List, Gallery, Cards, Icons), sorting and one-handed search.
-- Desktop sidebar, split view and command palette.
+- Notes with headings, rich text, lists, tasks, quotes, callouts, toggles, code, tables, bookmarks, page embeds, PNG images and links.
+- Folders, tags, favourites, search, trash and archive. (The desktop has folders, tags, favourites, sidebar views, a command palette and a trash view with restore; Android is a feature slice with its own layouts, templates and trash work still in progress.)
+- Page links, backlinks and a table of contents. A **Page link** picker (slash menu and Insert block grid) inserts `[[Title]]` links that resolve in the backlinks rail. Inline `[[` autocomplete and mentions are planned.
+- Android layouts (List, Gallery, Cards, Icons), sorting and one-handed search; user-created templates on both apps (stored device-locally in the vault).
+- Desktop sidebar, split view, graph view and command palette.
+- Built-in templates (Blank, Checklist, Meeting Notes, Project Plan, Daily Journal, Book Notes) plus user-saved templates from any page (desktop **Save as template…**, Android template editor).
 
 ### Editor
 
-- Block-based ProseMirror/TipTap JSON document model.
+- Block-based ProseMirror JSON document model shared by both apps.
 - Marks: bold, italic, strike, inline code and links.
 - Nested lists, tasks, quotes, callouts, toggles, dividers and fenced code.
-- Tables with headers and cell editing.
-- Images, PDFs and arbitrary files stored in the vault.
-- Slash commands, bubble formatting menu, block drag handles and block menu.
-- Markdown source, Markdown/HTML export, Markdown import and encrypted whole-vault backup.
+- Tables with headers, cell editing and row/column operations.
+- Embedded PNG images on desktop (up to 2 MB, chosen via slash/insert **Image**, page ⋯ **Insert image…**, page ⋯ **Paste image from clipboard**, or dropped onto the window) stored inline in the encrypted page block so they render offline and sync with the document; PDFs, arbitrary files and other formats are planned.
+- Slash commands, bubble formatting menu, block drag handles and block menu (desktop).
+- Markdown source toggle, Markdown and self-contained HTML export (clipboard, `.md` or `.html` in the exports folder), Markdown drop-import and a built-in file picker for Markdown import on desktop; encrypted whole-vault backup and restore on both apps (Android SAF picker, desktop Settings → Vault with an in-app backup browser). Rich attachment blocks and OS-native file dialogs are planned.
+- Find and replace in the open page on desktop (case-sensitive toggle, match count/snippet, previous/next, replace and one-step replace all).
 - Undo/redo, autosave and a native text surface that respects the platform's IME.
 
-### Whiteboard, databases and graph
+### Whiteboard, databases and graph (desktop preview)
 
 - **Whiteboard:** infinite canvas, stickies, shapes, arrows, text, frames, page embeds, mind maps, presentation mode and PNG export.
 - **Databases:** typed rows, multiple column types, table/kanban/list/gallery/timeline views, grouping, sorting, filters and linked databases.
 - **Graph:** backlink graph with zoom, pan and page focus.
 - **Split view:** two pages side by side, both autosaving.
 
-### Android and desktop integration
+### Android integration
 
 - **Android:** home-screen widgets, pinned note, quick capture, Quick Settings tile, launcher shortcuts and share target; foreground sync service; Keystore-wrapped widget cache; SAF backup; release-build screenshot protection.
-- **Desktop:** native menus, keyboard shortcuts, tray quick capture, wallpaper-style widget, themes, accent colours, density, fonts and OLED mode.
-- **Updates:** opt-in only; SHA-256 and a pinned Ed25519 signature are verified before any installer can run.
+- **Desktop:** keyboard shortcuts, themes (Auto/Dark/Light/Monochrome), accent colours, density, typefaces, Monochrome and OLED mode, a LAN sync screen (enable/disable, discovered peers, manual host:port connect, last sync), vault backup/restore, and opt-in update check with verified download. Native menus, file pickers, tray quick capture, wallpaper widget, notifications and global shortcuts are planned ([#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)).
+- **Updates:** opt-in only. The core verifies downloads against SHA-256 and a pinned Ed25519 signature. Android has an update check; the desktop Settings → About panel checks for updates and downloads the verified platform asset into `updates/`. Launching the installer automatically and signed/notarised installer assets await the native release cut ([#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241)).
 
 ## For users
 
@@ -146,7 +147,7 @@ Start with the [website](https://pranesh-selvaraj.github.io/Enclave/) for the in
 - **Private by default.** The vault is encrypted at rest; the encryption key exists in memory only while unlocked.
 - **Offline by default.** Create, edit and organise pages with no network. Sync is an enhancement, not a requirement.
 - **Yours for the long term.** The vault is a SQLite file you can back up, restore and read with an open format. The recovery phrase is the root of access.
-- **No lock-in.** Markdown and HTML export per page; encrypted whole-vault backup and restore.
+- **No lock-in.** Markdown and self-contained HTML export, plus Markdown drop-import, on desktop; encrypted whole-vault backup and restore on both apps.
 
 ## For developers
 
@@ -184,17 +185,17 @@ Every page is a block document stored as ProseMirror/TipTap JSON. The same docum
 | **Keys** | BIP39 12-word mnemonic; Argon2id (64 MiB, 3 passes, 4 lanes); AES-256-GCM for `vault.key` |
 | **Sync** | mDNS discovery, WebSocket, HMAC-SHA256 auth, XChaCha20-Poly1305 sealed frames |
 | **Search** | FTS5 + `sqlite-vec` ANN inside the encrypted database |
-| **AI** | Opt-in local embeddings/RAG; OpenAI-compatible local or remote providers; app-enforced agent tools |
+| **AI** | Planned, not yet in the native apps: opt-in local embeddings/RAG; OpenAI-compatible local or remote providers; app-enforced agent tools ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)) |
 | **Website** | Static HTML/CSS/JS assembled by a Node script; GitHub Pages |
 
 ## Platforms
 
 | Platform | Target |
 | --- | --- |
-| **Android** (arm64) | Native Kotlin + Compose app; current reference build |
-| **Linux** (x86_64) | Native Rust desktop; `.deb` / `.AppImage` packaging |
-| **Windows** (x86_64) | Native Rust desktop; `.msi` / NSIS packaging |
-| **macOS** (Apple Silicon) | Native Rust desktop; `.dmg` packaging and notarisation |
+| **Android** (arm64) | Native Kotlin + Compose app; feature slice, real-device pass pending (#188) |
+| **Linux** (x86_64) | Native Rust desktop development preview; AppImage/`.deb` packaging in the release workflow, tag cut pending (#241) |
+| **Windows** (x86_64) | Native Rust desktop development preview; NSIS `.exe` packaging in the release workflow, tag cut pending (#241) |
+| **macOS** (Apple Silicon) | Native Rust desktop development preview; `.dmg` packaging/notarisation in the release workflow, tag cut pending (#241) |
 | **iOS** | **Roadmap** — a native iOS app is planned on the same Rust core; the versioned contract is designed to support it. See the [roadmap](https://pranesh-selvaraj.github.io/Enclave/#roadmap). |
 
 ## Editor
@@ -210,26 +211,26 @@ Every page toggles between **Paper** (documents) and **Whiteboard** (infinite ca
 | Quote, callout, toggle, divider | Structural blocks for notes and documents |
 | Code block | Monospace editing with a language label |
 | Table | Header row and editable cells |
-| Image, PDF, file | Stored in the vault, previewed inline and opened with the system viewer |
 | Bookmark | A URL card |
 | Page embed | An inline card for another page |
 | Database and linked database | Typed rows with table/kanban/list/gallery/timeline views |
-| Template | Start from a checklist, meeting notes, project plan, journal, book notes or your own template |
+| Template | Start from a checklist, meeting notes, project plan, journal, book notes or a saved user template (desktop and Android) |
 
-Formatting lives on the selection: bold, italic, strike, inline code and links. The block handle duplicates, removes, cuts and copies blocks. Page links, mentions and backlinks connect the vault; the outline panel tracks the current heading.
+Embedded PNG images render inline on desktop; PDFs, arbitrary file attachments and other image formats are planned ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)).
+
+Formatting lives on the selection: bold, italic, strike, inline code and links. The block handle duplicates, removes, cuts and copies blocks. Page links and backlinks connect the vault; the outline panel tracks the current heading. Inline link autocomplete and mentions are planned.
 
 ### Editor chrome
 
 - Command palette (`Ctrl/Cmd+K`), new page and sidebar toggle.
 - Page emoji, cover, tags and favourite state.
 - Created/modified time and word count.
-- Delete-to-trash with undo.
-- Markdown source toggle and Markdown/HTML export.
-- Ask-AI panel with sources and citations.
+- Delete-to-trash with restore (desktop).
+- Markdown source toggle and Markdown export/import (desktop).
 
 ## Whiteboard, databases and graph
 
-The whiteboard is an infinite canvas for thinking in space: stickies, shapes, arrows, text, frames, page embeds and mind maps (Tab creates a child node). Frames can be presented as a sequence, and the canvas exports to PNG. The graph view maps page links and backlinks and lets you travel through the vault visually.
+The whiteboard, databases, graph and split view are implemented in the Rust desktop preview. Android cross-editor parity is still in progress.
 
 ## Sync
 
@@ -239,13 +240,13 @@ Sync is **LAN-only and peer-to-peer**:
 2. They open a WebSocket and perform a challenge-response handshake using a key derived from the vault seed phrase.
 3. After authentication, every frame is sealed with XChaCha20-Poly1305 under a per-session key.
 4. Peers exchange a digest, request what they need, send documents/blocks/folders, merge with document-level last-write-wins and acknowledge.
-5. The Android foreground service keeps sync alive with a visible notification; the desktop shows peer and last-sync status.
+5. The Android foreground service keeps sync alive with a visible notification. The desktop **Sync** screen enables the same core network, shows this device's address, discovered peers (Connected/Waiting), last-sync time and a manual host:port connect for mDNS-blocked networks; the preference is stored device-locally in vault settings.
 
 No relay, no cloud, no account. Devices on the same Wi-Fi see only ciphertext and an mDNS name. Sync assumes a network you control; do not sync across an untrusted network.
 
 ## Local AI
 
-The AI layer is **opt-in and off by default**. It is designed around the vault, not a cloud service:
+The AI layer is **planned, not yet in the native apps** ([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)). The design is opt-in and off by default, built around the vault rather than a cloud service:
 
 - **Retrieval:** blocks are embedded locally on save and stored in the encrypted database; questions retrieve the most relevant pages with vector + full-text search.
 - **Answers:** a local OpenAI-compatible server (Ollama, llama.cpp/llama-server, LM Studio, vLLM) or an explicitly configured remote provider. Remote use shows the context being sent and requires consent.
@@ -261,7 +262,7 @@ See [SECURITY.md](SECURITY.md) for the data boundary.
 - **Key file:** `vault.key` stores the mnemonic re-encrypted with Argon2id (fresh salt) and AES-256-GCM under the password. It is useless without that password.
 - **In transit:** mutually authenticated, encrypted LAN frames. Only devices with the same vault key can join; a wrong-key peer is rejected before any data.
 - **Shell isolation:** desktop and Android own windows and input. Crypto, storage and sync stay in the core; no plaintext key material crosses the UI boundary.
-- **Updates:** opt-in only. Downloads are checked against GitHub's size and SHA-256 and a pinned Ed25519 signature before an installer can run.
+- **Updates:** opt-in only. The core verifies downloads against SHA-256 (including GitHub's asset digest) and a pinned Ed25519 signature; desktop and Android surface the check.
 - **No cloud:** the only optional outbound traffic is the AI provider you configure.
 
 ## Build and test
