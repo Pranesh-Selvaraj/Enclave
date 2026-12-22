@@ -159,7 +159,10 @@ account, cloud relay or external server.
   networks where mDNS discovery is blocked. The device being dialled needs the
   same vault and sync enabled.
 - **Refresh** re-reads status. The window polls every two seconds while open;
-  closing it leaves sync running.
+  closing it leaves sync running. Core sync outcomes arrive even when the
+  window is closed: a merge shows a toast with page/block counts, refreshes
+  the sidebar lists and reloads the open page when there are no unsaved edits;
+  a peer failure shows an error toast and refreshes status.
 
 Both apps must hold the same vault key: a peer with a different vault is
 rejected during the challenge-response handshake before any frame is sent.
@@ -351,7 +354,10 @@ engine. The canonical document shape is
 - **Slash menu:** type `/` at the start of a paragraph to open the block menu.
   Keep typing to filter (for example `/hea`), use **Up/Down** to choose and
   **Enter** to insert; **Esc** closes it. Commands cover headings 1–3, bullet,
-  numbered and task lists, code blocks and a 2 × 2 table.
+  numbered and task lists, code blocks, callouts, tables, bookmarks, toggles,
+  page embeds, page links and a 2 × 2 table. **Page link** opens a searchable
+  page picker and inserts a plain `[[Title]]` wikilink into the block, which
+  the backlinks rail resolves.
 - **Tables:** click a cell and edit it. **Tab** moves to the next cell and
   **Shift+Tab** to the previous cell, wrapping at the table edges. Cell
   navigation does not mark the note dirty or create undo history. The

@@ -253,6 +253,15 @@ pub enum Event {
     },
     Restored,
     SyncStatus(SyncStatusInfo),
+    SyncDone {
+        peer: String,
+        docs_changed: u64,
+        blocks_changed: u64,
+    },
+    SyncPeerFailed {
+        host: String,
+        error: String,
+    },
     UpdateChecked(UpdateStatusInfo),
     UpdateDownloaded {
         path: String,
@@ -339,6 +348,37 @@ impl CoreWorker {
 
                 let mut sync_loop_started = false;
                 let mut pending_update: Option<core_api::updater::UpdateAsset> = None;
+
+                // Forward core sync outcomes to the UI even while no command is
+                // being processed; request a repaint so a background merge is
+                // visible when the window regains focus.
+                let mut sync_events = core.subscribe_sync_events();
+                let sync_event_tx = event_tx.clone();
+                let sync_ctx = ctx.clone();
+                runtime.spawn(async move {
+                    loop {
+                        match sync_events.recv().await {
+                            Ok(core_api::SyncEvent::Done {
+                                peer,
+                                docs_changed,
+                                blocks_changed,
+                            }) => {
+                                let _ = sync_event_tx.send(Event::SyncDone {
+                                    peer,
+                                    docs_changed,
+                                    blocks_changed,
+                                });
+                                sync_ctx.request_repaint();
+                            }
+                            Ok(core_api::SyncEvent::PeerFailed { host, error }) => {
+                                let _ = sync_event_tx.send(Event::SyncPeerFailed { host, error });
+                                sync_ctx.request_repaint();
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                });
 
                 while let Ok(command) = cmd_rx.recv() {
                     match command {

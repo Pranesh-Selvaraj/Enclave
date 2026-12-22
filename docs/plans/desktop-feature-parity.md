@@ -68,7 +68,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Slash commands, bubble menu, block drag handles and menu | ✅ | `/` block menu, selection bubble, a page-menu Block group (move/duplicate/delete/turn into) and a left-gutter grip that drags any top-level block to a new index with an insertion line and undo |
 | Inline block insertion menu | ✅ | Clicking a block's gutter grip opens a compact grid that inserts Paragraph, Heading 1–3, bullet/numbered/task list, code block or a 2 × 2 table immediately after that block |
 | Drag ghost / insertion-gap preview | ✅ | A floating type-and-text card follows the pointer, alongside the accent insertion line and the source block staying in place until drop |
-| Page links `[[`, mentions `@`, backlinks | 🟡 | Backlinks rail resolves `[[title]]`, with page jump; link insertion UI/autocomplete and mentions [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
+| Page links `[[`, mentions `@`, backlinks | 🟡 | Backlinks rail resolves `[[title]]`, with page jump; slash menu and Insert block grid include **Page link**, which opens a searchable page picker and inserts `[[Title]]`; inline `[[` autocomplete and mentions remain [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
 | Table of contents/outline | ✅ | Right rail lists headings with indentation and jumps to the block |
 | Markdown source toggle | ✅ | Page ⋯ **Markdown source…** edits the body as Markdown, Apply replaces the document as one undoable edit, Copy exports to the clipboard; headings, marks, lists, tasks, code, quotes, rules, tables, images round-trip |
 | Markdown paste/input rules | 🟡 | Input rules for headings, bullet/ordered/task lists and clipboard paste into the source field; converting a direct editor paste to blocks remains [#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237) |
@@ -112,7 +112,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | --- | --- | --- |
 | mDNS discovery, manual peer, encrypted WebSocket sync | ✅ | Core; desktop **Sync** screen + Android sync service |
 | Sync screen: address, peers, add peer, status/last sync | ✅ | Desktop sidebar **Sync** / palette **Sync devices**: enable toggle, local address, discovered peers with Connected/Waiting, last sync time, manual host:port connect, Refresh |
-| Background sync, notification/status | 🟡 | Android foreground service; desktop sync runs while the app is open and polls status only while the window is visible; notifications pending [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
+| Background sync, notification/status | 🟡 | Android foreground service; desktop sync runs while the app is open, forwards core `SyncEvent`s into completion/failure toasts with page/block counts and refreshes note/folder/tag lists (reloading the open page when clean); OS notifications and background sync when closed pending [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
 | Conflict handling and document-level LWW | ✅ | Core; UI surfacing pending |
 | Sync v4: block deltas, compression, attachments, settings/templates, resumable transfers | ⬜ | Core work first (benefits Android); [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
 | Backup/export, restore, same-vault rule (ADR 0007) | ✅ | Core `VACUUM INTO` backup + staged restore; desktop Settings → Vault backup/restore (path input, 512 MiB cap), Android SAF backup/restore; native file picker pending [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |

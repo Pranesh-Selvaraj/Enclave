@@ -2097,6 +2097,77 @@ impl EnclaveApp {
                 self.sync_peers = peers;
                 self.sync_last_sync_at = last_sync_at;
             }
+            Event::SyncPeerFailed { host, error } => {
+                let label = if let Some(peer) = self
+                    .sync_peers
+                    .iter()
+                    .find(|peer| peer.id == host || peer.host == host)
+                {
+                    if peer.name.trim().is_empty() {
+                        peer.host.clone()
+                    } else {
+                        peer.name.clone()
+                    }
+                } else if host.trim().is_empty() {
+                    "a peer".to_owned()
+                } else {
+                    host.clone()
+                };
+                self.notice = Some((format!("Sync with {label} failed: {error}"), Instant::now()));
+                self.worker.send(Command::SyncStatus);
+            }
+            Event::SyncDone {
+                peer,
+                docs_changed,
+                blocks_changed,
+            } => {
+                let label = self
+                    .sync_peers
+                    .iter()
+                    .find(|known| known.id == peer)
+                    .map(|known| {
+                        if known.name.trim().is_empty() {
+                            known.host.clone()
+                        } else {
+                            known.name.clone()
+                        }
+                    })
+                    .unwrap_or_else(|| {
+                        if peer.trim().is_empty() {
+                            "a peer".to_owned()
+                        } else {
+                            clip_text(&peer, 18)
+                        }
+                    });
+                if docs_changed > 0 || blocks_changed > 0 {
+                    let message = format!(
+                        "Synced with {label} — {docs_changed} page{} and {blocks_changed} block{} updated",
+                        if docs_changed == 1 { "" } else { "s" },
+                        if blocks_changed == 1 { "" } else { "s" }
+                    );
+                    self.notice = Some((message, Instant::now()));
+                    self.worker.send(Command::ListNotes);
+                    self.worker.send(Command::ListFolders);
+                    self.worker.send(Command::ListTags);
+                    self.worker.send(Command::ListArchived);
+                    let safe_to_reload = !self.dirty
+                        && !self.saving
+                        && !self.title_dirty
+                        && self.title_in_flight.is_none()
+                        && !self.whiteboard_dirty
+                        && !self.whiteboard_saving
+                        && !self.split_dirty
+                        && !self.split_saving
+                        && self.loading_note.is_none();
+                    if safe_to_reload {
+                        if let Some(id) = self.selected.clone() {
+                            self.loading_note = Some(id.clone());
+                            self.worker.send(Command::LoadNote(id));
+                        }
+                    }
+                }
+                self.worker.send(Command::SyncStatus);
+            }
             Event::UpdateChecked(status) => {
                 self.update_checking = false;
                 self.update_downloading = false;
@@ -4546,6 +4617,7 @@ impl EnclaveApp {
         let page_embed_after = (command == SlashCommand::PageEmbed)
             .then(|| state.path.first().copied())
             .flatten();
+        let page_link_path = (command == SlashCommand::PageLink).then(|| state.path.clone());
         let focus = match command {
             SlashCommand::Paragraph => {
                 editor.set_block_type("paragraph");
@@ -4585,6 +4657,7 @@ impl EnclaveApp {
             }
             SlashCommand::Bookmark => None,
             SlashCommand::PageEmbed => None,
+            SlashCommand::PageLink => Some(state.path.clone()),
             SlashCommand::Database => {
                 let data = crate::database::default_json();
                 editor.set_database(&data);
@@ -4606,6 +4679,9 @@ impl EnclaveApp {
         }
         if let Some(after) = page_embed_after {
             self.open_page_embed_new(after);
+        }
+        if let Some(path) = page_link_path {
+            self.open_page_link(path);
         }
     }
 
@@ -6920,8 +6996,11 @@ impl EnclaveApp {
         };
         if inserted {
             let path = editor.selection().path.clone();
-            self.pending_focus = Some(path);
+            self.pending_focus = Some(path.clone());
             self.mark_dirty();
+            if command == SlashCommand::PageLink {
+                self.open_page_link(path);
+            }
         }
     }
 
@@ -7301,6 +7380,14 @@ impl EnclaveApp {
         });
     }
 
+    fn open_page_link(&mut self, path: NodePath) {
+        self.page_embed_modal = Some(PageEmbedModal {
+            target: PageEmbedTarget::Link { path },
+            query: String::new(),
+            focus: true,
+        });
+    }
+
     fn page_embed_modal_ui(&mut self, ctx: &egui::Context) {
         let Some(mut modal) = self.page_embed_modal.take() else {
             return;
@@ -7331,54 +7418,59 @@ impl EnclaveApp {
             .collect();
         let mut chosen = None;
         let mut cancel = false;
-        egui::Window::new("Embed a page")
-            .id(egui::Id::unique("page-embed-modal"))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(380.0)
-            .show(ctx, |ui| {
-                let search = ui.add(
-                    egui::TextEdit::singleline(&mut modal.query)
-                        .id(egui::Id::unique("page-embed-search"))
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Search pages…"),
-                );
-                if std::mem::take(&mut modal.focus) {
-                    search.request_focus();
+        let linking = matches!(modal.target, PageEmbedTarget::Link { .. });
+        egui::Window::new(if linking {
+            "Link to a page"
+        } else {
+            "Embed a page"
+        })
+        .id(egui::Id::unique("page-embed-modal"))
+        .collapsible(false)
+        .resizable(false)
+        .default_width(380.0)
+        .show(ctx, |ui| {
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut modal.query)
+                    .id(egui::Id::unique("page-embed-search"))
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Search pages…"),
+            );
+            if std::mem::take(&mut modal.focus) {
+                search.request_focus();
+            }
+            if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                if let Some((id, title, _)) = pages.first() {
+                    chosen = Some((id.clone(), title.clone()));
                 }
-                if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                    if let Some((id, title, _)) = pages.first() {
-                        chosen = Some((id.clone(), title.clone()));
+            }
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    if pages.is_empty() {
+                        ui.label(
+                            egui::RichText::new("No matching pages.")
+                                .size(11.5)
+                                .color(ui.muted()),
+                        );
                     }
-                }
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .max_height(260.0)
-                    .show(ui, |ui| {
-                        if pages.is_empty() {
-                            ui.label(
-                                egui::RichText::new("No matching pages.")
-                                    .size(11.5)
-                                    .color(ui.muted()),
-                            );
+                    for (id, title, icon) in &pages {
+                        let label = format!("{icon}  {}", clip_text(title, 44));
+                        if ui
+                            .selectable_label(false, label)
+                            .on_hover_text(title)
+                            .clicked()
+                        {
+                            chosen = Some((id.clone(), title.clone()));
                         }
-                        for (id, title, icon) in &pages {
-                            let label = format!("{icon}  {}", clip_text(title, 44));
-                            if ui
-                                .selectable_label(false, label)
-                                .on_hover_text(title)
-                                .clicked()
-                            {
-                                chosen = Some((id.clone(), title.clone()));
-                            }
-                        }
-                    });
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
                     }
                 });
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
             });
+        });
         if cancel {
             return;
         }
@@ -7420,6 +7512,21 @@ impl EnclaveApp {
                 if replaced {
                     self.split_dirty = true;
                     self.split_last_edit = Some(Instant::now());
+                }
+            }
+            PageEmbedTarget::Link { path } => {
+                let target = if stored_title.trim().is_empty() {
+                    "Untitled".to_owned()
+                } else {
+                    stored_title.trim().to_owned()
+                };
+                let inserted = self.editor.as_mut().is_some_and(|editor| {
+                    editor.set_selection(Selection::caret(path.clone(), 0));
+                    editor.insert_text(&format!("[[{target}]]"))
+                });
+                if inserted {
+                    self.pending_focus = Some(path);
+                    self.mark_dirty();
                 }
             }
         }
@@ -7741,7 +7848,7 @@ impl EnclaveApp {
         let mut keep = true;
         let mut pos = menu.pos;
         let content = ctx.content_rect();
-        let menu_size = egui::vec2(270.0, 285.0);
+        let menu_size = egui::vec2(270.0, 315.0);
         if pos.y + menu_size.y > content.bottom() {
             pos.y = (pos.y - menu_size.y - 8.0).max(content.top() + 8.0);
         }
@@ -9983,6 +10090,7 @@ enum PageEmbedTarget {
     New { after: usize },
     Edit { path: NodePath },
     Split { path: NodePath },
+    Link { path: NodePath },
 }
 
 struct PageEmbedModal {
@@ -10982,11 +11090,12 @@ enum SlashCommand {
     Bookmark,
     ToggleBlock,
     PageEmbed,
+    PageLink,
     Database,
 }
 
 impl SlashCommand {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Paragraph,
         Self::Heading1,
         Self::Heading2,
@@ -11000,6 +11109,7 @@ impl SlashCommand {
         Self::Bookmark,
         Self::ToggleBlock,
         Self::PageEmbed,
+        Self::PageLink,
         Self::Database,
     ];
 
@@ -11018,6 +11128,7 @@ impl SlashCommand {
             Self::Bookmark => "Bookmark",
             Self::ToggleBlock => "Toggle",
             Self::PageEmbed => "Page embed",
+            Self::PageLink => "Page link",
             Self::Database => "Database",
         }
     }
@@ -11190,6 +11301,9 @@ fn empty_block_node(command: SlashCommand) -> Option<ProseMirrorNode> {
             marks: None,
             text: None,
         });
+    }
+    if command == SlashCommand::PageLink {
+        return Some(ProseMirrorNode::paragraph(Vec::new()));
     }
     match command {
         SlashCommand::CodeBlock => Some(ProseMirrorNode {
@@ -13776,6 +13890,7 @@ mod tests {
         assert_eq!(toggle.children()[1].node_type, "paragraph");
         assert!(empty_block_node(SlashCommand::Table).is_none());
         assert!(empty_block_node(SlashCommand::PageEmbed).is_none());
+        assert!(empty_block_node(SlashCommand::PageLink).is_some());
         assert!(empty_block_node(SlashCommand::Database).is_none());
     }
 
