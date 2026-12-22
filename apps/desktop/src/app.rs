@@ -3284,9 +3284,9 @@ impl EnclaveApp {
                 .extension()
                 .map(|ext| ext.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
-            if extension == "png" {
+            if is_image_extension(&extension) {
                 if let Some(after) = self.insertion_index_for_current_page() {
-                    self.insert_png_image(after, &path);
+                    self.insert_image(after, &path);
                 } else {
                     self.notice = Some((
                         format!("Open a page to insert the image ({name})"),
@@ -3940,8 +3940,12 @@ impl EnclaveApp {
             self.notice = Some(("Open a page to insert an image".to_owned(), Instant::now()));
             return;
         };
-        if let Some(path) = native_open_file("Insert a PNG image", "PNG image", &["png"]) {
-            self.insert_png_image(after, &path);
+        if let Some(path) = native_open_file(
+            "Insert an image",
+            "Image",
+            &["png", "jpg", "jpeg", "gif", "webp"],
+        ) {
+            self.insert_image(after, &path);
         }
     }
 
@@ -4004,7 +4008,7 @@ impl EnclaveApp {
         )
     }
 
-    fn insert_png_image_bytes(&mut self, after: usize, bytes: &[u8], alt: &str) {
+    fn insert_image_bytes(&mut self, after: usize, bytes: &[u8], alt: &str) {
         if bytes.len() > MAX_EMBEDDED_IMAGE_BYTES {
             self.notice = Some((
                 "That image is larger than 2 MB and cannot be embedded.".to_owned(),
@@ -4012,18 +4016,18 @@ impl EnclaveApp {
             ));
             return;
         }
-        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let Some(mime) = detect_embedded_image_mime(bytes) else {
             self.notice = Some((
-                "That clipboard/file image is not a PNG.".to_owned(),
+                "That file is not a PNG, JPEG, GIF or WebP image.".to_owned(),
                 Instant::now(),
             ));
             return;
-        }
+        };
         let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
         let node = ProseMirrorNode {
             node_type: "image".to_owned(),
             attrs: Some(serde_json::json!({
-                "src": format!("data:image/png;base64,{encoded}"),
+                "src": format!("data:{mime};base64,{encoded}"),
                 "alt": alt,
                 "title": null
             })),
@@ -4080,10 +4084,10 @@ impl EnclaveApp {
                 return;
             }
         };
-        self.insert_png_image_bytes(after, &png, "Pasted image");
+        self.insert_image_bytes(after, &png, "Pasted image");
     }
 
-    fn insert_png_image(&mut self, after: usize, path: &Path) {
+    fn insert_image(&mut self, after: usize, path: &Path) {
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -4118,7 +4122,7 @@ impl EnclaveApp {
                 return;
             }
         };
-        self.insert_png_image_bytes(after, &bytes, &alt);
+        self.insert_image_bytes(after, &bytes, &alt);
     }
 
     /// Copy a file into the vault's per-page attachments folder and register
@@ -4276,9 +4280,9 @@ impl EnclaveApp {
                 "Only .md, .markdown and .txt files are shown (UTF-8, up to 2 MB).",
             ),
             FilePickerPurpose::InsertImage { .. } => (
-                "Insert a PNG image",
+                "Insert an image",
                 "Insert image",
-                "PNG images up to 2 MB are embedded in the encrypted page and travel with it.",
+                "PNG, JPEG, GIF and WebP images up to 2 MB are embedded in the encrypted page and travel with it.",
             ),
             FilePickerPurpose::InsertAttachment { .. } => (
                 "Attach a file",
@@ -4411,7 +4415,7 @@ impl EnclaveApp {
                         self.restore_focus_pending = false;
                     }
                     FilePickerPurpose::ImportMarkdown => self.import_markdown_path(&path),
-                    FilePickerPurpose::InsertImage { after } => self.insert_png_image(after, &path),
+                    FilePickerPurpose::InsertImage { after } => self.insert_image(after, &path),
                     FilePickerPurpose::InsertAttachment { after } => {
                         self.insert_attachment(after, &path)
                     }
@@ -8018,7 +8022,7 @@ impl EnclaveApp {
                         !self.whiteboard_mode && self.editor.is_some(),
                         egui::Button::new("Insert image…"),
                     )
-                    .on_hover_text("Choose a PNG with the system dialog")
+                    .on_hover_text("Choose a PNG, JPEG, GIF or WebP with the system dialog")
                     .clicked()
                 {
                     self.native_insert_image();
@@ -12011,14 +12015,42 @@ fn rgb_image_to_png(width: usize, height: usize, rgb: &[u8]) -> Result<Vec<u8>, 
 const MAX_EMBEDDED_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 
-fn decode_embedded_png(src: &str) -> Option<Vec<u8>> {
-    let encoded = src.strip_prefix("data:image/png;base64,")?;
-    base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .ok()
+fn is_image_extension(extension: &str) -> bool {
+    matches!(extension, "png" | "jpg" | "jpeg" | "gif" | "webp")
 }
 
-fn embedded_png_uri(bytes: &[u8]) -> String {
+/// Sniff the raster image formats the desktop embeds in image blocks.
+fn detect_embedded_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xFF\xD8\xFF") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn decode_embedded_image(src: &str) -> Option<Vec<u8>> {
+    let rest = src.strip_prefix("data:")?;
+    let (meta, encoded) = rest.split_once(',')?;
+    let mime = meta.strip_suffix(";base64")?;
+    if !matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    ) {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
+    (detect_embedded_image_mime(&bytes) == Some(mime)).then_some(bytes)
+}
+
+fn embedded_image_uri(bytes: &[u8]) -> String {
     let hash = bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
     });
@@ -13249,7 +13281,7 @@ fn picker_extension_allowed(purpose: FilePickerPurpose, path: &Path) -> bool {
         FilePickerPurpose::ImportMarkdown => {
             matches!(extension.as_str(), "md" | "markdown" | "txt")
         }
-        FilePickerPurpose::InsertImage { .. } => extension == "png",
+        FilePickerPurpose::InsertImage { .. } => is_image_extension(&extension),
         // Any regular file can be attached (PDFs, documents, archives, …).
         FilePickerPurpose::InsertAttachment { .. } => true,
     }
@@ -14879,8 +14911,8 @@ fn render_block(
         "image" => {
             let alt = attr_str(node, "alt").unwrap_or("image");
             let src = attr_str(node, "src").unwrap_or("");
-            if let Some(bytes) = decode_embedded_png(src) {
-                let uri = embedded_png_uri(&bytes);
+            if let Some(bytes) = decode_embedded_image(src) {
+                let uri = embedded_image_uri(&bytes);
                 let width = ui.available_width().clamp(80.0, 720.0);
                 ui.add(
                     egui::Image::from_bytes(uri, bytes)
@@ -16452,6 +16484,9 @@ mod tests {
         std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
         std::fs::write(dir.path().join("note.md"), "hello").expect("write md");
         std::fs::write(dir.path().join("image.png"), [0u8; 4]).expect("write png");
+        std::fs::write(dir.path().join("photo.jpg"), [0u8; 4]).expect("write jpg");
+        std::fs::write(dir.path().join("anim.gif"), [0u8; 4]).expect("write gif");
+        std::fs::write(dir.path().join("pic.webp"), [0u8; 4]).expect("write webp");
         std::fs::write(dir.path().join("backup.db"), b"encrypted").expect("write db");
         std::fs::write(dir.path().join("backup.enclave"), b"container").expect("write container");
         std::fs::write(dir.path().join(".hidden.db"), b"hidden").expect("write hidden");
@@ -16472,7 +16507,10 @@ mod tests {
         let images = read_picker_entries(dir.path(), FilePickerPurpose::InsertImage { after: 0 })
             .expect("entries");
         let names: Vec<&str> = images.iter().map(|entry| entry.name.as_str()).collect();
-        assert_eq!(names, ["sub", "image.png"]);
+        assert_eq!(
+            names,
+            ["sub", "anim.gif", "image.png", "photo.jpg", "pic.webp"]
+        );
 
         std::fs::write(dir.path().join("report.pdf"), b"%PDF-1.4").expect("write pdf");
         let attachments =
@@ -16486,21 +16524,64 @@ mod tests {
             names,
             [
                 "sub",
+                "anim.gif",
                 "backup.db",
                 "backup.enclave",
                 "image.png",
                 "note.md",
+                "photo.jpg",
+                "pic.webp",
                 "report.pdf"
             ],
             "the attachment picker shows every regular file"
         );
         assert_eq!(
-            decode_embedded_png("data:image/png;base64,cG5n"),
-            Some(b"png".to_vec())
+            decode_embedded_image(&format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nproof")
+            )),
+            Some(b"\x89PNG\r\n\x1a\nproof".to_vec())
         );
-        assert!(decode_embedded_png("data:image/jpeg;base64,AAAA").is_none());
-        assert_eq!(embedded_png_uri(b"same"), embedded_png_uri(b"same"));
-        assert_ne!(embedded_png_uri(b"a"), embedded_png_uri(b"b"));
+        assert_eq!(embedded_image_uri(b"same"), embedded_image_uri(b"same"));
+        assert_ne!(embedded_image_uri(b"a"), embedded_image_uri(b"b"));
+    }
+
+    #[test]
+    fn embedded_images_detect_and_validate_raster_formats() {
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let jpeg = b"\xFF\xD8\xFF\xE0rest";
+        let gif = b"GIF89aproof";
+        let webp = b"RIFF\x00\x00\x00\x00WEBPproof";
+        assert_eq!(detect_embedded_image_mime(png), Some("image/png"));
+        assert_eq!(detect_embedded_image_mime(jpeg), Some("image/jpeg"));
+        assert_eq!(detect_embedded_image_mime(gif), Some("image/gif"));
+        assert_eq!(detect_embedded_image_mime(webp), Some("image/webp"));
+        assert_eq!(detect_embedded_image_mime(b"GIF87ap"), Some("image/gif"));
+        assert!(detect_embedded_image_mime(b"<svg></svg>").is_none());
+        assert!(detect_embedded_image_mime(b"RIFF\x00\x00\x00\x00WAVE").is_none());
+        assert!(is_image_extension("jpeg"));
+        assert!(is_image_extension("webp"));
+        assert!(!is_image_extension("svg"));
+
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        for (mime, bytes) in [
+            ("image/png", png.as_slice()),
+            ("image/jpeg", jpeg.as_slice()),
+            ("image/gif", gif.as_slice()),
+            ("image/webp", webp.as_slice()),
+        ] {
+            let uri = format!("data:{mime};base64,{}", encode(bytes));
+            assert_eq!(decode_embedded_image(&uri), Some(bytes.to_vec()));
+        }
+        // A mismatched MIME label or unsupported type is refused.
+        assert!(
+            decode_embedded_image(&format!("data:image/png;base64,{}", encode(jpeg))).is_none()
+        );
+        assert!(
+            decode_embedded_image(&format!("data:image/svg+xml;base64,{}", encode(b"<svg/>")))
+                .is_none()
+        );
+        assert!(decode_embedded_image("data:image/jpeg;base64,!!!").is_none());
     }
 
     #[test]
@@ -16512,7 +16593,7 @@ mod tests {
             "data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(&png)
         );
-        let decoded = decode_embedded_png(&uri).expect("decode data uri");
+        let decoded = decode_embedded_image(&uri).expect("decode data uri");
         assert_eq!(decoded, png);
         assert!(rgb_image_to_png(2, 2, &rgb[..6]).is_err());
         assert!(encode_rgba_png(0, 2, &[]).is_err());
