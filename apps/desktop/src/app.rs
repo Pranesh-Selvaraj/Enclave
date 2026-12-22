@@ -2,6 +2,7 @@
 //! view. Text blocks are bound to the headless engine, autosaved through the
 //! core; IME, accessibility and table-cell polish are the next gate.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -254,6 +255,7 @@ pub struct EnclaveApp {
     restore_secret: String,
     restore_confirm: bool,
     restore_focus_pending: bool,
+    file_picker: Option<FilePickerState>,
     trash_undo: Option<(String, String, Instant)>,
     update_checking: bool,
     update_status: Option<UpdateStatusInfo>,
@@ -435,6 +437,7 @@ impl EnclaveApp {
             restore_secret: String::new(),
             restore_confirm: false,
             restore_focus_pending: false,
+            file_picker: None,
             trash_undo: None,
             update_checking: false,
             update_status: None,
@@ -781,6 +784,8 @@ impl EnclaveApp {
         self.restore_secret.zeroize();
         self.restore_secret.clear();
         self.restore_confirm = false;
+        self.restore_focus_pending = false;
+        self.file_picker = None;
         self.trash_undo = None;
         self.settings_open = false;
         self.shortcuts_open = false;
@@ -3537,12 +3542,255 @@ impl EnclaveApp {
         }
     }
 
+    fn open_file_picker(&mut self, purpose: FilePickerPurpose) {
+        let mut dir = picker_start_dir();
+        if purpose == FilePickerPurpose::RestoreBackup && !self.restore_path.trim().is_empty() {
+            let candidate = PathBuf::from(self.restore_path.trim());
+            if candidate.is_file() {
+                if let Some(parent) = candidate.parent() {
+                    if parent.is_dir() {
+                        dir = parent.to_path_buf();
+                    }
+                }
+            } else if candidate.is_dir() {
+                dir = candidate;
+            }
+        }
+        let mut picker = FilePickerState {
+            purpose,
+            dir,
+            path_input: String::new(),
+            entries: Vec::new(),
+            selected: None,
+            error: None,
+        };
+        fill_picker_entries(&mut picker);
+        self.file_picker = Some(picker);
+    }
+
+    fn import_markdown_path(&mut self, path: &Path) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".to_owned());
+        let extension = path
+            .extension()
+            .map(|ext| ext.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if !matches!(extension.as_str(), "md" | "markdown" | "txt") {
+            self.notice = Some((
+                format!("Only Markdown files can be imported ({name})"),
+                Instant::now(),
+            ));
+            return;
+        }
+        let metadata = match std::fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                self.notice = Some((format!("Could not read {name}: {error}"), Instant::now()));
+                return;
+            }
+        };
+        if !metadata.is_file() {
+            self.notice = Some((format!("{name} is not a regular file"), Instant::now()));
+            return;
+        }
+        if metadata.len() > 2 * 1024 * 1024 {
+            self.notice = Some((format!("{name} is larger than 2 MB"), Instant::now()));
+            return;
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.notice = Some((format!("Could not read {name}: {error}"), Instant::now()));
+                return;
+            }
+        };
+        if bytes.len() > 2 * 1024 * 1024 {
+            self.notice = Some((format!("{name} is larger than 2 MB"), Instant::now()));
+            return;
+        }
+        let text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(_) => {
+                self.notice = Some((format!("{name} is not UTF-8 text"), Instant::now()));
+                return;
+            }
+        };
+        let doc = crate::markdown::from_markdown(&text);
+        let title = imported_note_title(path);
+        self.worker.send(Command::CreateNoteFromTemplate {
+            title: title.clone(),
+            json: doc.to_json_string(),
+        });
+        self.notice = Some((
+            format!("Importing {name} as “{}”", clip_text(&title, 36)),
+            Instant::now(),
+        ));
+    }
+
+    fn file_picker_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut picker) = self.file_picker.take() else {
+            return;
+        };
+        let mut close = false;
+        let mut confirm: Option<PathBuf> = None;
+        let mut navigate: Option<PathBuf> = None;
+        let (title, action_label, hint) = match picker.purpose {
+            FilePickerPurpose::RestoreBackup => (
+                "Choose a vault backup",
+                "Select backup",
+                "Only .db / .sqlite backups are shown.",
+            ),
+            FilePickerPurpose::ImportMarkdown => (
+                "Import a Markdown file",
+                "Import",
+                "Only .md, .markdown and .txt files are shown (UTF-8, up to 2 MB).",
+            ),
+        };
+        egui::Window::new(title)
+            .id(egui::Id::unique("file-picker-window"))
+            .collapsible(false)
+            .resizable(true)
+            .default_size([560.0, 430.0])
+            .min_width(420.0)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(hint).size(11.0).color(ui.muted()));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Up").clicked() {
+                        if let Some(parent) = picker.dir.parent() {
+                            navigate = Some(parent.to_path_buf());
+                        }
+                    }
+                    if ui.button("Home").clicked() {
+                        navigate = Some(picker_start_dir());
+                    }
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut picker.path_input)
+                            .hint_text("Folder path")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if response.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    {
+                        let candidate = PathBuf::from(picker.path_input.trim());
+                        if candidate.is_dir() {
+                            navigate = Some(candidate);
+                        } else if candidate.is_file() {
+                            picker.selected = Some(candidate);
+                        } else {
+                            picker.error = Some("That path does not exist.".to_owned());
+                        }
+                    }
+                });
+                if let Some(error) = &picker.error {
+                    ui.label(
+                        egui::RichText::new(error)
+                            .size(11.0)
+                            .color(ui.visuals().error_fg_color),
+                    );
+                }
+                ui.add_space(4.0);
+                let entries = picker.entries.clone();
+                egui::ScrollArea::vertical()
+                    .id_salt("file-picker-list")
+                    .max_height(270.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if entries.is_empty() {
+                            ui.label(
+                                egui::RichText::new("No matching files or folders here.")
+                                    .size(11.5)
+                                    .color(ui.faint()),
+                            );
+                        }
+                        for entry in &entries {
+                            let label = if entry.is_dir {
+                                format!("{}/", entry.name)
+                            } else {
+                                entry.name.clone()
+                            };
+                            let selected = picker.selected.as_deref() == Some(entry.path.as_path());
+                            let response = ui.selectable_label(selected, label);
+                            if response.clicked() {
+                                if entry.is_dir {
+                                    navigate = Some(entry.path.clone());
+                                } else {
+                                    picker.selected = Some(entry.path.clone());
+                                }
+                            }
+                            if response.double_clicked() {
+                                if entry.is_dir {
+                                    navigate = Some(entry.path.clone());
+                                } else {
+                                    confirm = Some(entry.path.clone());
+                                }
+                            }
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if let Some(selected) = &picker.selected {
+                        ui.label(
+                            egui::RichText::new(clip_text(&selected.to_string_lossy(), 52))
+                                .size(11.0)
+                                .color(ui.muted()),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                        let can_confirm = picker
+                            .selected
+                            .as_deref()
+                            .is_some_and(|path| path.is_file());
+                        if ui
+                            .add_enabled(can_confirm, egui::Button::new(action_label))
+                            .clicked()
+                        {
+                            confirm = picker.selected.clone();
+                        }
+                    });
+                });
+            });
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if let Some(dir) = navigate {
+            if dir != picker.dir && dir.is_dir() {
+                picker.dir = dir;
+                fill_picker_entries(&mut picker);
+            }
+        }
+        if let Some(path) = confirm {
+            if path.is_file() {
+                match picker.purpose {
+                    FilePickerPurpose::RestoreBackup => {
+                        self.restore_path = path.to_string_lossy().into_owned();
+                        self.restore_open = true;
+                        self.restore_focus_pending = false;
+                    }
+                    FilePickerPurpose::ImportMarkdown => self.import_markdown_path(&path),
+                }
+                close = true;
+            }
+        }
+        if close {
+            self.file_picker = None;
+        } else {
+            self.file_picker = Some(picker);
+        }
+    }
+
     fn restore_ui(&mut self, ctx: &egui::Context) {
         if !self.restore_open {
             return;
         }
         let mut submit = false;
         let mut cancel = false;
+        let mut browse = false;
         egui::Window::new("Restore from backup")
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .collapsible(false)
@@ -3556,15 +3804,24 @@ impl EnclaveApp {
                 );
                 ui.add_space(8.0);
                 ui.label("Backup file");
-                let path = ui.add(
-                    egui::TextEdit::singleline(&mut self.restore_path)
-                        .hint_text("/path/to/enclave-backup-YYYYMMDD-HHMMSS.db")
-                        .desired_width(f32::INFINITY),
-                );
-                if self.restore_focus_pending {
-                    path.request_focus();
-                    self.restore_focus_pending = false;
-                }
+                ui.horizontal(|ui| {
+                    let button_width = 92.0;
+                    let path = ui.add(
+                        egui::TextEdit::singleline(&mut self.restore_path)
+                            .hint_text("/path/to/enclave-backup-YYYYMMDD-HHMMSS.db")
+                            .desired_width((ui.available_width() - button_width).max(120.0)),
+                    );
+                    if self.restore_focus_pending {
+                        path.request_focus();
+                        self.restore_focus_pending = false;
+                    }
+                    if ui
+                        .add_sized([button_width, 22.0], egui::Button::new("Browse…"))
+                        .clicked()
+                    {
+                        browse = true;
+                    }
+                });
                 ui.add_space(6.0);
                 ui.label("Password or 12-word recovery phrase");
                 let secret = ui.add(
@@ -3606,6 +3863,10 @@ impl EnclaveApp {
             });
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             cancel = true;
+        }
+        if browse {
+            self.open_file_picker(FilePickerPurpose::RestoreBackup);
+            return;
         }
         if submit && self.restore_confirm {
             let path = self.restore_path.trim().to_owned();
@@ -6566,6 +6827,10 @@ impl EnclaveApp {
                     self.open_find();
                     ui.close();
                 }
+                if ui.button("Import Markdown file…").clicked() {
+                    self.open_file_picker(FilePickerPurpose::ImportMarkdown);
+                    ui.close();
+                }
                 if ui
                     .button(if self.split_open {
                         "Close split view"
@@ -8343,6 +8608,7 @@ impl EnclaveApp {
         }
         self.sync_ui(ui.ctx());
         self.restore_ui(ui.ctx());
+        self.file_picker_ui(ui.ctx());
         self.save_template_ui(ui.ctx());
         self.find_ui(ui.ctx());
         self.shortcuts_ui(ui.ctx());
@@ -10093,6 +10359,28 @@ enum PageEmbedTarget {
     Link { path: NodePath },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilePickerPurpose {
+    RestoreBackup,
+    ImportMarkdown,
+}
+
+#[derive(Clone)]
+struct PickerEntry {
+    path: PathBuf,
+    name: String,
+    is_dir: bool,
+}
+
+struct FilePickerState {
+    purpose: FilePickerPurpose,
+    dir: PathBuf,
+    path_input: String,
+    entries: Vec<PickerEntry>,
+    selected: Option<PathBuf>,
+    error: Option<String>,
+}
+
 struct PageEmbedModal {
     target: PageEmbedTarget,
     query: String,
@@ -11150,6 +11438,69 @@ fn imported_note_title(path: &std::path::Path) -> String {
     } else {
         cleaned.to_owned()
     }
+}
+
+fn picker_start_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn picker_extension_allowed(purpose: FilePickerPurpose, path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match purpose {
+        FilePickerPurpose::RestoreBackup => {
+            matches!(extension.as_str(), "db" | "sqlite" | "sqlite3")
+        }
+        FilePickerPurpose::ImportMarkdown => {
+            matches!(extension.as_str(), "md" | "markdown" | "txt")
+        }
+    }
+}
+
+fn read_picker_entries(dir: &Path, purpose: FilePickerPurpose) -> Result<Vec<PickerEntry>, String> {
+    let mut entries = Vec::new();
+    let iter = std::fs::read_dir(dir).map_err(|error| format!("Cannot open folder: {error}"))?;
+    for entry in iter.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+        if !is_dir && !picker_extension_allowed(purpose, &path) {
+            continue;
+        }
+        entries.push(PickerEntry { path, name, is_dir });
+    }
+    entries.sort_by(|left, right| {
+        right
+            .is_dir
+            .cmp(&left.is_dir)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+    Ok(entries)
+}
+
+fn fill_picker_entries(picker: &mut FilePickerState) {
+    picker.path_input = picker.dir.to_string_lossy().into_owned();
+    match read_picker_entries(&picker.dir, picker.purpose) {
+        Ok(entries) => {
+            picker.entries = entries;
+            picker.error = None;
+        }
+        Err(error) => {
+            picker.entries.clear();
+            picker.error = Some(error);
+        }
+    }
+    picker.selected = None;
 }
 
 fn export_markdown_filename(title: &str) -> String {
@@ -14087,5 +14438,28 @@ mod tests {
         assert_eq!(saved["elements"][0]["docId"], "doc-9");
         assert_eq!(saved["elements"][0]["type"], "mm-node");
         assert_eq!(saved["camera"]["x"], 4.0);
+    }
+
+    #[test]
+    fn file_picker_lists_directories_first_and_filters_by_purpose() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+        std::fs::write(dir.path().join("note.md"), "hello").expect("write md");
+        std::fs::write(dir.path().join("image.png"), [0u8; 4]).expect("write png");
+        std::fs::write(dir.path().join("backup.db"), b"encrypted").expect("write db");
+        std::fs::write(dir.path().join(".hidden.db"), b"hidden").expect("write hidden");
+
+        let markdown =
+            read_picker_entries(dir.path(), FilePickerPurpose::ImportMarkdown).expect("entries");
+        let names: Vec<&str> = markdown.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["sub", "note.md"]);
+        assert!(markdown[0].is_dir);
+        assert!(!markdown[1].is_dir);
+
+        let backups =
+            read_picker_entries(dir.path(), FilePickerPurpose::RestoreBackup).expect("entries");
+        let names: Vec<&str> = backups.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["sub", "backup.db"]);
+        assert!(!names.contains(&".hidden.db"));
     }
 }

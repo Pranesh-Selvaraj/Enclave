@@ -127,11 +127,12 @@ restored after unlock:
 - **Vault:** **Back up vault** writes an encrypted SQLCipher snapshot to
   `exports/enclave-backup-<timestamp>.db` through `VACUUM INTO` (the export
   folder is plaintext for Markdown/PNG exports, but the backup itself stays
-  encrypted). **Restore from backup…** takes a backup file path, your password
-  or 12-word recovery phrase and a confirmation box; it validates the snapshot
-  belongs to this vault, locks the app, swaps the database atomically and
-  returns to the unlock gate. Backups are capped at 512 MiB. Native file pickers
-  are still pending, so the path is typed or pasted.
+  encrypted). **Restore from backup…** takes a backup file path (or **Browse…**
+  opens the in-app `.db`/`.sqlite` file browser), your password or 12-word
+  recovery phrase and a confirmation box; it validates the snapshot belongs to
+  this vault, locks the app, swaps the database atomically and returns to the
+  unlock gate. Backups are capped at 512 MiB. OS-native file pickers are still
+  pending.
 - **About:** product line, version, and **Check for updates**. The check is
   opt-in and contacts GitHub's latest release endpoint; it shows the latest
   version, asset name/size and changelog notes. **Download update** streams the
@@ -262,10 +263,13 @@ so Ctrl/Cmd+Z restores the previous document. Escape or **Cancel** dismisses
 the dialog.
 
 Dropping `.md`, `.markdown` or `.txt` files onto the unlocked window imports
-each file as a new page: the filename stem becomes the title (trimmed to 120
-characters, falling back to `Imported note`) and the text is parsed with the
-same Markdown converter. Imports are limited to 2 MB and UTF-8; other file
-types are reported in the toast. Export files are plaintext Markdown under the
+each file as a new page; the same import is available from the page ⋯ menu's
+**Import Markdown file…** action, which opens a built-in file browser
+(Up/Home, editable folder path, `.md`/`.markdown`/`.txt` files only): the
+filename stem becomes the title (trimmed to 120 characters, falling back to
+`Imported note`) and the text is parsed with the same Markdown converter.
+Imports are limited to 2 MB and UTF-8; other file types are reported in the
+toast. Export files are plaintext Markdown under the
 app's `exports/` directory (as are exported whiteboard PNGs), so treat that folder as unencrypted. Native Open/Save dialogs are still pending
 ([#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)).
 
