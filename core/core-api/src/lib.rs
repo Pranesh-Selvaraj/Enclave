@@ -353,6 +353,25 @@ impl EnclaveCore {
         Ok(info)
     }
 
+    /// Like [`check_update`](Self::check_update) but lets the shell choose the
+    /// `stable` channel (GitHub's latest release) or `beta` (also considering
+    /// pre-releases, ranked with proper semantic-version pre-release ordering).
+    pub async fn check_update_channel(
+        &self,
+        current_version: &str,
+        channel: &str,
+    ) -> CoreResult<updater::UpdateInfo> {
+        let channel = updater::UpdateChannel::parse(channel).map_err(CoreError::InvalidInput)?;
+        let current = current_version.to_string();
+        let (info, asset) = tokio::task::spawn_blocking(move || {
+            updater::check_for_update_channel(&current, channel)
+        })
+        .await
+        .map_err(|e| CoreError::Network(e.to_string()))??;
+        *self.updater_pending.lock().map_err(|_| poisoned())? = asset;
+        Ok(info)
+    }
+
     /// Download the asset from the last check into `dest_dir`, verifying its
     /// SHA-256 digest, size and Ed25519 signature; returns the local path.
     pub async fn download_update(&self, dest_dir: &str) -> CoreResult<String> {

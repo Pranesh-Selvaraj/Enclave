@@ -413,6 +413,27 @@ impl FfiCore {
         })
     }
 
+    /// Check for an update on `channel` ("stable" or "beta"; beta includes
+    /// pre-releases ordered by semver pre-release precedence).
+    pub async fn check_update_channel(
+        &self,
+        current_version: String,
+        channel: String,
+    ) -> Result<UpdateInfo, EnclaveError> {
+        let info = self
+            .core
+            .check_update_channel(&current_version, &channel)
+            .await?;
+        Ok(UpdateInfo {
+            current_version: info.current_version,
+            latest_version: info.latest_version,
+            update_available: info.update_available,
+            notes: info.notes,
+            asset_name: info.asset_name,
+            asset_size: info.asset_size,
+        })
+    }
+
     /// Download the asset from the last check into `dest_dir` and return its
     /// path. Fails closed on a bad SHA-256 digest or Ed25519 signature; the
     /// shell only has to hand the verified file to the platform installer.

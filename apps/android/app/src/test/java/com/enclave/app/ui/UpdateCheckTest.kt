@@ -60,4 +60,12 @@ class UpdateCheckTest {
             updateRefusal(installed.copy(signerFingerprints = emptySet()), installed),
         )
     }
+
+    @Test
+    fun updateChannelsDefaultToStableAndParseBeta() {
+        assertEquals(UpdateChannelPref.STABLE, UpdateChannelPref.fromId(null))
+        assertEquals(UpdateChannelPref.STABLE, UpdateChannelPref.fromId("unknown"))
+        assertEquals(UpdateChannelPref.BETA, UpdateChannelPref.fromId("beta"))
+        assertEquals("stable", UpdateChannelPref.STABLE.id)
+    }
 }

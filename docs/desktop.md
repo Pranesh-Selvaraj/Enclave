@@ -133,9 +133,11 @@ restored after unlock:
   this vault, locks the app, swaps the database atomically and returns to the
   unlock gate. Backups are capped at 512 MiB. OS-native file pickers are still
   pending.
-- **About:** product line, version, and **Check for updates**. The check is
-  opt-in and contacts GitHub's latest release endpoint; it shows the latest
-  version, asset name/size and changelog notes. **Download update** streams the
+- **About:** product line, version, **Update channel** (**Stable** or **Beta
+  (pre-releases)**), and **Check for updates**. The check is opt-in and
+  contacts GitHub's releases API for the selected channel (stable uses the
+  latest release; beta ranks pre-releases with semver ordering); it shows the
+  latest version, asset name/size and changelog notes. **Download update** streams the
   platform asset into `updates/` only after the core verifies GitHub's SHA-256
   digest and the pinned Ed25519 release signature. Launching the installer is
   manual for now.

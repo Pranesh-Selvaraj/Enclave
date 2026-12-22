@@ -275,6 +275,7 @@ pub struct EnclaveApp {
     trash_undo: Option<(String, String, Instant)>,
     update_checking: bool,
     update_status: Option<UpdateStatusInfo>,
+    update_channel: String,
     update_downloading: bool,
     update_path: Option<String>,
     note_layout: NoteLayout,
@@ -471,6 +472,7 @@ impl EnclaveApp {
             trash_undo: None,
             update_checking: false,
             update_status: None,
+            update_channel: "stable".to_owned(),
             update_downloading: false,
             update_path: None,
             note_layout: NoteLayout::List,
@@ -1914,6 +1916,7 @@ impl EnclaveApp {
                 corners,
                 reduce_motion,
                 sync_enabled,
+                update_channel,
             } => {
                 self.auto_lock_minutes = auto_lock_minutes;
                 self.note_layout = NoteLayout::parse(&layout);
@@ -1928,6 +1931,7 @@ impl EnclaveApp {
                 self.background_style = background;
                 self.corner_style = corners;
                 self.reduce_motion = reduce_motion;
+                self.update_channel = update_channel;
                 self.sync_enabled_setting = sync_enabled;
                 if sync_enabled && !self.sync_armed {
                     self.sync_armed = true;
@@ -4867,6 +4871,20 @@ impl EnclaveApp {
                         .size(11.0)
                         .color(ui.muted()),
                 );
+                ui.horizontal(|ui| {
+                    ui.label("Update channel");
+                    for (id, label) in [("stable", "Stable"), ("beta", "Beta (pre-releases)")] {
+                        if ui
+                            .selectable_label(self.update_channel == id, label)
+                            .clicked()
+                        {
+                            self.update_channel = id.to_owned();
+                            self.update_status = None;
+                            self.update_path = None;
+                            self.worker.send(Command::SetUpdateChannel(id.to_owned()));
+                        }
+                    }
+                });
                 ui.horizontal(|ui| {
                     let update_label = if self.update_checking {
                         "Checking…"

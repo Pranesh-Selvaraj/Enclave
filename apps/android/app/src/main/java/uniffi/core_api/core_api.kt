@@ -837,6 +837,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -859,6 +861,8 @@ fun uniffi_core_api_checksum_method_fficore_archive_document(
 fun uniffi_core_api_checksum_method_fficore_backup_vault(
 ): Short
 fun uniffi_core_api_checksum_method_fficore_check_update(
+): Short
+fun uniffi_core_api_checksum_method_fficore_check_update_channel(
 ): Short
 fun uniffi_core_api_checksum_method_fficore_connect_peer(
 ): Short
@@ -1030,6 +1034,8 @@ fun uniffi_core_api_fn_method_fficore_archive_document(`ptr`: Pointer,`id`: Rust
 fun uniffi_core_api_fn_method_fficore_backup_vault(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_core_api_fn_method_fficore_check_update(`ptr`: Pointer,`currentVersion`: RustBuffer.ByValue,
+): Long
+fun uniffi_core_api_fn_method_fficore_check_update_channel(`ptr`: Pointer,`currentVersion`: RustBuffer.ByValue,`channel`: RustBuffer.ByValue,
 ): Long
 fun uniffi_core_api_fn_method_fficore_connect_peer(`ptr`: Pointer,`host`: RustBuffer.ByValue,`port`: Short,
 ): Long
@@ -1273,6 +1279,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_core_api_checksum_method_fficore_check_update() != 61038.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_core_api_checksum_method_fficore_check_update_channel() != 15640.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_core_api_checksum_method_fficore_connect_peer() != 6581.toShort()) {
@@ -1957,6 +1966,12 @@ public interface FfiCoreInterface {
      */
     suspend fun `checkUpdate`(`currentVersion`: kotlin.String): UpdateInfo
     
+    /**
+     * Check for an update on `channel` ("stable" or "beta"; beta includes
+     * pre-releases ordered by semver pre-release precedence).
+     */
+    suspend fun `checkUpdateChannel`(`currentVersion`: kotlin.String, `channel`: kotlin.String): UpdateInfo
+    
     suspend fun `connectPeer`(`host`: kotlin.String, `port`: kotlin.UShort)
     
     fun `createDocument`(`title`: kotlin.String): Document
@@ -2269,6 +2284,31 @@ open class FfiCore: Disposable, AutoCloseable, FfiCoreInterface
             UniffiLib.INSTANCE.uniffi_core_api_fn_method_fficore_check_update(
                 thisPtr,
                 FfiConverterString.lower(`currentVersion`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_core_api_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_core_api_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_core_api_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeUpdateInfo.lift(it) },
+        // Error FFI converter
+        EnclaveException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Check for an update on `channel` ("stable" or "beta"; beta includes
+     * pre-releases ordered by semver pre-release precedence).
+     */
+    @Throws(EnclaveException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `checkUpdateChannel`(`currentVersion`: kotlin.String, `channel`: kotlin.String) : UpdateInfo {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_core_api_fn_method_fficore_check_update_channel(
+                thisPtr,
+                FfiConverterString.lower(`currentVersion`),FfiConverterString.lower(`channel`),
             )
         },
         { future, callback, continuation -> UniffiLib.INSTANCE.ffi_core_api_rust_future_poll_rust_buffer(future, callback, continuation) },
