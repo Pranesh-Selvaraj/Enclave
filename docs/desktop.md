@@ -319,8 +319,9 @@ engine. The canonical document shape is
 [`core/core-db/tests/fixtures/block-schema-v1.json`](../core/core-db/tests/fixtures/block-schema-v1.json).
 
 - **Page header:** page icon, inline title, star toggle and the **⋯** action
-  menu (Tags…, Duplicate page, Save as template…, Markdown source…, Open split
-  view, page info, Move to trash). With a block focused,
+  menu (Tags…, Duplicate page, Save as template…, Markdown source…, Find &
+  replace…, Import Markdown file…, Insert image…, Paste image from clipboard,
+  Open split view, page info, Move to trash). With a block focused,
   the menu adds a **Block** group: move block up/down, duplicate block, delete
   block and **Turn into** (paragraph, headings 1–3, bullet/numbered/task list,
   code block).
@@ -370,10 +371,12 @@ engine. The canonical document shape is
   the right, and deletes the current row/column while keeping at least one of
   each.
 - **Images** embed locally: choose **Image** from the slash menu or Insert block
-  grid to pick a **PNG** file (up to 2 MB). It is stored as a
-  `data:image/png;base64,...` source inside the encrypted `image` block, so it
-  renders inline, travels with the document in backups and LAN sync, and
-  survives HTML export. PDFs, arbitrary files, other image formats and
+  grid, **Insert image…** or **Paste image from clipboard** from the page ⋯
+  menu, or drop a PNG onto the unlocked window with a page open. **PNG** files
+  up to 2 MB are stored as a `data:image/png;base64,...` source inside the
+  encrypted `image` block, so they render inline, travel with the document in
+  backups and LAN sync, and survive HTML export. Clipboard images (RGB/RGBA)
+  are encoded to PNG first. PDFs, arbitrary files, other image formats and
   external attachment storage are not implemented; remote/path sources render
   as a placeholder with their alt text.
 - **Markdown paste:** pasting multi-line Markdown (headings, lists, tasks,

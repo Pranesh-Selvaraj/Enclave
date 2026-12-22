@@ -39,7 +39,7 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **77 core tests · 99 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
+| **77 core tests · 100 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
@@ -121,7 +121,7 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 - Marks: bold, italic, strike, inline code and links.
 - Nested lists, tasks, quotes, callouts, toggles, dividers and fenced code.
 - Tables with headers, cell editing and row/column operations.
-- Embedded PNG images on desktop (up to 2 MB, chosen via slash/insert **Image**) stored inline in the encrypted page block so they render offline and sync with the document; PDFs, arbitrary files and other formats are planned.
+- Embedded PNG images on desktop (up to 2 MB, chosen via slash/insert **Image**, page ⋯ **Insert image…**, page ⋯ **Paste image from clipboard**, or dropped onto the window) stored inline in the encrypted page block so they render offline and sync with the document; PDFs, arbitrary files and other formats are planned.
 - Slash commands, bubble formatting menu, block drag handles and block menu (desktop).
 - Markdown source toggle, Markdown and self-contained HTML export (clipboard, `.md` or `.html` in the exports folder), Markdown drop-import and a built-in file picker for Markdown import on desktop; encrypted whole-vault backup and restore on both apps (Android SAF picker, desktop Settings → Vault with an in-app backup browser). Rich attachment blocks and OS-native file dialogs are planned.
 - Find and replace in the open page on desktop (case-sensitive toggle, match count/snippet, previous/next, replace and one-step replace all).

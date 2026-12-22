@@ -2919,9 +2919,20 @@ impl EnclaveApp {
                 .extension()
                 .map(|ext| ext.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
+            if extension == "png" {
+                if let Some(after) = self.insertion_index_for_current_page() {
+                    self.insert_png_image(after, &path);
+                } else {
+                    self.notice = Some((
+                        format!("Open a page to insert the image ({name})"),
+                        Instant::now(),
+                    ));
+                }
+                continue;
+            }
             if !matches!(extension.as_str(), "md" | "markdown" | "txt") {
                 self.notice = Some((
-                    format!("Only Markdown files can be imported ({name})"),
+                    format!("Only Markdown and PNG files can be dropped ({name})"),
                     Instant::now(),
                 ));
                 continue;
@@ -3569,6 +3580,98 @@ impl EnclaveApp {
         self.file_picker = Some(picker);
     }
 
+    fn insertion_index_for_current_page(&self) -> Option<usize> {
+        let editor = self.editor.as_ref()?;
+        if editor.doc().content.is_empty() {
+            return None;
+        }
+        Some(
+            self.focused_block
+                .as_ref()
+                .and_then(|path| path.first().copied())
+                .unwrap_or_else(|| editor.doc().content.len().saturating_sub(1)),
+        )
+    }
+
+    fn insert_png_image_bytes(&mut self, after: usize, bytes: &[u8], alt: &str) {
+        if bytes.len() > MAX_EMBEDDED_IMAGE_BYTES {
+            self.notice = Some((
+                "That image is larger than 2 MB and cannot be embedded.".to_owned(),
+                Instant::now(),
+            ));
+            return;
+        }
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            self.notice = Some((
+                "That clipboard/file image is not a PNG.".to_owned(),
+                Instant::now(),
+            ));
+            return;
+        }
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let node = ProseMirrorNode {
+            node_type: "image".to_owned(),
+            attrs: Some(serde_json::json!({
+                "src": format!("data:image/png;base64,{encoded}"),
+                "alt": alt,
+                "title": null
+            })),
+            content: None,
+            marks: None,
+            text: None,
+        };
+        let result = if let Some(editor) = self.editor.as_mut() {
+            let inserted = editor.insert_block_after(after, node);
+            (inserted, editor.selection().path.clone())
+        } else {
+            (false, Vec::new())
+        };
+        if result.0 {
+            self.pending_focus = Some(result.1);
+            self.mark_dirty();
+            self.notice = Some((format!("Inserted image {alt}"), Instant::now()));
+        } else {
+            self.notice = Some((
+                "The image could not be inserted at that position.".to_owned(),
+                Instant::now(),
+            ));
+        }
+    }
+
+    fn paste_clipboard_image(&mut self, after: usize) {
+        let mut clipboard = match arboard::Clipboard::new() {
+            Ok(clipboard) => clipboard,
+            Err(error) => {
+                self.notice = Some((
+                    format!("Could not open the clipboard: {error}"),
+                    Instant::now(),
+                ));
+                return;
+            }
+        };
+        let image = match clipboard.get_image() {
+            Ok(image) => image,
+            Err(_) => {
+                self.notice = Some((
+                    "The clipboard does not contain an image.".to_owned(),
+                    Instant::now(),
+                ));
+                return;
+            }
+        };
+        let png = match rgb_image_to_png(image.width, image.height, image.bytes.as_ref()) {
+            Ok(png) => png,
+            Err(error) => {
+                self.notice = Some((
+                    format!("Could not encode clipboard image: {error}"),
+                    Instant::now(),
+                ));
+                return;
+            }
+        };
+        self.insert_png_image_bytes(after, &png, "Pasted image");
+    }
+
     fn insert_png_image(&mut self, after: usize, path: &Path) {
         let name = path
             .file_name()
@@ -3604,45 +3707,7 @@ impl EnclaveApp {
                 return;
             }
         };
-        if bytes.len() > MAX_EMBEDDED_IMAGE_BYTES {
-            self.notice = Some((
-                format!("{name} is larger than 2 MB and cannot be embedded"),
-                Instant::now(),
-            ));
-            return;
-        }
-        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            self.notice = Some((format!("{name} is not a PNG image"), Instant::now()));
-            return;
-        }
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let node = ProseMirrorNode {
-            node_type: "image".to_owned(),
-            attrs: Some(serde_json::json!({
-                "src": format!("data:image/png;base64,{encoded}"),
-                "alt": alt,
-                "title": null
-            })),
-            content: None,
-            marks: None,
-            text: None,
-        };
-        let result = if let Some(editor) = self.editor.as_mut() {
-            let inserted = editor.insert_block_after(after, node);
-            (inserted, editor.selection().path.clone())
-        } else {
-            (false, Vec::new())
-        };
-        if result.0 {
-            self.pending_focus = Some(result.1);
-            self.mark_dirty();
-            self.notice = Some((format!("Inserted image {name}"), Instant::now()));
-        } else {
-            self.notice = Some((
-                "The image could not be inserted at that position.".to_owned(),
-                Instant::now(),
-            ));
-        }
+        self.insert_png_image_bytes(after, &bytes, &alt);
     }
 
     fn import_markdown_path(&mut self, path: &Path) {
@@ -6919,6 +6984,30 @@ impl EnclaveApp {
                 }
                 if ui.button("Import Markdown file…").clicked() {
                     self.open_file_picker(FilePickerPurpose::ImportMarkdown);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        !self.whiteboard_mode && self.editor.is_some(),
+                        egui::Button::new("Insert image…"),
+                    )
+                    .clicked()
+                {
+                    if let Some(after) = self.insertion_index_for_current_page() {
+                        self.open_file_picker(FilePickerPurpose::InsertImage { after });
+                    }
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        !self.whiteboard_mode && self.editor.is_some(),
+                        egui::Button::new("Paste image from clipboard"),
+                    )
+                    .clicked()
+                {
+                    if let Some(after) = self.insertion_index_for_current_page() {
+                        self.paste_clipboard_image(after);
+                    }
                     ui.close();
                 }
                 if ui
@@ -10453,6 +10542,37 @@ enum PageEmbedTarget {
     Link { path: NodePath },
 }
 
+fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
+        return Err("empty image".to_owned());
+    }
+    if rgba.len() != width as usize * height as usize * 4 {
+        return Err("image data does not match its dimensions".to_owned());
+    }
+    let mut encoded = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut encoded, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+        writer
+            .write_image_data(rgba)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(encoded)
+}
+
+fn rgb_image_to_png(width: usize, height: usize, rgb: &[u8]) -> Result<Vec<u8>, String> {
+    if rgb.len() != width * height * 3 {
+        return Err("image data does not match its dimensions".to_owned());
+    }
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for pixel in rgb.as_chunks::<3>().0 {
+        rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 0xff]);
+    }
+    encode_rgba_png(width as u32, height as u32, &rgba)
+}
+
 const MAX_EMBEDDED_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 
 fn decode_embedded_png(src: &str) -> Option<Vec<u8>> {
@@ -11115,17 +11235,7 @@ fn encode_whiteboard_png(
             rgba.extend_from_slice(&pixel);
         }
     }
-    let mut encoded = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut encoded, width as u32, height as u32);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
-        writer
-            .write_image_data(&rgba)
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(encoded)
+    encode_rgba_png(width as u32, height as u32, &rgba)
 }
 
 fn whiteboard_bounds(elements: &[WhiteboardElement]) -> Option<egui::Rect> {
@@ -14652,5 +14762,20 @@ mod tests {
         assert!(decode_embedded_png("data:image/jpeg;base64,AAAA").is_none());
         assert_eq!(embedded_png_uri(b"same"), embedded_png_uri(b"same"));
         assert_ne!(embedded_png_uri(b"a"), embedded_png_uri(b"b"));
+    }
+
+    #[test]
+    fn clipboard_rgb_images_encode_to_png_and_reject_bad_data() {
+        let rgb = [255u8, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
+        let png = rgb_image_to_png(2, 2, &rgb).expect("encode png");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let uri = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        );
+        let decoded = decode_embedded_png(&uri).expect("decode data uri");
+        assert_eq!(decoded, png);
+        assert!(rgb_image_to_png(2, 2, &rgb[..6]).is_err());
+        assert!(encode_rgba_png(0, 2, &[]).is_err());
     }
 }

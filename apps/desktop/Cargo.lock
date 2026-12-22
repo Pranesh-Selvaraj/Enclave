@@ -1259,6 +1259,7 @@ dependencies = [
 name = "enclave-desktop"
 version = "0.2.0"
 dependencies = [
+ "arboard",
  "base64",
  "chrono",
  "core-api",

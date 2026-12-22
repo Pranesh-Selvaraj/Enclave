@@ -73,7 +73,7 @@ cargo test --manifest-path apps/desktop/Cargo.toml
 cargo clippy --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
 ```
 
-There are 99 tests (98 unit + 1 smoke): the direct core path (create vault →
+There are 100 tests (99 unit + 1 smoke): the direct core path (create vault →
 create document → list), the worker lifecycle
 (create/unlock/list/lock/save/load/rename), appearance/sync/template
 persistence, encrypted backup/restore, LAN network start/stop, the headless
