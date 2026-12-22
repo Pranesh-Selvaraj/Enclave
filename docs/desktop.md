@@ -316,9 +316,8 @@ The conversion covers headings 1–6, paragraphs, bold, italic, bold+italic,
 strikethrough, inline code, links, bullet/ordered/task lists, code fences,
 blockquotes, callouts (`> [!TYPE]`), collapsible toggles (`<details>` +
 `<summary>`), horizontal rules, pipe tables and images (`![alt](src)`). The
-page title is not included in the Markdown body. Nested-list indentation
-preservation is not implemented yet
-([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237)). Bookmarks
+page title is not included in the Markdown body. Nested bullet, ordered and
+task lists round-trip with their indentation. Bookmarks
 export as ordinary Markdown links, and page embeds export as `[[title]]`
 wikilinks, so re-applying that Markdown produces a linked paragraph or
 wikilink text rather than a bookmark or embed card. Paste from the system clipboard
