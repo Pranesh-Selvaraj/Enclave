@@ -132,6 +132,8 @@ object AppPrefs {
     private const val KEY_HAPTICS = "haptics_enabled"
     private const val KEY_REDUCE_MOTION = "reduce_motion"
     private const val KEY_UPDATE_CHANNEL = "update_channel"
+    private const val KEY_ALLOW_NOTE_SCREENSHOTS = "allow_note_screenshots"
+    private const val KEY_HIDE_RECENTS_PREVIEW = "hide_recents_preview"
 
     var themeMode by mutableStateOf(ThemeMode.SYSTEM)
         private set
@@ -179,6 +181,12 @@ object AppPrefs {
     var updateChannel by mutableStateOf(UpdateChannelPref.STABLE)
         private set
 
+    var allowNoteScreenshots by mutableStateOf(false)
+        private set
+
+    var hideRecentsPreview by mutableStateOf(true)
+        private set
+
     fun load(context: Context) {
         val prefs = prefs(context)
         themeMode = ThemeMode.fromId(prefs.getString(KEY_THEME, null))
@@ -192,6 +200,8 @@ object AppPrefs {
         hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true)
         reduceMotion = prefs.getBoolean(KEY_REDUCE_MOTION, false)
         updateChannel = UpdateChannelPref.fromId(prefs.getString(KEY_UPDATE_CHANNEL, null))
+        allowNoteScreenshots = prefs.getBoolean(KEY_ALLOW_NOTE_SCREENSHOTS, false)
+        hideRecentsPreview = prefs.getBoolean(KEY_HIDE_RECENTS_PREVIEW, true)
     }
 
     fun setThemeMode(context: Context, mode: ThemeMode) {
@@ -253,6 +263,16 @@ object AppPrefs {
     fun setUpdateChannel(context: Context, value: UpdateChannelPref) {
         updateChannel = value
         prefs(context).edit().putString(KEY_UPDATE_CHANNEL, value.id).apply()
+    }
+
+    fun setAllowNoteScreenshots(context: Context, enabled: Boolean) {
+        allowNoteScreenshots = enabled
+        prefs(context).edit().putBoolean(KEY_ALLOW_NOTE_SCREENSHOTS, enabled).apply()
+    }
+
+    fun setHideRecentsPreview(context: Context, enabled: Boolean) {
+        hideRecentsPreview = enabled
+        prefs(context).edit().putBoolean(KEY_HIDE_RECENTS_PREVIEW, enabled).apply()
     }
 
     private fun prefs(context: Context) =
