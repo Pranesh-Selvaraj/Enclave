@@ -135,6 +135,15 @@ same as the retired app's.
   edge stays anchored, elements keep a 24-unit minimum size, and arrows show two
   endpoint handles instead so they can be lengthened, shortened or re-angled.
   Handles are not shown while presenting or exporting.
+- **Draw tools:** the **Tool** picker on the second toolbar row chooses
+  **Select**, **Sticky**, **Rectangle**, **Ellipse**, **Arrow**, **Text**,
+  **Frame**, **Page embed** or **Mind map**. With a drawing tool active, drag on
+  the canvas to size the element from the press point; a click without dragging
+  places the default-size element at that point (and opens the text editor for
+  Sticky/Text/Mind map, or the page picker for Page embed). Small drags fall
+  back to default sizes. Creating one element returns the tool to **Select**,
+  and **Esc** cancels an armed tool. Dragging an Arrow in any direction keeps
+  its start and end points, including up-left arrows.
 - **Additional elements:** **+ Arrow** draws an arrow between its two corners;
   **+ Frame** creates a titled frame for grouping/presentation order;
   **+ Page** creates an embed card and opens a page picker (double-click the
@@ -163,8 +172,7 @@ same as the retired app's.
   close. The canvas starts on **Paper** for each page; the whiteboard content is
   retained.
 
-Elements use fixed default sizes and are placed from the toolbar; drag-to-create
-and mind-map child dragging/alignment are not implemented yet
+Mind-map child dragging/alignment is not implemented yet
 ([#238](https://github.com/Pranesh-Selvaraj/Enclave/issues/238)).
 
 ## Split view
