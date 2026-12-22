@@ -2848,6 +2848,35 @@ mod tests {
     }
 
     #[test]
+    fn two_thousand_block_typing_latency() {
+        let content: Vec<ProseMirrorNode> = (0..2000)
+            .map(|index| {
+                ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node(
+                    format!("Block {index} with a short line of representative body text."),
+                    None,
+                )])
+            })
+            .collect();
+        let mut editor = Editor::new(ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content,
+        });
+        let path = vec![1999];
+        let base = text_at(&editor, &path);
+        let started = std::time::Instant::now();
+        let rounds = 50;
+        for i in 0..rounds {
+            let len = base.chars().count() + i.to_string().chars().count();
+            assert!(editor.replace_range(path.clone(), len - 1, len, ""));
+        }
+        let per_edit = started.elapsed() / rounds;
+        assert!(
+            per_edit < std::time::Duration::from_millis(20),
+            "2,000-block edit took {per_edit:?}"
+        );
+    }
+
+    #[test]
     fn undo_and_redo_restore_document_and_selection() {
         let mut editor = editor();
         editor.set_selection(Selection::caret(vec![0], 0));

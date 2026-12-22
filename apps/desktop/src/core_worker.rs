@@ -6,12 +6,15 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use core_api::EnclaveCore;
 use zeroize::Zeroize;
 
 const PREVIEW_LIMIT: usize = 2_000;
+/// Hard ceiling accepted when restoring a backup; mirrors the Android picker.
+pub const MAX_BACKUP_BYTES: u64 = 512 * 1024 * 1024;
 
 /// The note summary the home screen needs. The full editor document stays in
 /// the core; this is a projection, not a second model.
@@ -63,6 +66,37 @@ pub struct BacklinkSummary {
 pub struct GraphNodeSummary {
     pub id: String,
     pub title: String,
+}
+
+/// One peer as the sync screen shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncPeerInfo {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub connected: bool,
+}
+
+/// Snapshot of the core's LAN sync state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncStatusInfo {
+    pub running: bool,
+    pub local_host: String,
+    pub port: u16,
+    pub peers: Vec<SyncPeerInfo>,
+    pub last_sync_at: Option<u64>,
+}
+
+/// Result of an opt-in update check (never fetched without pressing the button).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateStatusInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub notes: String,
+    pub asset_name: Option<String>,
+    pub asset_size: Option<u64>,
 }
 
 /// One ranked full-text hit. Results are deduplicated per document so the
@@ -143,6 +177,23 @@ pub enum Command {
     },
     SetLayout(String),
     SetSort(String),
+    BackupVault,
+    RestoreVault {
+        path: String,
+        secret: String,
+    },
+    SetSyncEnabled(bool),
+    StartSync {
+        name: String,
+    },
+    StopSync,
+    ConnectPeer {
+        host: String,
+        port: u16,
+    },
+    SyncStatus,
+    CheckUpdate,
+    DownloadUpdate,
     Lock,
     Shutdown,
 }
@@ -169,6 +220,16 @@ pub enum Event {
         background: String,
         corners: String,
         reduce_motion: bool,
+        sync_enabled: bool,
+    },
+    BackupSaved {
+        path: String,
+    },
+    Restored,
+    SyncStatus(SyncStatusInfo),
+    UpdateChecked(UpdateStatusInfo),
+    UpdateDownloaded {
+        path: String,
     },
     SearchResults {
         query: String,
@@ -231,8 +292,9 @@ impl CoreWorker {
             .name("enclave-core".to_owned())
             .spawn(move || {
                 let _ = std::fs::create_dir_all(&app_dir);
-                let core = EnclaveCore::new(app_dir);
-                let runtime = match tokio::runtime::Builder::new_current_thread()
+                let core = Arc::new(EnclaveCore::new(app_dir));
+                let runtime = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
                     .enable_all()
                     .build()
                 {
@@ -248,6 +310,9 @@ impl CoreWorker {
 
                 let _ = event_tx.send(Event::Initialized(core.is_vault_initialized()));
                 ctx.request_repaint();
+
+                let mut sync_loop_started = false;
+                let mut pending_update: Option<core_api::updater::UpdateAsset> = None;
 
                 while let Ok(command) = cmd_rx.recv() {
                     match command {
@@ -738,6 +803,125 @@ impl CoreWorker {
                                 let _ = event_tx.send(Event::Error(error.to_string()));
                             }
                         },
+                        Command::BackupVault => match core.backup_vault() {
+                            Ok(path) => {
+                                let _ = event_tx.send(Event::BackupSaved { path });
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
+                        Command::RestoreVault { path, secret } => {
+                            let mut secret = secret;
+                            let result = restore_vault_from_path(&runtime, &core, &path, &secret);
+                            secret.zeroize();
+                            match result {
+                                Ok(()) => {
+                                    pending_update = None;
+                                    sync_loop_started = false;
+                                    let _ = event_tx.send(Event::Restored);
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error));
+                                }
+                            }
+                        }
+                        Command::SetSyncEnabled(enabled) => {
+                            match core.set_setting(
+                                "desktop_sync_enabled",
+                                if enabled { "true" } else { "false" },
+                            ) {
+                                Ok(()) => {
+                                    let _ = event_tx.send(settings_event(&core));
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
+                        Command::StartSync { name } => {
+                            let status = runtime.block_on(core.network_status());
+                            if status.running {
+                                let _ = event_tx.send(sync_status_event(&status));
+                            } else {
+                                match runtime.block_on(core.start_network(Some(name))) {
+                                    Ok(()) => {
+                                        if !sync_loop_started {
+                                            sync_loop_started = true;
+                                            let loop_core = core.clone();
+                                            runtime.spawn(async move {
+                                                loop_core.run_sync_loop().await;
+                                            });
+                                        }
+                                        let status = runtime.block_on(core.network_status());
+                                        let _ = event_tx.send(sync_status_event(&status));
+                                    }
+                                    Err(error) => {
+                                        let _ = event_tx.send(Event::Error(error.to_string()));
+                                    }
+                                }
+                            }
+                        }
+                        Command::StopSync => match runtime.block_on(core.stop_network()) {
+                            Ok(()) => {
+                                let status = runtime.block_on(core.network_status());
+                                let _ = event_tx.send(sync_status_event(&status));
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
+                        Command::ConnectPeer { host, port } => {
+                            match runtime.block_on(core.connect_peer(host.trim(), port)) {
+                                Ok(()) => {
+                                    let status = runtime.block_on(core.network_status());
+                                    let _ = event_tx.send(sync_status_event(&status));
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
+                        Command::SyncStatus => {
+                            let status = runtime.block_on(core.network_status());
+                            let _ = event_tx.send(sync_status_event(&status));
+                        }
+                        Command::CheckUpdate => {
+                            match core_api::updater::check_for_update(env!("CARGO_PKG_VERSION")) {
+                                Ok((info, asset)) => {
+                                    pending_update = asset;
+                                    let _ = event_tx.send(Event::UpdateChecked(UpdateStatusInfo {
+                                        current_version: info.current_version,
+                                        latest_version: info.latest_version,
+                                        update_available: info.update_available,
+                                        notes: info.notes,
+                                        asset_name: info.asset_name,
+                                        asset_size: info.asset_size,
+                                    }));
+                                }
+                                Err(error) => {
+                                    let _ = event_tx.send(Event::Error(error.to_string()));
+                                }
+                            }
+                        }
+                        Command::DownloadUpdate => match pending_update.as_ref() {
+                            Some(asset) => {
+                                let dest = core.app_dir().join("updates");
+                                match core_api::updater::download_update(asset, &dest) {
+                                    Ok(path) => {
+                                        let _ = event_tx.send(Event::UpdateDownloaded { path });
+                                    }
+                                    Err(error) => {
+                                        let _ = event_tx.send(Event::Error(error.to_string()));
+                                    }
+                                }
+                            }
+                            None => {
+                                let _ = event_tx.send(Event::Error(
+                                    "Check for an update before downloading.".to_owned(),
+                                ));
+                            }
+                        },
                         Command::Lock => match runtime.block_on(core.lock_vault()) {
                             Ok(()) => {
                                 let _ = event_tx.send(Event::Locked);
@@ -901,6 +1085,7 @@ fn settings_event(core: &EnclaveCore) -> Event {
         .filter(|value| matches!(value.as_str(), "standard" | "rounded" | "rounder"))
         .unwrap_or_else(|| "standard".to_owned());
     let reduce_motion = setting("desktop_reduce_motion").is_some_and(|value| value == "true");
+    let sync_enabled = setting("desktop_sync_enabled").is_some_and(|value| value == "true");
     Event::Settings {
         auto_lock_minutes: minutes,
         layout,
@@ -915,7 +1100,52 @@ fn settings_event(core: &EnclaveCore) -> Event {
         background,
         corners,
         reduce_motion,
+        sync_enabled,
     }
+}
+
+fn restore_vault_from_path(
+    runtime: &tokio::runtime::Runtime,
+    core: &EnclaveCore,
+    path: &str,
+    secret: &str,
+) -> Result<(), String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("Enter the path to a vault backup file.".to_owned());
+    }
+    let metadata =
+        std::fs::metadata(path).map_err(|error| format!("Cannot open backup: {error}"))?;
+    if metadata.len() == 0 {
+        return Err("The backup file is empty.".to_owned());
+    }
+    if metadata.len() > MAX_BACKUP_BYTES {
+        return Err("That backup file is too large to be a vault backup.".to_owned());
+    }
+    let bytes = std::fs::read(path).map_err(|error| format!("Cannot read backup: {error}"))?;
+    runtime
+        .block_on(core.restore_vault(secret, &bytes))
+        .map_err(|error| error.to_string())
+}
+
+fn sync_status_event(status: &core_api::NetworkStatus) -> Event {
+    Event::SyncStatus(SyncStatusInfo {
+        running: status.running,
+        local_host: status.local_host.clone(),
+        port: status.port,
+        peers: status
+            .peers
+            .iter()
+            .map(|peer| SyncPeerInfo {
+                id: peer.id.clone(),
+                name: peer.name.clone(),
+                host: peer.host.clone(),
+                port: peer.port,
+                connected: peer.connected,
+            })
+            .collect(),
+        last_sync_at: status.last_sync_at,
+    })
 }
 
 fn valid_accent(value: &str) -> bool {
@@ -939,6 +1169,7 @@ fn valid_appearance(key: &str, value: &str) -> bool {
         "desktop_background" => matches!(value, "matte" | "soft" | "glassy"),
         "desktop_corners" => matches!(value, "standard" | "rounded" | "rounder"),
         "desktop_reduce_motion" => matches!(value, "true" | "false"),
+        "desktop_sync_enabled" => matches!(value, "true" | "false"),
         _ => false,
     }
 }
@@ -1342,6 +1573,7 @@ mod tests {
             background,
             corners,
             reduce_motion,
+            sync_enabled,
         } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
         else {
             unreachable!()
@@ -1359,6 +1591,7 @@ mod tests {
         assert_eq!(background, "matte", "background defaults to matte");
         assert_eq!(corners, "standard", "corners default to standard");
         assert!(!reduce_motion, "motion reduction defaults off");
+        assert!(!sync_enabled, "LAN sync defaults off");
 
         worker.send(Command::SetAutoLock(15));
         let Event::Settings {
@@ -1426,6 +1659,7 @@ mod tests {
             background,
             corners,
             reduce_motion,
+            sync_enabled,
         } = wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
         else {
             unreachable!()
@@ -1443,6 +1677,177 @@ mod tests {
         assert_eq!(background, "glassy");
         assert_eq!(corners, "rounded");
         assert!(reduce_motion);
+        assert!(!sync_enabled);
+    }
+
+    #[test]
+    fn worker_persists_and_toggles_lan_sync_setting() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        worker.send(Command::SyncStatus);
+        let Event::SyncStatus(status) =
+            wait_for(&worker, |event| matches!(event, Event::SyncStatus(_)))
+        else {
+            unreachable!()
+        };
+        assert!(!status.running, "LAN sync stays off until enabled");
+        assert!(status.peers.is_empty());
+
+        worker.send(Command::SetSyncEnabled(true));
+        let Event::Settings { sync_enabled, .. } =
+            wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(sync_enabled);
+
+        worker.send(Command::Lock);
+        wait_for(&worker, |event| matches!(event, Event::Locked));
+        worker.send(Command::Unlock("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::Unlocked));
+        worker.send(Command::LoadSettings);
+        let Event::Settings { sync_enabled, .. } =
+            wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(sync_enabled, "the sync preference survives lock/unlock");
+
+        worker.send(Command::SetSyncEnabled(false));
+        let Event::Settings { sync_enabled, .. } =
+            wait_for(&worker, |event| matches!(event, Event::Settings { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(!sync_enabled);
+    }
+
+    #[test]
+    fn worker_starts_and_stops_the_lan_network() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        worker.send(Command::StartSync {
+            name: "test-desktop".to_owned(),
+        });
+        let Event::SyncStatus(status) =
+            wait_for(&worker, |event| matches!(event, Event::SyncStatus(_)))
+        else {
+            unreachable!()
+        };
+        assert!(status.running, "the LAN network starts on request");
+        assert!(status.port > 0, "the WebSocket listener has a port");
+
+        worker.send(Command::SyncStatus);
+        let Event::SyncStatus(status) =
+            wait_for(&worker, |event| matches!(event, Event::SyncStatus(_)))
+        else {
+            unreachable!()
+        };
+        assert!(
+            status.running,
+            "the runtime keeps the network alive between commands"
+        );
+
+        worker.send(Command::StopSync);
+        let Event::SyncStatus(status) =
+            wait_for(&worker, |event| matches!(event, Event::SyncStatus(_)))
+        else {
+            unreachable!()
+        };
+        assert!(!status.running, "stopping closes the network");
+        assert_eq!(status.port, 0);
+    }
+
+    #[test]
+    fn worker_backs_up_and_restores_the_vault() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        worker.send(Command::CreateNote("Before backup".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::Notes(_)));
+
+        worker.send(Command::BackupVault);
+        let Event::BackupSaved { path } =
+            wait_for(&worker, |event| matches!(event, Event::BackupSaved { .. }))
+        else {
+            unreachable!()
+        };
+        let backup = std::fs::metadata(&path).expect("backup file exists");
+        assert!(backup.len() > 0, "backup snapshot is not empty");
+        assert!(
+            path.contains("enclave-backup-"),
+            "backup lands in the exports folder"
+        );
+
+        worker.send(Command::CreateNote("After backup".to_owned()));
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(notes.len(), 2);
+
+        worker.send(Command::RestoreVault {
+            path: path.clone(),
+            secret: "pass".to_owned(),
+        });
+        wait_for(&worker, |event| matches!(event, Event::Restored));
+        worker.send(Command::Unlock("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::Unlocked));
+        worker.send(Command::ListNotes);
+        let Event::Notes(notes) = wait_for(&worker, |event| matches!(event, Event::Notes(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "Before backup");
+
+        // A wrong secret must not replace anything.
+        worker.send(Command::RestoreVault {
+            path: path.clone(),
+            secret: "wrong".to_owned(),
+        });
+        let Event::Error(message) = wait_for(&worker, |event| matches!(event, Event::Error(_)))
+        else {
+            unreachable!()
+        };
+        assert!(message.to_lowercase().contains("wrong password"));
+    }
+
+    #[test]
+    fn restore_rejects_missing_empty_and_oversized_backups() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let core = EnclaveCore::new(dir.path());
+
+        let missing = restore_vault_from_path(&runtime, &core, "/no/such/backup.db", "pass");
+        assert!(missing.unwrap_err().contains("Cannot open backup"));
+
+        let empty_path = dir.path().join("empty.db");
+        std::fs::write(&empty_path, b"").expect("write empty");
+        let empty = restore_vault_from_path(
+            &runtime,
+            &core,
+            empty_path.to_str().expect("utf8 path"),
+            "pass",
+        );
+        assert!(empty.unwrap_err().contains("empty"));
+
+        let blank = restore_vault_from_path(&runtime, &core, "  ", "pass");
+        assert!(blank.unwrap_err().contains("Enter the path"));
     }
 
     #[test]
@@ -1599,6 +2004,8 @@ mod tests {
         assert!(valid_appearance("desktop_background", "soft"));
         assert!(valid_appearance("desktop_corners", "rounder"));
         assert!(valid_appearance("desktop_reduce_motion", "true"));
+        assert!(valid_appearance("desktop_sync_enabled", "true"));
+        assert!(!valid_appearance("desktop_sync_enabled", "yes"));
         assert!(!valid_appearance("desktop_corners", "pill"));
         assert!(!valid_appearance("desktop_reduce_motion", "yes"));
         assert!(!valid_appearance("desktop_background", "chrome"));

@@ -8,7 +8,8 @@ use eframe::egui;
 use zeroize::Zeroize;
 
 use crate::core_worker::{
-    BacklinkSummary, Command, CoreWorker, Event, FolderSummary, NoteSummary, SearchHit, TagSummary,
+    BacklinkSummary, Command, CoreWorker, Event, FolderSummary, NoteSummary, SearchHit,
+    SyncPeerInfo, SyncStatusInfo, TagSummary, UpdateStatusInfo,
 };
 use crate::editor::{
     Editor, NodePath, ProseMirrorDoc, ProseMirrorMark, ProseMirrorNode, Selection,
@@ -226,6 +227,26 @@ pub struct EnclaveApp {
     accent_pending: Option<String>,
     settings_open: bool,
     appearance_dirty: bool,
+    sync_open: bool,
+    sync_running: bool,
+    sync_local_host: String,
+    sync_port: u16,
+    sync_peers: Vec<SyncPeerInfo>,
+    sync_last_sync_at: Option<u64>,
+    sync_enabled_setting: bool,
+    sync_armed: bool,
+    sync_host_input: String,
+    sync_port_input: String,
+    sync_last_poll: Option<Instant>,
+    restore_open: bool,
+    restore_path: String,
+    restore_secret: String,
+    restore_confirm: bool,
+    restore_focus_pending: bool,
+    update_checking: bool,
+    update_status: Option<UpdateStatusInfo>,
+    update_downloading: bool,
+    update_path: Option<String>,
     note_layout: NoteLayout,
     note_sort: NoteSort,
     palette_open: bool,
@@ -375,6 +396,26 @@ impl EnclaveApp {
             accent_pending: None,
             settings_open: false,
             appearance_dirty: false,
+            sync_open: false,
+            sync_running: false,
+            sync_local_host: String::new(),
+            sync_port: 0,
+            sync_peers: Vec::new(),
+            sync_last_sync_at: None,
+            sync_enabled_setting: false,
+            sync_armed: false,
+            sync_host_input: String::new(),
+            sync_port_input: String::new(),
+            sync_last_poll: None,
+            restore_open: false,
+            restore_path: String::new(),
+            restore_secret: String::new(),
+            restore_confirm: false,
+            restore_focus_pending: false,
+            update_checking: false,
+            update_status: None,
+            update_downloading: false,
+            update_path: None,
             note_layout: NoteLayout::List,
             note_sort: NoteSort::Updated,
             palette_open: false,
@@ -625,6 +666,101 @@ impl EnclaveApp {
         self.worker.send(Command::Lock);
     }
 
+    fn open_sync(&mut self) {
+        self.sync_open = true;
+        self.sync_last_poll = None;
+        self.worker.send(Command::SyncStatus);
+    }
+
+    fn open_restore(&mut self) {
+        self.restore_open = true;
+        self.restore_path.clear();
+        self.restore_secret.zeroize();
+        self.restore_secret.clear();
+        self.restore_confirm = false;
+        self.restore_focus_pending = true;
+    }
+
+    /// Clear all unlocked-vault UI state after the core locks (manual lock,
+    /// auto-lock, or a completed restore). Shared by `Event::Locked` and
+    /// `Event::Restored`.
+    fn reset_to_locked_state(&mut self) {
+        self.screen = Screen::Locked;
+        self.notes.clear();
+        self.selected = None;
+        self.editor = None;
+        self.loading_note = None;
+        self.search_query.clear();
+        self.search_results.clear();
+        self.archived.clear();
+        self.show_archive = false;
+        self.graph_open = false;
+        self.markdown_open = false;
+        self.markdown_error = None;
+        self.markdown_copied = false;
+        self.bookmark_modal = None;
+        self.database_options_modal = None;
+        self.database_relation_modal = None;
+        self.page_embed_modal = None;
+        self.folders.clear();
+        self.active_folder = None;
+        self.tags.clear();
+        self.active_tag = None;
+        self.tag_editor_note = None;
+        self.tag_input.clear();
+        self.new_folder_open = false;
+        self.renaming_folder = None;
+        self.clear_title_state();
+        self.dirty = false;
+        self.saving = false;
+        self.pending_save = None;
+        self.last_edit = None;
+        self.focused_block = None;
+        self.focused_range = None;
+        self.focused_rect = None;
+        self.block_rects.clear();
+        self.block_drag = None;
+        self.block_insert = None;
+        self.pending_focus = None;
+        self.page_icon.clear();
+        self.page_cover.clear();
+        self.meta_open = false;
+        self.whiteboard_mode = false;
+        self.whiteboard.clear();
+        self.whiteboard_dirty = false;
+        self.whiteboard_selected = None;
+        self.whiteboard_edit_focus = false;
+        self.whiteboard_tool = "select".to_owned();
+        self.whiteboard_embed_picker = None;
+        self.slash = None;
+        self.sync_open = false;
+        self.sync_running = false;
+        self.sync_local_host.clear();
+        self.sync_port = 0;
+        self.sync_peers.clear();
+        self.sync_last_sync_at = None;
+        self.sync_armed = false;
+        self.sync_last_poll = None;
+        self.restore_open = false;
+        self.restore_path.clear();
+        self.restore_secret.zeroize();
+        self.restore_secret.clear();
+        self.restore_confirm = false;
+        self.settings_open = false;
+        self.shortcuts_open = false;
+        self.composer_open = false;
+        self.update_checking = false;
+        self.update_downloading = false;
+        self.update_status = None;
+        self.update_path = None;
+        self.clear_secrets();
+        self.clear_mnemonic();
+        self.gate_form_visible = true;
+        self.gate_focus_pending = true;
+        self.busy = false;
+        self.error = None;
+    }
+
     fn open_composer(&mut self) {
         self.composer_open = true;
         self.composer_focus = true;
@@ -811,6 +947,7 @@ impl EnclaveApp {
             HomeIntent::Journal => self.play_journal(),
             HomeIntent::ShowAll => self.show_all_home = true,
             HomeIntent::Settings => self.settings_open = !self.settings_open,
+            HomeIntent::Sync => self.open_sync(),
             HomeIntent::Select(id) => self.select_note(id),
             HomeIntent::ToggleFavorite(id) => {
                 self.busy = true;
@@ -985,6 +1122,7 @@ impl EnclaveApp {
             (PaletteItem::NewFolder, "New folder"),
             (PaletteItem::Search, "Search pages"),
             (PaletteItem::Graph, "Graph view"),
+            (PaletteItem::SyncDevices, "Sync devices"),
             (PaletteItem::ToggleArchive, archive_label),
             (PaletteItem::Settings, settings_label),
             (PaletteItem::Shortcuts, "Keyboard shortcuts"),
@@ -1013,6 +1151,7 @@ impl EnclaveApp {
             }
             PaletteItem::Search => self.search_focus_pending = true,
             PaletteItem::Graph => self.open_graph(),
+            PaletteItem::SyncDevices => self.open_sync(),
             PaletteItem::ToggleArchive => {
                 self.show_archive = !self.show_archive;
                 if self.show_archive {
@@ -1622,6 +1761,7 @@ impl EnclaveApp {
                 background,
                 corners,
                 reduce_motion,
+                sync_enabled,
             } => {
                 self.auto_lock_minutes = auto_lock_minutes;
                 self.note_layout = NoteLayout::parse(&layout);
@@ -1636,6 +1776,13 @@ impl EnclaveApp {
                 self.background_style = background;
                 self.corner_style = corners;
                 self.reduce_motion = reduce_motion;
+                self.sync_enabled_setting = sync_enabled;
+                if sync_enabled && !self.sync_armed {
+                    self.sync_armed = true;
+                    self.worker.send(Command::StartSync {
+                        name: desktop_device_name(),
+                    });
+                }
                 self.appearance_dirty = true;
             }
             Event::Graph { nodes, edges } => {
@@ -1861,64 +2008,46 @@ impl EnclaveApp {
                     self.split_saving = false;
                 }
             }
-            Event::Locked => {
-                self.screen = Screen::Locked;
-                self.notes.clear();
-                self.selected = None;
-                self.editor = None;
-                self.loading_note = None;
-                self.search_query.clear();
-                self.search_results.clear();
-                self.archived.clear();
-                self.show_archive = false;
-                self.graph_open = false;
-                self.markdown_open = false;
-                self.markdown_error = None;
-                self.markdown_copied = false;
-                self.bookmark_modal = None;
-                self.database_options_modal = None;
-                self.database_relation_modal = None;
-                self.database_relation_modal = None;
-                self.page_embed_modal = None;
-                self.folders.clear();
-                self.active_folder = None;
-                self.tags.clear();
-                self.active_tag = None;
-                self.tag_editor_note = None;
-                self.tag_input.clear();
-                self.new_folder_open = false;
-                self.renaming_folder = None;
-                self.clear_title_state();
-                self.dirty = false;
-                self.saving = false;
-                self.pending_save = None;
-                self.last_edit = None;
-                self.focused_block = None;
-                self.focused_range = None;
-                self.focused_rect = None;
-                self.block_rects.clear();
-                self.block_drag = None;
-                self.block_insert = None;
-                self.pending_focus = None;
-                self.page_icon.clear();
-                self.page_cover.clear();
-                self.meta_open = false;
-                self.whiteboard_mode = false;
-                self.whiteboard.clear();
-                self.whiteboard_dirty = false;
-                self.whiteboard_selected = None;
-                self.whiteboard_edit_focus = false;
-                self.whiteboard_tool = "select".to_owned();
-                self.whiteboard_embed_picker = None;
-                self.slash = None;
-                self.clear_secrets();
-                self.clear_mnemonic();
-                self.gate_form_visible = true;
-                self.gate_focus_pending = true;
-                self.busy = false;
-                self.error = None;
+            Event::Locked => self.reset_to_locked_state(),
+            Event::BackupSaved { path } => {
+                self.notice = Some((format!("Backup saved to {path}"), Instant::now()));
+            }
+            Event::Restored => {
+                self.reset_to_locked_state();
+                self.initialized = true;
+                self.initialized_known = true;
+                self.notice = Some((
+                    "Vault restored — unlock with your password or recovery phrase.".to_owned(),
+                    Instant::now(),
+                ));
+            }
+            Event::SyncStatus(SyncStatusInfo {
+                running,
+                local_host,
+                port,
+                peers,
+                last_sync_at,
+            }) => {
+                self.sync_running = running;
+                self.sync_local_host = local_host;
+                self.sync_port = port;
+                self.sync_peers = peers;
+                self.sync_last_sync_at = last_sync_at;
+            }
+            Event::UpdateChecked(status) => {
+                self.update_checking = false;
+                self.update_downloading = false;
+                self.update_path = None;
+                self.update_status = Some(status);
+            }
+            Event::UpdateDownloaded { path } => {
+                self.update_downloading = false;
+                self.update_path = Some(path.clone());
+                self.notice = Some((format!("Update downloaded to {path}"), Instant::now()));
             }
             Event::Error(error) => {
+                self.update_checking = false;
+                self.update_downloading = false;
                 let was_saving = self.saving;
                 self.error = Some(error);
                 self.busy = false;
@@ -2724,6 +2853,276 @@ impl EnclaveApp {
         }
     }
 
+    fn sync_ui(&mut self, ctx: &egui::Context) {
+        if !self.sync_open {
+            return;
+        }
+        if self
+            .sync_last_poll
+            .is_none_or(|last| last.elapsed() >= Duration::from_secs(2))
+        {
+            self.sync_last_poll = Some(Instant::now());
+            self.worker.send(Command::SyncStatus);
+        }
+        ctx.request_repaint_after(Duration::from_secs(2));
+
+        let mut open = true;
+        egui::Window::new("Sync")
+            .open(&mut open)
+            .resizable(false)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("LAN SYNC").size(10.0).color(ui.faint()));
+                ui.label(
+                    "Private, peer-to-peer sync on your local network. Devices with the \
+                     same vault discover each other on the same Wi-Fi and exchange changes \
+                     directly. There is no account and no relay.",
+                );
+                ui.add_space(8.0);
+                let mut enabled = self.sync_armed;
+                if ui
+                    .checkbox(&mut enabled, "Enable sync on this device")
+                    .changed()
+                {
+                    if enabled {
+                        self.sync_armed = true;
+                        self.worker.send(Command::SetSyncEnabled(true));
+                        self.worker.send(Command::StartSync {
+                            name: desktop_device_name(),
+                        });
+                        self.sync_last_poll = Some(Instant::now());
+                    } else {
+                        self.sync_armed = false;
+                        self.worker.send(Command::SetSyncEnabled(false));
+                        self.worker.send(Command::StopSync);
+                    }
+                }
+                ui.add_space(4.0);
+                if self.sync_running {
+                    let host = if self.sync_local_host.is_empty() {
+                        "this device".to_owned()
+                    } else {
+                        format!("{}:{}", self.sync_local_host, self.sync_port)
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("Listening as {host}"))
+                            .size(12.0)
+                            .color(ui.muted()),
+                    );
+                } else {
+                    let message = if self.sync_armed {
+                        "Starting the local network…"
+                    } else {
+                        "Sync is off. Nothing leaves this device."
+                    };
+                    ui.label(egui::RichText::new(message).size(12.0).color(ui.muted()));
+                }
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("PEERS").size(10.0).color(ui.faint()));
+                let peers = self.sync_peers.clone();
+                if peers.is_empty() {
+                    ui.label(
+                        egui::RichText::new(
+                            "No peers yet. Open Enclave on another device with this vault \
+                             and enable sync there, or add its address below.",
+                        )
+                        .size(11.5)
+                        .color(ui.muted()),
+                    );
+                } else {
+                    for peer in peers {
+                        ui.horizontal(|ui| {
+                            let dot = if peer.connected {
+                                ui.success()
+                            } else {
+                                ui.faint()
+                            };
+                            ui.label(egui::RichText::new("●").size(10.0).color(dot));
+                            let name = if peer.name.trim().is_empty() {
+                                "Unnamed device".to_owned()
+                            } else {
+                                peer.name.clone()
+                            };
+                            ui.label(egui::RichText::new(name).strong());
+                            ui.label(
+                                egui::RichText::new(format!("{}:{}", peer.host, peer.port))
+                                    .size(11.5)
+                                    .color(ui.muted()),
+                            );
+                            ui.label(
+                                egui::RichText::new(if peer.connected {
+                                    "Connected"
+                                } else {
+                                    "Waiting"
+                                })
+                                .size(11.0)
+                                .color(if peer.connected {
+                                    ui.success()
+                                } else {
+                                    ui.faint()
+                                }),
+                            );
+                        });
+                    }
+                }
+                ui.add_space(6.0);
+                let last_sync = match self.sync_last_sync_at {
+                    Some(ms) => format!("Last synced: {}", format_epoch_ms(ms)),
+                    None => "Not synced yet.".to_owned(),
+                };
+                ui.label(egui::RichText::new(last_sync).size(11.5).color(ui.muted()));
+                ui.add_space(8.0);
+                ui.separator();
+                ui.label(
+                    egui::RichText::new("ADD A PEER BY ADDRESS")
+                        .size(10.0)
+                        .color(ui.faint()),
+                );
+                ui.label(
+                    egui::RichText::new("For networks where automatic discovery is blocked.")
+                        .size(11.0)
+                        .color(ui.muted()),
+                );
+                let running = self.sync_running;
+                ui.add_enabled_ui(running, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.sync_host_input)
+                                .hint_text("192.168.1.20")
+                                .desired_width(180.0),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.sync_port_input)
+                                .hint_text("port")
+                                .desired_width(70.0),
+                        );
+                        let port = self
+                            .sync_port_input
+                            .trim()
+                            .parse::<u16>()
+                            .ok()
+                            .filter(|port| *port > 0);
+                        let ready = !self.sync_host_input.trim().is_empty() && port.is_some();
+                        if ui
+                            .add_enabled(ready, egui::Button::new("Connect"))
+                            .clicked()
+                        {
+                            if let Some(port) = port {
+                                self.worker.send(Command::ConnectPeer {
+                                    host: self.sync_host_input.trim().to_owned(),
+                                    port,
+                                });
+                            }
+                        }
+                    });
+                });
+                if !running {
+                    ui.label(
+                        egui::RichText::new("Turn sync on to connect to a peer.")
+                            .size(10.5)
+                            .color(ui.faint()),
+                    );
+                }
+                ui.add_space(6.0);
+                if ui.button("Refresh").clicked() {
+                    self.sync_last_poll = Some(Instant::now());
+                    self.worker.send(Command::SyncStatus);
+                }
+            });
+        if !open {
+            self.sync_open = false;
+        }
+    }
+
+    fn restore_ui(&mut self, ctx: &egui::Context) {
+        if !self.restore_open {
+            return;
+        }
+        let mut submit = false;
+        let mut cancel = false;
+        egui::Window::new("Restore from backup")
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(500.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    "Restoring replaces the current vault with a backup of this same vault, \
+                     then locks the app. The backup does not unlock with a different vault's \
+                     password or recovery phrase.",
+                );
+                ui.add_space(8.0);
+                ui.label("Backup file");
+                let path = ui.add(
+                    egui::TextEdit::singleline(&mut self.restore_path)
+                        .hint_text("/path/to/enclave-backup-YYYYMMDD-HHMMSS.db")
+                        .desired_width(f32::INFINITY),
+                );
+                if self.restore_focus_pending {
+                    path.request_focus();
+                    self.restore_focus_pending = false;
+                }
+                ui.add_space(6.0);
+                ui.label("Password or 12-word recovery phrase");
+                let secret = ui.add(
+                    egui::TextEdit::singleline(&mut self.restore_secret)
+                        .password(true)
+                        .hint_text("Password or recovery phrase")
+                        .desired_width(f32::INFINITY),
+                );
+                if secret.lost_focus()
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    && self.restore_confirm
+                {
+                    submit = true;
+                }
+                ui.add_space(8.0);
+                ui.checkbox(
+                    &mut self.restore_confirm,
+                    "I understand this replaces the current vault",
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let ready = !self.restore_path.trim().is_empty()
+                        && !self.restore_secret.trim().is_empty()
+                        && self.restore_confirm;
+                    if ui
+                        .add_enabled(
+                            ready,
+                            egui::Button::new("Restore vault")
+                                .fill(ui.accent().gamma_multiply(0.22)),
+                        )
+                        .clicked()
+                    {
+                        submit = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if submit && self.restore_confirm {
+            let path = self.restore_path.trim().to_owned();
+            let secret = std::mem::take(&mut self.restore_secret);
+            self.restore_open = false;
+            self.restore_path.clear();
+            self.restore_confirm = false;
+            self.error = None;
+            self.busy = true;
+            self.worker.send(Command::RestoreVault { path, secret });
+        }
+        if cancel {
+            self.restore_open = false;
+            self.restore_path.clear();
+            self.restore_secret.zeroize();
+            self.restore_secret.clear();
+            self.restore_confirm = false;
+        }
+    }
+
     fn settings_ui(&mut self, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new("Settings")
@@ -2996,6 +3395,26 @@ impl EnclaveApp {
                 });
                 ui.add_space(10.0);
                 ui.separator();
+                ui.label(egui::RichText::new("VAULT").size(10.0).color(ui.faint()));
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Back up vault")
+                        .on_hover_text("Write an encrypted snapshot to the exports folder")
+                        .clicked()
+                    {
+                        self.worker.send(Command::BackupVault);
+                    }
+                    if ui
+                        .button("Restore from backup…")
+                        .on_hover_text("Replace this vault with a backup of the same vault")
+                        .clicked()
+                    {
+                        self.settings_open = false;
+                        self.open_restore();
+                    }
+                });
+                ui.add_space(10.0);
+                ui.separator();
                 ui.label(egui::RichText::new("ABOUT").size(10.0).color(ui.faint()));
                 ui.label("Enclave desktop · local-first · encrypted at rest");
                 ui.label(
@@ -3003,6 +3422,90 @@ impl EnclaveApp {
                         .size(11.0)
                         .color(ui.muted()),
                 );
+                ui.horizontal(|ui| {
+                    let update_label = if self.update_checking {
+                        "Checking…"
+                    } else {
+                        "Check for updates"
+                    };
+                    if ui
+                        .add_enabled(
+                            !self.update_checking && !self.update_downloading,
+                            egui::Button::new(update_label),
+                        )
+                        .clicked()
+                    {
+                        self.update_checking = true;
+                        self.update_status = None;
+                        self.update_path = None;
+                        self.error = None;
+                        self.worker.send(Command::CheckUpdate);
+                    }
+                    if let Some(status) = &self.update_status {
+                        let message = if status.update_available {
+                            format!(
+                                "{} → {}",
+                                status.current_version, status.latest_version
+                            )
+                        } else {
+                            format!("Up to date ({})", status.current_version)
+                        };
+                        ui.label(egui::RichText::new(message).size(11.0).color(ui.muted()));
+                    }
+                });
+                if let Some(status) = self.update_status.clone() {
+                    if status.update_available {
+                        let asset = status.asset_name.as_deref().unwrap_or("installer");
+                        let size = status
+                            .asset_size
+                            .map(|bytes| format!(" · {:.1} MB", bytes as f64 / 1_048_576.0))
+                            .unwrap_or_default();
+                        ui.label(
+                            egui::RichText::new(format!("{asset}{size}"))
+                                .size(10.5)
+                                .color(ui.faint()),
+                        );
+                        ui.horizontal(|ui| {
+                            let label = if self.update_downloading {
+                                "Downloading…"
+                            } else {
+                                "Download update"
+                            };
+                            if ui
+                                .add_enabled(
+                                    !self.update_downloading,
+                                    egui::Button::new(label),
+                                )
+                                .on_hover_text("Verified against SHA-256 and the release signature before saving")
+                                .clicked()
+                            {
+                                self.update_downloading = true;
+                                self.update_path = None;
+                                self.error = None;
+                                self.worker.send(Command::DownloadUpdate);
+                            }
+                            if let Some(path) = &self.update_path {
+                                ui.label(
+                                    egui::RichText::new(format!("Saved to {path}"))
+                                        .size(10.5)
+                                        .color(ui.muted()),
+                                );
+                            }
+                        });
+                        if !status.notes.trim().is_empty() {
+                            egui::ScrollArea::vertical()
+                                .id_salt("update-notes")
+                                .max_height(120.0)
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(status.notes.trim())
+                                            .size(10.5)
+                                            .color(ui.muted()),
+                                    );
+                                });
+                        }
+                    }
+                }
                 if ui.button("Keyboard shortcuts…").clicked() {
                     self.settings_open = false;
                     self.shortcuts_open = true;
@@ -3067,6 +3570,9 @@ impl EnclaveApp {
                 }
                 if nav_row(ui, "Graph", self.graph_open).clicked() {
                     intents.push(HomeIntent::Graph);
+                }
+                if nav_row(ui, "Sync", self.sync_open).clicked() {
+                    intents.push(HomeIntent::Sync);
                 }
                 ui.add_space(6.0);
                 ui.separator();
@@ -7192,6 +7698,8 @@ impl EnclaveApp {
         if self.settings_open {
             self.settings_ui(ui.ctx());
         }
+        self.sync_ui(ui.ctx());
+        self.restore_ui(ui.ctx());
         self.shortcuts_ui(ui.ctx());
 
         if let Some(id) = self.pending_delete.clone() {
@@ -7285,6 +7793,7 @@ impl Drop for EnclaveApp {
         }
         self.password.zeroize();
         self.confirm.zeroize();
+        self.restore_secret.zeroize();
         if let Some(mnemonic) = &mut self.mnemonic {
             mnemonic.zeroize();
         }
@@ -7606,6 +8115,7 @@ enum HomeIntent {
     Journal,
     ShowAll,
     Settings,
+    Sync,
     Select(String),
     ToggleFavorite(String),
     Archive(String),
@@ -7703,6 +8213,7 @@ enum PaletteItem {
     NewFolder,
     Search,
     Graph,
+    SyncDevices,
     ToggleArchive,
     Settings,
     Shortcuts,
@@ -7871,6 +8382,29 @@ fn auto_lock_label(minutes: i64) -> &'static str {
         30 => "30 min",
         _ => "5 min",
     }
+}
+
+/// Device name advertised over mDNS; the host name when available.
+fn desktop_device_name() -> String {
+    let raw = std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .unwrap_or_else(|_| "Enclave Desktop".to_owned());
+    let name: String = raw.trim().chars().take(40).collect();
+    if name.is_empty() {
+        "Enclave Desktop".to_owned()
+    } else {
+        name
+    }
+}
+
+fn format_epoch_ms(ms: u64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms as i64)
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| "just now".to_owned())
 }
 
 /// Draw one live note: the favourite star, the title, and a context menu with
@@ -12093,6 +12627,67 @@ mod tests {
             }
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn two_thousand_block_typing_latency() {
+        let doc = ProseMirrorDoc {
+            node_type: "doc".to_owned(),
+            content: (0..2000)
+                .map(|index| {
+                    ProseMirrorNode::paragraph(vec![ProseMirrorNode::text_node(
+                        format!("Block {index} with a short line of representative body text."),
+                        None,
+                    )])
+                })
+                .collect(),
+        };
+        let mut editor = Editor::new(doc);
+        let path = vec![1999];
+        let base = editor.doc().node(&path).expect("last block").inline_text();
+        let rounds = 50;
+        let started = std::time::Instant::now();
+        for i in 0..rounds {
+            let next = format!("{base}{i}");
+            let end = next.chars().count();
+            assert!(editor.replace_range(path.clone(), end - 1, end, ""));
+        }
+        let engine_per_edit = started.elapsed() / rounds;
+
+        let context = egui::Context::default();
+        let input = ViewInput::default();
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+                let mut path = Vec::new();
+                let mut actions = Vec::new();
+                let mut focus = ViewFocus::default();
+                let mut focus_request = None;
+                for (index, node) in editor.doc().content.iter().enumerate() {
+                    path.push(index);
+                    render_block(
+                        ui,
+                        node,
+                        0,
+                        &mut path,
+                        &mut actions,
+                        &input,
+                        &mut focus,
+                        &mut focus_request,
+                    );
+                    path.pop();
+                }
+            });
+            output.textures_delta.clear();
+            times.push(started.elapsed());
+        }
+        let render = times[2];
+        eprintln!(
+            "2000-block perf: engine/replace_range {engine_per_edit:?}, headless frames {times:?}"
+        );
+        assert!(engine_per_edit < std::time::Duration::from_millis(20));
+        assert!(render < std::time::Duration::from_millis(500));
     }
 
     fn empty_doc() -> ProseMirrorDoc {
