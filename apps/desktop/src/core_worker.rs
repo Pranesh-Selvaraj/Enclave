@@ -155,6 +155,10 @@ pub enum Command {
         filename: String,
         data: Vec<u8>,
     },
+    WriteFile {
+        path: String,
+        data: Vec<u8>,
+    },
     SaveAttachment {
         document_id: String,
         filename: String,
@@ -638,6 +642,14 @@ impl CoreWorker {
                                 }
                             }
                         }
+                        Command::WriteFile { path, data } => match core.write_file(&path, &data) {
+                            Ok(()) => {
+                                let _ = event_tx.send(Event::Exported { path });
+                            }
+                            Err(error) => {
+                                let _ = event_tx.send(Event::Error(error.to_string()));
+                            }
+                        },
                         Command::SaveAttachment {
                             document_id,
                             filename,
@@ -3502,5 +3514,30 @@ mod tests {
         assert!(seen[3].0.ends_with("/chat/completions"));
         // The second chat round carries the searched excerpt in the prompt.
         assert!(seen[3].1.contains("The budget is 42 dollars."));
+    }
+    #[test]
+    fn worker_writes_a_file_to_a_user_chosen_path() {
+        let dir = tempfile::tempdir().expect("temp app dir");
+        let worker = CoreWorker::spawn(dir.path().to_path_buf(), eframe::egui::Context::default());
+        wait_for(&worker, |event| matches!(event, Event::Initialized(false)));
+        worker.send(Command::CreateVault("pass".to_owned()));
+        wait_for(&worker, |event| matches!(event, Event::VaultCreated(_)));
+
+        let target = dir.path().join("chosen").join("note.md");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        worker.send(Command::WriteFile {
+            path: target.to_string_lossy().into_owned(),
+            data: b"# Saved from a native dialog".to_vec(),
+        });
+        let Event::Exported { path } =
+            wait_for(&worker, |event| matches!(event, Event::Exported { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(path, target.to_string_lossy());
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"# Saved from a native dialog"
+        );
     }
 }

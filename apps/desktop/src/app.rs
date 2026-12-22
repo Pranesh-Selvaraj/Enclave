@@ -3739,6 +3739,46 @@ impl EnclaveApp {
         }
     }
 
+    fn native_import_markdown(&mut self) {
+        if let Some(path) = native_open_file(
+            "Import a Markdown file",
+            "Markdown",
+            &["md", "markdown", "txt"],
+        ) {
+            self.import_markdown_path(&path);
+        }
+    }
+
+    fn native_insert_image(&mut self) {
+        let Some(after) = self.insertion_index_for_current_page() else {
+            self.notice = Some(("Open a page to insert an image".to_owned(), Instant::now()));
+            return;
+        };
+        if let Some(path) = native_open_file("Insert a PNG image", "PNG image", &["png"]) {
+            self.insert_png_image(after, &path);
+        }
+    }
+
+    fn native_attach_file(&mut self) {
+        let Some(after) = self.insertion_index_for_current_page() else {
+            self.notice = Some(("Open a page to attach a file".to_owned(), Instant::now()));
+            return;
+        };
+        if let Some(path) = native_open_file("Attach a file", "All files", &[]) {
+            self.insert_attachment(after, &path);
+        }
+    }
+
+    fn native_restore_backup(&mut self) {
+        if let Some(path) = native_open_file(
+            "Choose a vault backup",
+            "Enclave backup",
+            &["enclave", "db", "sqlite", "sqlite3"],
+        ) {
+            self.restore_path = path.to_string_lossy().into_owned();
+        }
+    }
+
     fn open_file_picker(&mut self, purpose: FilePickerPurpose) {
         let mut dir = picker_start_dir();
         if purpose == FilePickerPurpose::RestoreBackup && !self.restore_path.trim().is_empty() {
@@ -4207,6 +4247,7 @@ impl EnclaveApp {
         let mut submit = false;
         let mut cancel = false;
         let mut browse = false;
+        let mut browse_native = false;
         egui::Window::new("Restore from backup")
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .collapsible(false)
@@ -4223,18 +4264,25 @@ impl EnclaveApp {
                 ui.add_space(8.0);
                 ui.label("Backup file");
                 ui.horizontal(|ui| {
-                    let button_width = 92.0;
                     let path = ui.add(
                         egui::TextEdit::singleline(&mut self.restore_path)
                             .hint_text("/path/to/enclave-backup-YYYYMMDD-HHMMSS.enclave")
-                            .desired_width((ui.available_width() - button_width).max(120.0)),
+                            .desired_width((ui.available_width() - 190.0).max(120.0)),
                     );
                     if self.restore_focus_pending {
                         path.request_focus();
                         self.restore_focus_pending = false;
                     }
                     if ui
-                        .add_sized([button_width, 22.0], egui::Button::new("Browse…"))
+                        .add_sized([96.0, 22.0], egui::Button::new("Browse…"))
+                        .on_hover_text("Choose a file with the system dialog")
+                        .clicked()
+                    {
+                        browse_native = true;
+                    }
+                    if ui
+                        .add_sized([84.0, 22.0], egui::Button::new("In-app…"))
+                        .on_hover_text("Browse folders inside the app")
                         .clicked()
                     {
                         browse = true;
@@ -4281,6 +4329,10 @@ impl EnclaveApp {
             });
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             cancel = true;
+        }
+        if browse_native {
+            self.native_restore_backup();
+            return;
         }
         if browse {
             self.open_file_picker(FilePickerPurpose::RestoreBackup);
@@ -7751,7 +7803,19 @@ impl EnclaveApp {
                     self.open_find();
                     ui.close();
                 }
-                if ui.button("Import Markdown file…").clicked() {
+                if ui
+                    .button("Import Markdown file…")
+                    .on_hover_text("Choose a file with the system dialog")
+                    .clicked()
+                {
+                    self.native_import_markdown();
+                    ui.close();
+                }
+                if ui
+                    .button("Import Markdown (in-app picker)…")
+                    .on_hover_text("Browse folders inside the app")
+                    .clicked()
+                {
                     self.open_file_picker(FilePickerPurpose::ImportMarkdown);
                     ui.close();
                 }
@@ -7760,6 +7824,18 @@ impl EnclaveApp {
                         !self.whiteboard_mode && self.editor.is_some(),
                         egui::Button::new("Insert image…"),
                     )
+                    .on_hover_text("Choose a PNG with the system dialog")
+                    .clicked()
+                {
+                    self.native_insert_image();
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        !self.whiteboard_mode && self.editor.is_some(),
+                        egui::Button::new("Insert image (in-app picker)…"),
+                    )
+                    .on_hover_text("Browse folders inside the app")
                     .clicked()
                 {
                     if let Some(after) = self.insertion_index_for_current_page() {
@@ -7772,6 +7848,18 @@ impl EnclaveApp {
                         !self.whiteboard_mode && self.editor.is_some(),
                         egui::Button::new("Attach file…"),
                     )
+                    .on_hover_text("Choose any file with the system dialog")
+                    .clicked()
+                {
+                    self.native_attach_file();
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        !self.whiteboard_mode && self.editor.is_some(),
+                        egui::Button::new("Attach file (in-app picker)…"),
+                    )
+                    .on_hover_text("Browse folders inside the app")
                     .clicked()
                 {
                     if let Some(after) = self.insertion_index_for_current_page() {
@@ -8932,6 +9020,8 @@ impl EnclaveApp {
         let mut cancel = false;
         let mut export_file = false;
         let mut export_html = false;
+        let mut export_file_as = false;
+        let mut export_html_as = false;
         egui::Window::new("Markdown source")
             .id(egui::Id::unique("markdown-source-window"))
             .resizable(true)
@@ -8986,6 +9076,20 @@ impl EnclaveApp {
                     {
                         export_html = true;
                     }
+                    if ui
+                        .button("Save .md as…")
+                        .on_hover_text("Choose where to save the Markdown with the system dialog")
+                        .clicked()
+                    {
+                        export_file_as = true;
+                    }
+                    if ui
+                        .button("Save .html as…")
+                        .on_hover_text("Choose where to save the HTML with the system dialog")
+                        .clicked()
+                    {
+                        export_html_as = true;
+                    }
                     if self.markdown_copied {
                         ui.label(
                             egui::RichText::new("Copied")
@@ -9039,6 +9143,46 @@ impl EnclaveApp {
                 text: html,
             });
             self.notice = Some((format!("Exporting {filename}…"), Instant::now()));
+        }
+        if export_file_as || export_html_as {
+            let title = self
+                .selected
+                .as_ref()
+                .and_then(|id| self.notes.iter().find(|note| &note.id == id))
+                .map(|note| note.title.as_str())
+                .unwrap_or("note");
+            if export_file_as {
+                let filename = export_markdown_filename(title);
+                if let Some(path) =
+                    native_save_file("Save Markdown", &filename, "Markdown", &["md"])
+                {
+                    let path_text = path.to_string_lossy().into_owned();
+                    self.worker.send(Command::WriteFile {
+                        path: path_text.clone(),
+                        data: self.markdown_text.clone().into_bytes(),
+                    });
+                    self.notice = Some((format!("Saving {path_text}…"), Instant::now()));
+                }
+            }
+            if export_html_as {
+                let filename = export_markdown_filename(title);
+                let filename = {
+                    let stem = filename.trim_end_matches(".md");
+                    format!("{stem}.html")
+                };
+                if let Some(path) =
+                    native_save_file("Save HTML", &filename, "HTML", &["html", "htm"])
+                {
+                    let doc = crate::markdown::from_markdown(&self.markdown_text);
+                    let html = crate::markdown::to_html(&doc, title);
+                    let path_text = path.to_string_lossy().into_owned();
+                    self.worker.send(Command::WriteFile {
+                        path: path_text.clone(),
+                        data: html.into_bytes(),
+                    });
+                    self.notice = Some((format!("Saving {path_text}…"), Instant::now()));
+                }
+            }
         }
         if apply {
             let doc = crate::markdown::from_markdown(&self.markdown_text);
@@ -12727,6 +12871,34 @@ fn imported_note_title(path: &std::path::Path) -> String {
     } else {
         cleaned.to_owned()
     }
+}
+
+/// OS-native open dialog (`xdg-desktop-portal` on Linux, native common
+/// dialogs on Windows/macOS). Returns `None` when cancelled or when no portal
+/// is available; the in-app file browser remains the fallback in the menu.
+fn native_open_file(title: &str, filter_name: &str, extensions: &[&str]) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    if !extensions.is_empty() {
+        dialog = dialog.add_filter(filter_name, extensions);
+    }
+    dialog.pick_file()
+}
+
+/// OS-native save dialog. Returns `None` on cancel; the caller writes the
+/// returned path through the worker (`Command::WriteFile`).
+fn native_save_file(
+    title: &str,
+    default_name: &str,
+    filter_name: &str,
+    extensions: &[&str],
+) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title(title)
+        .set_file_name(default_name);
+    if !extensions.is_empty() {
+        dialog = dialog.add_filter(filter_name, extensions);
+    }
+    dialog.save_file()
 }
 
 fn picker_start_dir() -> PathBuf {
