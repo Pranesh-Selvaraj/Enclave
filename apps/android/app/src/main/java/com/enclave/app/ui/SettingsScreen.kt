@@ -657,7 +657,7 @@ fun SettingsScreen(
             text = {
                 Column {
                     Text(
-                        "This replaces this device's vault with the backup and locks it.",
+                        "This replaces this device's vault with the backup and locks it. A self-contained backup carries its password-protected key, so the backup's password or recovery phrase unlocks it; legacy database-only backups need the recovery phrase.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

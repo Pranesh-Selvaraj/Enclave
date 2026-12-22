@@ -32,6 +32,7 @@ This directory is the project's long-form memory: **what we chose, why, what we 
 | [0014](0014-native-only-repository.md) | Native-only repository: retire the Tauri/Svelte app | Accepted | Repository / Distribution |
 | [0015](0015-dependency-policy.md) | Dependency policy: own the product, audit the edges | Accepted | Security / Supply chain |
 | [0016](0016-search-index-is-a-rebuildable-projection.md) | Search index is a rebuildable projection of encrypted blocks | Accepted | Storage / Search |
+| [0017](0017-self-contained-vault-backups.md) | Self-contained vault backups (database + password-wrapped key file) | Accepted | Security / Storage |
 
 ## Decision map
 
@@ -55,6 +56,7 @@ graph TD
     L --> M["0015 · Dependency policy<br/>cargo-deny gate · SBOM · pinned CI"]
     M --> G
     F --> N["0016 · Search index projection<br/>schema v2 rebuild, block JSON unchanged"]
+    N --> O["0017 · Self-contained backups<br/>container carries vault.key"]
 ```
 
 ## Adding a record

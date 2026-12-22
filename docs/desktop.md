@@ -125,14 +125,18 @@ restored after unlock:
 - **Editor font:** Small, Default, Large or Extra large — scales body, heading,
   code and table text without resizing the surrounding chrome.
 - **Vault:** **Back up vault** writes an encrypted SQLCipher snapshot to
-  `exports/enclave-backup-<timestamp>.db` through `VACUUM INTO` (the export
-  folder is plaintext for Markdown/PNG exports, but the backup itself stays
-  encrypted). **Restore from backup…** takes a backup file path (or **Browse…**
-  opens the in-app `.db`/`.sqlite` file browser), your password or 12-word
-  recovery phrase and a confirmation box; it validates the snapshot belongs to
-  this vault, locks the app, swaps the database atomically and returns to the
-  unlock gate. Backups are capped at 512 MiB. OS-native file pickers are still
-  pending.
+  `exports/enclave-backup-<timestamp>.enclave`, a self-contained container: the
+  SQLCipher `VACUUM INTO` snapshot plus the password-wrapped `vault.key` (the
+  export folder is plaintext for Markdown/PNG exports, but both files inside the
+  backup stay encrypted). **Restore from backup…** takes a backup file path (or
+  **Browse…** opens the in-app `.enclave`/`.db`/`.sqlite` file browser), your
+  password or 12-word recovery phrase and a confirmation box; it validates the
+  snapshot on a staging copy, locks the app, swaps the database atomically,
+  writes the container's key file after a successful swap (so a fresh install
+  can log in with the backup's password) and returns to the unlock gate. Legacy
+  database-only backups still restore with the recovery phrase. Backups are
+  capped at 512 MiB. OS-native file pickers are still pending. See
+  [ADR 0017](decisions/0017-self-contained-vault-backups.md).
 - **About:** product line, version, **Update channel** (**Stable** or **Beta
   (pre-releases)**), and **Check for updates**. The check is opt-in and
   contacts GitHub's releases API for the selected channel (stable uses the

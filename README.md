@@ -39,7 +39,7 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **81 core tests · 119 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
+| **83 core tests · 119 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
@@ -102,8 +102,8 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 ### Vault and account
 
 - One encrypted vault per install, created with a password and a 12-word recovery phrase shown once.
-- Unlock with the password; recovery-phrase restore is in the Android app, and the desktop **Restore from backup…** dialog accepts either the password or the 12-word phrase (the forgotten-password dialog is planned).
-- Auto-lock and manual lock on both apps; encrypted backup and same-vault restore are in both apps (desktop takes a backup path in Settings → Vault until native file dialogs land).
+- Unlock with the password; a self-contained backup carries the password-wrapped key file so a fresh install restores with the backup's password, and the 12-word recovery phrase always works; legacy database-only backups still restore with the recovery phrase (the forgotten-password dialog is planned).
+- Auto-lock and manual lock on both apps; encrypted self-contained backup (`enclave-backup-*.enclave`: SQLCipher snapshot + password-wrapped key file) and restore are in both apps (desktop takes a backup path or uses its in-app picker in Settings → Vault until native file dialogs land).
 - No account, no Enclave server, no telemetry. The app works fully offline.
 
 ### Notes and knowledge

@@ -29,7 +29,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | --- | --- | --- |
 | Create vault, recovery phrase shown once, acknowledgement | ✅ | Branded vault gate + numbered recovery grid + worker |
 | Unlock with password, lock now | ✅ | Branded desktop gate; lock now from the shell |
-| Restore from a backup; restore with recovery phrase; forgotten-password flow | 🟡 | Settings → **Restore from backup…** takes a backup path (typed or chosen in the in-app `.db` browser) + password or recovery phrase, re-validates and swaps the vault atomically (512 MiB cap); OS-native picker and forgotten-password dialog pending [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236), [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Restore from a backup; restore with recovery phrase; forgotten-password flow | 🟡 | Settings → **Restore from backup…** takes a backup path (typed or chosen in the in-app `.enclave`/`.db` browser) + password or recovery phrase, re-validates and swaps the vault atomically (512 MiB cap); OS-native picker and forgotten-password dialog pending [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236), [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Auto-lock (Off/1/5/15/30 min) | 🟡 | Persisted in vault settings, idle timer locks the shell; manual idle verification [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Multiple vaults with no discovery surface (ADR 0012) | ⬜ | #222, [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Home: recents, favorites, pinned notes | 🟡 | Dashboard with greeting, recent-pages panel, quick actions, favorites rail and sidebar Favorites; pins/recents filtering [#236](https://github.com/Pranesh-Selvaraj/Enclave/issues/236) |
@@ -115,7 +115,7 @@ The retired Tauri desktop (the `v1.15.0` tag and earlier) is the **feature basel
 | Background sync, notification/status | 🟡 | Android foreground service; desktop sync runs while the app is open, forwards core `SyncEvent`s into completion/failure toasts with page/block counts and refreshes note/folder/tag lists (reloading the open page when clean); OS notifications and background sync when closed pending [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
 | Conflict handling and document-level LWW | ✅ | Core; UI surfacing pending |
 | Sync v4: block deltas, compression, attachments, settings/templates, resumable transfers | ⬜ | Core work first (benefits Android); [#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239) |
-| Backup/export, restore, same-vault rule (ADR 0007) | ✅ | Core `VACUUM INTO` backup + staged restore; desktop Settings → Vault backup/restore (path input, 512 MiB cap), Android SAF backup/restore; native file picker pending [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
+| Backup/export, restore, same-vault rule (ADR 0007, amended by 0017) | ✅ | Core `VACUUM INTO` snapshot in a self-contained `.enclave` container with the password-wrapped `vault.key` (fresh-install password restore; legacy DB-only backups still restore with the recovery phrase) + staged validation/atomic swap; desktop Settings → Vault backup/restore (path or in-app picker, 512 MiB cap), Android SAF backup/restore; OS-native file picker pending [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 | Open Tauri v1.x vaults and fixtures | ✅ | Core contract/fixtures; no Tauri build needed |
 | Multiple vaults (ADR 0012) | ⬜ | #222, [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240) |
 

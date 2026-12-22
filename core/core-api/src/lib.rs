@@ -48,6 +48,14 @@ pub mod ffi;
 const DB_FILENAME: &str = "enclave.db";
 const KEY_FILENAME: &str = "vault.key";
 
+/// Self-contained backup container (issue #185): magic line, u32-le key-file
+/// length, the password-wrapped `vault.key` bytes, then the raw SQLCipher
+/// database. Legacy DB-only backups (no magic) remain readable with the
+/// recovery phrase.
+const BACKUP_MAGIC: &[u8] = b"ENCLAVEBK2\n";
+const BACKUP_PREFIX_LEN: usize = BACKUP_MAGIC.len() + 4;
+const MAX_BACKUP_KEY_BYTES: usize = 1024 * 1024;
+
 /// Process-wide core. One process = one vault, one network stack, one sync
 /// loop. Native shells live in the same process,
 /// so they must share this instead of opening two connections.
@@ -891,18 +899,37 @@ impl EnclaveCore {
         Ok(path.to_string_lossy().into_owned())
     }
 
-    /// Consistent encrypted snapshot via VACUUM INTO (SQLCipher/WAL-safe,
-    /// unlike a raw file copy). Restore = replace enclave.db while closed.
+    /// Self-contained encrypted backup: a VACUUM INTO snapshot of the
+    /// SQLCipher database bundled with the password-wrapped `vault.key`, so a
+    /// fresh install can restore with the same password (issue #185). The key
+    /// file stays password-wrapped; no plaintext secret is added.
     pub fn backup_vault(&self) -> CoreResult<String> {
         let exports_dir = self.app_dir.join("exports");
         std::fs::create_dir_all(&exports_dir).map_err(io_err)?;
         let stamp = core_db::backup_timestamp();
-        let dest = exports_dir.join(format!("enclave-backup-{stamp}.db"));
+        let snapshot = exports_dir.join(format!(".enclave-snapshot-{stamp}.db"));
+        let _ = std::fs::remove_file(&snapshot);
         let sql = format!(
             "VACUUM INTO '{}'",
-            dest.to_string_lossy().replace('\'', "''")
+            snapshot.to_string_lossy().replace('\'', "''")
         );
-        self.with_db(|db| db.execute(&sql, []).map(|_| ()).map_err(db_err))?;
+        let result = self.with_db(|db| db.execute(&sql, []).map(|_| ()).map_err(db_err));
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&snapshot);
+            return Err(error);
+        }
+        let db_bytes = match std::fs::read(&snapshot) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let _ = std::fs::remove_file(&snapshot);
+                return Err(io_err(error));
+            }
+        };
+        let _ = std::fs::remove_file(&snapshot);
+        let key_blob = self.load_vault_key().unwrap_or_default();
+        let container = encode_backup(&key_blob, &db_bytes);
+        let dest = exports_dir.join(format!("enclave-backup-{stamp}.enclave"));
+        std::fs::write(&dest, container).map_err(io_err)?;
         Ok(dest.to_string_lossy().to_string())
     }
 
@@ -924,25 +951,29 @@ impl EnclaveCore {
         crypto::derive_master_key(&mnemonic)
     }
 
-    /// Replace the vault database with a backup snapshot.
+    /// Replace the vault database (and, for a self-contained container, the
+    /// password-wrapped key file) with a backup snapshot.
     ///
-    /// `secret` is the vault's password or its 12-word recovery phrase: a
+    /// `secret` is the backup's password or its 12-word recovery phrase: a
     /// restore is destructive, so it re-authenticates the owner instead of
-    /// reusing a session. The backup is validated on a temp copy *first*, with
-    /// the key that `secret` derives — only a backup of **this** vault opens
-    /// with it, which keeps a foreign vault (and its idle vault.key pairing)
-    /// out of scope. The live vault is then locked and its file replaced
-    /// atomically; the core ends locked.
+    /// reusing a session. For a container backup the password is checked
+    /// against the bundled `vault.key`, so a fresh install can restore with
+    /// the same password; legacy DB-only backups keep the old behaviour and
+    /// need the recovery phrase when no local key file exists. The database is
+    /// validated on a temp copy first with the derived key, then the live
+    /// vault is locked and its files are replaced; the core ends locked.
     pub async fn restore_vault(&self, secret: &str, backup: &[u8]) -> CoreResult<()> {
-        if backup.is_empty() {
-            return Err(CoreError::InvalidInput("The backup file is empty".into()));
-        }
-        let key = self.key_from_secret(secret)?;
+        let (key_blob, db_bytes) = parse_backup(backup)?;
+        let key = if let Some(key_blob) = key_blob {
+            key_from_backup_secret(secret, key_blob)?
+        } else {
+            self.key_from_secret(secret)?
+        };
 
         let restore_dir = self.app_dir.join("restore");
         std::fs::create_dir_all(&restore_dir).map_err(io_err)?;
         let staged = restore_dir.join("restore.db");
-        std::fs::write(&staged, backup).map_err(io_err)?;
+        std::fs::write(&staged, db_bytes).map_err(io_err)?;
 
         let check = match core_db::open_vault(&staged, &key) {
             Ok(conn) => conn,
@@ -974,6 +1005,14 @@ impl EnclaveCore {
         let _ = std::fs::remove_file(self.app_dir.join(format!("{DB_FILENAME}-wal")));
         let _ = std::fs::remove_file(self.app_dir.join(format!("{DB_FILENAME}-shm")));
         let _ = std::fs::remove_dir(&restore_dir);
+        // A container carries the backup's password-wrapped key file; write it
+        // so the restored vault can be unlocked with that password. Legacy
+        // DB-only backups leave the existing key file untouched.
+        if let Some(key_blob) = key_blob {
+            if !key_blob.is_empty() {
+                self.store_vault_key(key_blob)?;
+            }
+        }
         Ok(())
     }
 
@@ -1255,6 +1294,70 @@ fn sanitize_filename(name: &str) -> String {
     } else {
         trimmed.into()
     }
+}
+
+/// Build the self-contained backup container: magic, u32-le key length,
+/// wrapped key-file bytes, then the raw database.
+fn encode_backup(key_blob: &[u8], db_bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(BACKUP_PREFIX_LEN + key_blob.len() + db_bytes.len());
+    out.extend_from_slice(BACKUP_MAGIC);
+    out.extend_from_slice(&(key_blob.len() as u32).to_le_bytes());
+    out.extend_from_slice(key_blob);
+    out.extend_from_slice(db_bytes);
+    out
+}
+
+/// Split a backup into `(key_blob, db_bytes)`. A legacy DB-only file returns
+/// `(None, file)` unchanged; a container must be structurally valid.
+fn parse_backup(backup: &[u8]) -> CoreResult<(Option<&[u8]>, &[u8])> {
+    if backup.is_empty() {
+        return Err(CoreError::InvalidInput("The backup file is empty".into()));
+    }
+    let Some(rest) = backup.strip_prefix(BACKUP_MAGIC) else {
+        return Ok((None, backup));
+    };
+    if rest.len() < 4 {
+        return Err(CoreError::InvalidInput(
+            "The backup container is truncated".into(),
+        ));
+    }
+    let key_len = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+    let rest = &rest[4..];
+    if key_len > MAX_BACKUP_KEY_BYTES || key_len > rest.len() {
+        return Err(CoreError::InvalidInput(
+            "The backup container is malformed".into(),
+        ));
+    }
+    let (key_blob, db_bytes) = rest.split_at(key_len);
+    if db_bytes.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "The backup container contains no vault database".into(),
+        ));
+    }
+    Ok((Some(key_blob), db_bytes))
+}
+
+/// Derive the database key for a self-contained backup: a recovery phrase
+/// derives the master key directly, while a password unwraps the container's
+/// password-wrapped `vault.key` (which works on a fresh install).
+fn key_from_backup_secret(secret: &str, key_blob: &[u8]) -> CoreResult<[u8; 32]> {
+    let trimmed = secret.trim();
+    let lowered = trimmed.to_lowercase();
+    if crypto::validate_mnemonic(&lowered) {
+        return crypto::derive_master_key(&lowered);
+    }
+    if key_blob.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "This backup has no password key — use the 12-word recovery phrase".into(),
+        ));
+    }
+    let mnemonic = crypto::decrypt_with_password(key_blob, secret)?;
+    if !crypto::validate_mnemonic(&mnemonic) {
+        return Err(CoreError::InvalidInput(
+            "Invalid password — check it, or use the recovery phrase".into(),
+        ));
+    }
+    crypto::derive_master_key(&mnemonic)
 }
 
 #[cfg(test)]
@@ -1719,5 +1822,122 @@ mod tests {
         // The recovery phrase is accepted in place of the password.
         core.restore_vault(mnemonic.trim(), &backup).await.unwrap();
         assert!(!core.is_unlocked());
+    }
+    #[tokio::test]
+    async fn self_contained_backup_restores_on_a_fresh_install_with_the_password() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = EnclaveCore::new(source_dir.path());
+        let mnemonic = source.create_vault("correct horse").unwrap();
+        let kept = source.create_document("Kept").unwrap();
+        let backup_path = source.backup_vault().unwrap();
+        assert!(
+            backup_path.ends_with(".enclave"),
+            "backup names carry the container extension: {backup_path}"
+        );
+        let backup = std::fs::read(&backup_path).unwrap();
+        assert!(backup.starts_with(b"ENCLAVEBK2\n"), "container magic");
+        // Sanity: a container is not a raw SQLCipher file.
+        assert!(!backup.starts_with(b"SQLite format 3\0"));
+
+        // Fresh install: there is no vault.key yet; the container's key file
+        // must make the password restore and log in immediately.
+        let fresh_dir = tempfile::tempdir().unwrap();
+        let fresh = EnclaveCore::new(fresh_dir.path());
+        fresh.restore_vault("correct horse", &backup).await.unwrap();
+        assert!(!fresh.is_unlocked(), "a restore ends locked");
+        fresh.unlock_with_password("correct horse").unwrap();
+        let docs = fresh.list_documents().unwrap();
+        assert!(
+            docs.iter().any(|d| d.id == kept.id),
+            "backed-up page is present"
+        );
+
+        // A wrong password is refused on another fresh install and leaves no vault.
+        let wrong_dir = tempfile::tempdir().unwrap();
+        let wrong = EnclaveCore::new(wrong_dir.path());
+        assert!(wrong.restore_vault("wrong secret", &backup).await.is_err());
+        assert!(!wrong.is_unlocked());
+        assert!(!wrong_dir.path().join("vault.key").exists());
+
+        // Tampering with the bundled key file fails closed.
+        let mut tampered = backup.clone();
+        let key_len = u32::from_le_bytes([
+            tampered[BACKUP_MAGIC.len()],
+            tampered[BACKUP_MAGIC.len() + 1],
+            tampered[BACKUP_MAGIC.len() + 2],
+            tampered[BACKUP_MAGIC.len() + 3],
+        ]) as usize;
+        assert!(key_len > 0);
+        let key_start = BACKUP_PREFIX_LEN;
+        tampered[key_start] ^= 0xFF;
+        let tamper_dir = tempfile::tempdir().unwrap();
+        let tamper = EnclaveCore::new(tamper_dir.path());
+        assert!(tamper
+            .restore_vault("correct horse", &tampered)
+            .await
+            .is_err());
+
+        // Mixing vault A's key file with vault B's database fails validation.
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = EnclaveCore::new(other_dir.path());
+        let other_mnemonic = other.create_vault("other password").unwrap();
+        let other_db = {
+            let other_backup_path = other.backup_vault().unwrap();
+            let bytes = std::fs::read(&other_backup_path).unwrap();
+            let (_, db) = parse_backup(&bytes).unwrap();
+            db.to_vec()
+        };
+        let mixed = encode_backup(parse_backup(&backup).unwrap().0.unwrap(), &other_db);
+        let mixed_dir = tempfile::tempdir().unwrap();
+        let mixed_core = EnclaveCore::new(mixed_dir.path());
+        let mixed_err = mixed_core
+            .restore_vault("correct horse", &mixed)
+            .await
+            .unwrap_err();
+        assert!(matches!(mixed_err, CoreError::InvalidInput(_)));
+
+        // A legacy DB-only backup still restores with the recovery phrase.
+        let legacy_db = parse_backup(&backup).unwrap().1.to_vec();
+        let legacy_dir = tempfile::tempdir().unwrap();
+        let legacy = EnclaveCore::new(legacy_dir.path());
+        legacy
+            .restore_vault(mnemonic.trim(), &legacy_db)
+            .await
+            .unwrap();
+        legacy.unlock_with_mnemonic(mnemonic.trim()).unwrap();
+        assert!(legacy
+            .list_documents()
+            .unwrap()
+            .iter()
+            .any(|d| d.id == kept.id));
+        assert!(
+            !legacy_dir.path().join("vault.key").exists(),
+            "a legacy DB-only restore does not invent a key file"
+        );
+
+        // Password restore of a legacy DB-only backup still works on the
+        // install that already has the matching key file (the desktop flow).
+        source
+            .restore_vault("correct horse", &legacy_db)
+            .await
+            .unwrap();
+        source.unlock_with_password("correct horse").unwrap();
+        let _ = other_mnemonic;
+    }
+
+    #[test]
+    fn backup_container_parsing_is_strict() {
+        assert!(parse_backup(&[]).is_err());
+        assert!(parse_backup(b"ENCLAVEBK2\n").is_err());
+        assert!(parse_backup(b"ENCLAVEBK2\n\x05\x00\x00\x00abc").is_err());
+        assert!(parse_backup(b"ENCLAVEBK2\n\x00\x00\x00\x00").is_err());
+        let ok = encode_backup(b"key", b"db");
+        let (key, db) = parse_backup(&ok).unwrap();
+        assert_eq!(key, Some(b"key".as_slice()));
+        assert_eq!(db, b"db");
+        // Legacy DB-only files pass through unchanged.
+        let (key, db) = parse_backup(b"legacy encrypted database").unwrap();
+        assert!(key.is_none());
+        assert_eq!(db, b"legacy encrypted database");
     }
 }
