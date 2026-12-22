@@ -393,7 +393,7 @@
               <section class="app-panel" id="view-ai" role="tabpanel" aria-labelledby="tab-ai">
                 <header class="view-head">
                   <h2 class="view-title"><span class="view-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"/></svg></span> An assistant you host</h2>
-                  <p>Planned, not yet in the native apps. This preview uses sample answers to show the intended flow; when it ships it will talk only to the endpoint you configure.</p>
+                  <p>Opt-in preview in the native desktop and Android apps against an OpenAI-compatible endpoint you configure. This sample shows the intended flow; the real apps send questions only to that endpoint.</p>
                 </header>
                 <div class="demo ai-demo" data-demo="ai">
                   <div class="ai-head">
@@ -418,7 +418,7 @@
                     <input class="ai-input" type="text" name="prompt" placeholder="Ask about your notes…" aria-label="Ask the local assistant" autocomplete="off" maxlength="160">
                     <button class="btn btn-primary btn-small" type="submit">Ask</button>
                   </form>
-                  <p class="ai-note">Sample answers in this preview. Local AI is on the roadmap and is not yet in the native builds.</p>
+                  <p class="ai-note">Sample answers in this preview. The native apps ship an opt-in AI preview with vault-wide RAG, citations and read-only vault tools; bundled local inference is still on the roadmap.</p>
                 </div>
               </section>
             </div>
@@ -651,6 +651,7 @@
             <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Versioned contract</li>
             <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Native Android slice</li>
             <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Encrypted backup &amp; restore</li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Opt-in AI preview</li>
           </ul>
           <div class="roadmap-links">
             <a class="text-link" href="https://github.com/Pranesh-Selvaraj/Enclave/blob/main/docs/plans/dedicated-native-apps.md">Read the plan <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
@@ -702,7 +703,7 @@
               <ul class="phase-list">
                 <li>Vault flow, sidebar, editor, whiteboard, databases, graph and split view.</li>
                 <li>Command palette, settings, tray and wallpaper widgets.</li>
-                <li>Native menus, file dialogs, drag-and-drop and notifications.</li>
+                <li>Native menus, drag-and-drop, notifications, tray and printing (OS-native file dialogs are in).</li>
                 <li>Signed installers and verified updates on Linux, Windows and macOS.</li>
               </ul>
               <div class="phase-exit">
