@@ -1257,6 +1257,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "ureq",
  "zeroize",
 ]
 

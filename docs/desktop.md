@@ -170,6 +170,37 @@ rejected during the challenge-response handshake before any frame is sent.
 Background sync without the window open and peer notifications are still
 pending.
 
+## AI
+
+The desktop ships an **opt-in, off-by-default** AI panel
+([#239](https://github.com/Pranesh-Selvaraj/Enclave/issues/239)). Nothing
+leaves the device until you enable it and ask a question; no model runtime is
+bundled, so it needs an OpenAI-compatible endpoint such as Ollama
+(`http://127.0.0.1:11434/v1`), llama.cpp/llama-server, LM Studio or vLLM, or a
+remote provider you explicitly consent to.
+
+- **Configure:** open **AI settings…** from Settings, the **AI** sidebar entry
+  or the Ask AI panel. Set the provider URL, chat model, embedding model and
+  optional API key, then tick **Enable AI**. The key is stored in the
+  encrypted vault settings and sent only as a Bearer token to that endpoint. A
+  non-loopback URL shows the remote-consent checkbox, and the worker refuses
+  requests until consent is recorded.
+- **Index:** **Build index** embeds active page text (up to 6,000 characters
+  per page) into the vault's encrypted embeddings table; progress is shown and
+  Stop cancels. Empty pages are skipped.
+- **Ask:** type a question in **Ask AI** (Enter asks, Shift+Enter adds a
+  newline). The app retrieves excerpts with full-text search and embedding KNN
+  (FTS is the fallback), builds a numbered context within 6,000 characters,
+  streams the reply, supports **Stop**, and lists **Sources** that open the
+  page on click. The model may reply with a whole-reply
+  `TOOL: search("query")` or `TOOL: list_pages()` directive; the app executes
+  only those read-only vault lookups (at most two tool rounds) and nothing
+  else. There are no write, shell, filesystem or network tools.
+- **Privacy:** questions, retrieved excerpts and page titles go only to the
+  configured endpoint. Prompts, answers and keys are never logged. Locking
+  clears the key and the panel state; the settings live in vault settings
+  (device-local today).
+
 ## Whiteboard
 
 Above the document body, each page has a **Paper / Whiteboard** switch. The
@@ -460,12 +491,13 @@ required before desktop can leave the preview state.
 
 The desktop is still missing the native editing-bar gate (real IME coverage,
 screen-reader and keyboard-only acceptance, and a real-UI 2,000-block latency
-pass — automated engine and headless-frame budgets exist), PDF/file and
-non-PNG attachments, OS-native file dialogs/menus, background sync
-notifications, the AI panel, table merged cells and configurable column widths.
-List-item mouse hit-testing needs a manual pass (#249). The release workflow
-builds and signs installers, but the tag cut is paused until versions, signing
-secrets and the Apple notarisation setup are in place.
+pass — automated engine and headless-frame budgets exist), attachment sync and
+cleanup, non-PNG image attachments, OS-native file dialogs/menus, background
+sync notifications, bundled local AI inference, table merged cells and
+configurable column widths. List-item mouse hit-testing needs a manual pass
+(#249). The release workflow builds and signs installers, but the tag cut is
+paused until versions, signing secrets and the Apple notarisation setup are in
+place.
 
 Do not treat this preview as a replacement for the historical Tauri desktop for
 daily data. The vault and block formats are shared, but the surrounding
