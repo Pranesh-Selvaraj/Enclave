@@ -53,7 +53,10 @@ fn write_block(node: &ProseMirrorNode, depth: usize, out: &mut String) {
             out.push_str("\n\n");
         }
         "codeBlock" => {
-            out.push_str("```\n");
+            let language = sanitize_code_language(&attr_text(node, "language"));
+            out.push_str("```");
+            out.push_str(&language);
+            out.push('\n');
             out.push_str(&node.inline_text());
             if !node.inline_text().is_empty() {
                 out.push('\n');
@@ -415,7 +418,12 @@ fn write_html_block(node: &ProseMirrorNode, out: &mut String) {
             out.push_str("</p>\n");
         }
         "codeBlock" => {
-            out.push_str("<pre><code>");
+            let language = sanitize_code_language(&attr_text(node, "language"));
+            if language.is_empty() {
+                out.push_str("<pre><code>");
+            } else {
+                out.push_str(&format!("<pre><code class=\"language-{language}\">"));
+            }
             out.push_str(&html_escape(&node.inline_text()));
             out.push_str("</code></pre>\n");
         }
@@ -861,6 +869,20 @@ fn task_state(text: &str) -> Option<(bool, &str)> {
     None
 }
 
+/// Normalise a code-block language for fences and the HTML `language-*`
+/// class: first token only, lowercase, ASCII letters/digits plus `+ # - _ .`,
+/// capped at 24 chars. Empty means plain text (no info string).
+fn sanitize_code_language(raw: &str) -> String {
+    raw.split_whitespace()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '#' | '-' | '_' | '.'))
+        .take(24)
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
 fn table_row(line: &str) -> Vec<String> {
     line.trim()
         .trim_start_matches('|')
@@ -936,6 +958,7 @@ fn parse_blocks(lines: &[&str], depth: usize) -> (Vec<ProseMirrorNode>, usize) {
             continue;
         }
         if trimmed.starts_with("```") {
+            let language = sanitize_code_language(trimmed.trim_start_matches("```"));
             index += 1;
             let mut code = String::new();
             while index < lines.len() && !lines[index].trim_start().starts_with("```") {
@@ -950,7 +973,7 @@ fn parse_blocks(lines: &[&str], depth: usize) -> (Vec<ProseMirrorNode>, usize) {
             }
             let node = ProseMirrorNode {
                 node_type: "codeBlock".to_owned(),
-                attrs: None,
+                attrs: (!language.is_empty()).then(|| serde_json::json!({ "language": language })),
                 content: (!code.is_empty()).then(|| vec![ProseMirrorNode::text_node(code, None)]),
                 marks: None,
                 text: None,
@@ -1534,6 +1557,30 @@ mod tests {
             html.contains("<div data-file=\"\"><a href=\"relative/plain.pdf\">📎 Plain</a></div>")
         );
         assert!(!html.contains("javascript:"));
+    }
+
+    #[test]
+    fn code_fences_keep_their_language_and_sanitize_it() {
+        let doc = from_markdown("```rust\nfn main() {}\n```\n");
+        assert_eq!(doc.content.len(), 1);
+        assert_eq!(doc.content[0].node_type, "codeBlock");
+        assert_eq!(attr_text(&doc.content[0], "language"), "rust");
+        let markdown = to_markdown(&doc);
+        assert!(markdown.starts_with("```rust\nfn main() {}\n```"));
+        let html = to_html(&doc, "Code");
+        assert!(html.contains("<pre><code class=\"language-rust\">fn main() {}</code></pre>"));
+
+        let plain = from_markdown("```\nplain\n```\n");
+        assert!(plain.content[0].attrs.is_none());
+        assert!(to_markdown(&plain).starts_with("```\nplain\n```"));
+        assert!(to_html(&plain, "Code").contains("<pre><code>plain</code></pre>"));
+
+        // A hostile info string cannot break the fence or the class attribute.
+        let dirty = from_markdown("```<img src=x onerror=alert(1)> rest\ncode\n```\n");
+        assert_eq!(attr_text(&dirty.content[0], "language"), "img");
+        let html = to_html(&dirty, "Code");
+        assert!(html.contains("class=\"language-img\""));
+        assert!(!html.contains("onerror"));
     }
 
     #[test]

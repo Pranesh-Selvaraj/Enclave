@@ -740,6 +740,53 @@ impl Editor {
         false
     }
 
+    /// Set (or clear, when `language` is None or blank) the `language` attr on
+    /// the code block containing the caret. One undoable edit; returns false
+    /// when no code block is selected or the value is unchanged.
+    pub fn set_code_language(&mut self, language: Option<&str>) -> bool {
+        let path = self.selection.path.clone();
+        let Some(target) = (0..path.len()).rev().find_map(|depth| {
+            let prefix = &path[..=depth];
+            self.doc
+                .node(prefix)
+                .filter(|node| node.node_type == "codeBlock")
+                .map(|_| prefix.to_vec())
+        }) else {
+            return false;
+        };
+        let value = language.map(str::trim).filter(|value| !value.is_empty());
+        let current = self
+            .doc
+            .node(&target)
+            .and_then(|node| node.attrs.as_ref())
+            .and_then(|attrs| attrs.get("language"))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty());
+        if current == value {
+            return false;
+        }
+        let before = self.snapshot();
+        let Some(node) = self.doc.node_mut(&target) else {
+            return false;
+        };
+        match (node.attrs.as_mut(), value) {
+            (Some(Value::Object(map)), Some(language)) => {
+                map.insert("language".to_owned(), Value::String(language.to_owned()));
+            }
+            (Some(Value::Object(map)), None) => {
+                map.remove("language");
+            }
+            (_, Some(language)) => {
+                node.attrs = Some(json!({ "language": language }));
+            }
+            (_, None) => {
+                node.attrs = None;
+            }
+        }
+        self.finish_edit(before);
+        true
+    }
+
     /// Wrap the current top-level text block in a callout, or change the type
     /// when the caret is already inside one. Matches the retired editor's
     /// `callout` node with a `type` attribute.
@@ -3077,5 +3124,47 @@ mod tests {
         assert_eq!(editor.selection().head, 0);
         assert!(editor.redo());
         assert!(text_at(&editor, &[0]).starts_with('A'));
+    }
+
+    #[test]
+    fn code_language_is_undoable_and_clears_to_plain_text() {
+        let mut editor = Editor::new(ProseMirrorDoc::from_json_str(
+            r#"{"type":"doc","content":[{"type":"codeBlock","content":[{"type":"text","text":"fn main() {}"}]}]}"#,
+        ).unwrap());
+        editor.set_selection(Selection::caret(vec![0], 0));
+        assert_eq!(attr_language(&editor), None);
+        assert!(editor.set_code_language(Some("rust")));
+        assert_eq!(attr_language(&editor).as_deref(), Some("rust"));
+        // Same value again is not an edit.
+        assert!(!editor.set_code_language(Some("rust")));
+        assert!(editor.set_code_language(Some("python")));
+        assert_eq!(attr_language(&editor).as_deref(), Some("python"));
+        assert!(editor.undo());
+        assert_eq!(attr_language(&editor).as_deref(), Some("rust"));
+        assert!(editor.undo());
+        assert_eq!(attr_language(&editor), None);
+        assert!(editor.redo());
+        assert_eq!(attr_language(&editor).as_deref(), Some("rust"));
+        assert!(editor.set_code_language(None));
+        assert_eq!(attr_language(&editor), None);
+
+        // Non-code blocks are untouched.
+        let mut paragraph = Editor::new(
+            ProseMirrorDoc::from_json_str(r#"{"type":"doc","content":[{"type":"paragraph"}]}"#)
+                .unwrap(),
+        );
+        paragraph.set_selection(Selection::caret(vec![0], 0));
+        assert!(!paragraph.set_code_language(Some("rust")));
+    }
+
+    fn attr_language(editor: &Editor) -> Option<String> {
+        editor
+            .doc()
+            .content
+            .first()
+            .and_then(|node| node.attrs.as_ref())
+            .and_then(|attrs| attrs.get("language"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
     }
 }
