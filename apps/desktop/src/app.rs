@@ -7590,6 +7590,7 @@ impl EnclaveApp {
         let mut apply = false;
         let mut cancel = false;
         let mut export_file = false;
+        let mut export_html = false;
         egui::Window::new("Markdown source")
             .id(egui::Id::unique("markdown-source-window"))
             .resizable(true)
@@ -7637,6 +7638,13 @@ impl EnclaveApp {
                     {
                         export_file = true;
                     }
+                    if ui
+                        .button("Save .html file")
+                        .on_hover_text("Write a self-contained HTML page into the app exports folder")
+                        .clicked()
+                    {
+                        export_html = true;
+                    }
                     if self.markdown_copied {
                         ui.label(
                             egui::RichText::new("Copied")
@@ -7672,6 +7680,22 @@ impl EnclaveApp {
             self.worker.send(Command::ExportMarkdown {
                 filename: filename.clone(),
                 text: self.markdown_text.clone(),
+            });
+            self.notice = Some((format!("Exporting {filename}…"), Instant::now()));
+        }
+        if export_html {
+            let title = self
+                .selected
+                .as_ref()
+                .and_then(|id| self.notes.iter().find(|note| &note.id == id))
+                .map(|note| note.title.as_str())
+                .unwrap_or("note");
+            let doc = crate::markdown::from_markdown(&self.markdown_text);
+            let html = crate::markdown::to_html(&doc, title);
+            let filename = export_html_filename(title);
+            self.worker.send(Command::ExportMarkdown {
+                filename: filename.clone(),
+                text: html,
             });
             self.notice = Some((format!("Exporting {filename}…"), Instant::now()));
         }
@@ -11032,6 +11056,13 @@ fn export_markdown_filename(title: &str) -> String {
     let stem = cleaned.trim().trim_matches('_').trim();
     let stem = if stem.is_empty() { "note" } else { stem };
     format!("{stem}.md")
+}
+
+fn export_html_filename(title: &str) -> String {
+    let mut filename = export_markdown_filename(title);
+    filename.truncate(filename.len().saturating_sub(2));
+    filename.push_str("html");
+    filename
 }
 
 fn safe_bookmark_url(url: &str) -> Option<&str> {

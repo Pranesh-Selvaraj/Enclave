@@ -223,6 +223,386 @@ fn write_block(node: &ProseMirrorNode, depth: usize, out: &mut String) {
     }
 }
 
+/// Render a document as a complete, self-contained HTML page for export.
+/// Untrusted text is escaped and link/image URLs are restricted to safe
+/// schemes; unsupported nodes degrade to their text or child blocks.
+pub fn to_html(doc: &ProseMirrorDoc, title: &str) -> String {
+    let mut body = String::new();
+    for node in &doc.content {
+        write_html_block(node, &mut body);
+    }
+    let title_text = if title.trim().is_empty() {
+        "Untitled"
+    } else {
+        title.trim()
+    };
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <title>{}</title>\n<style>{}</style>\n</head>\n<body>\n<article>\n{}</article>\n\
+         </body>\n</html>\n",
+        html_escape(title_text),
+        HTML_EXPORT_CSS,
+        body
+    )
+}
+
+const HTML_EXPORT_CSS: &str = "\
+body{margin:0;background:#fff;color:#1d1d1f;font:16px/1.65 system-ui,-apple-system,'Segoe UI',sans-serif}\
+article{max-width:760px;margin:2.5rem auto;padding:0 1.25rem}\
+h1,h2,h3,h4,h5,h6{line-height:1.25;margin:1.6em 0 .5em}\
+p{margin:.75em 0}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;background:#f2f2f4;padding:.1em .3em;border-radius:4px}\
+pre{background:#f2f2f4;padding:1rem;border-radius:8px;overflow:auto}pre code{background:none;padding:0}\
+blockquote{border-left:3px solid #c9c9cf;margin:1em 0;padding:.1em 1em;color:#4b4b52}\
+.callout{border:1px solid #d7d7de;border-left:4px solid #8b7cf6;border-radius:8px;padding:.75em 1em;margin:1em 0;background:#fafafd}\
+.callout-tip{border-left-color:#3b9d6b}.callout-warning{border-left-color:#c6912e}.callout-danger{border-left-color:#c64a46}\
+table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #d7d7de;padding:.4em .6em;text-align:left;vertical-align:top}\
+th{background:#f5f5f7}hr{border:0;border-top:1px solid #d7d7de;margin:2em 0}\
+ul.task-list{list-style:none;padding-left:1.2em}li.done{color:#6b6b72}\
+details{margin:1em 0}summary{cursor:pointer;font-weight:600}\
+figure{margin:1em 0}img{max-width:100%;height:auto;border-radius:8px}\
+.page-embed,.bookmark{font-size:.95em}.page-embed{color:#55555e}\
+";
+
+fn html_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Only http(s), mailto, fragment and relative URLs survive into export HTML.
+fn safe_html_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 4096
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+        || trimmed.contains('\\')
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let safe = lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with('#')
+        || (!lower.contains(':') && !lower.starts_with("//"));
+    safe.then(|| html_escape(trimmed))
+}
+
+fn html_attr(node: &ProseMirrorNode, key: &str) -> String {
+    attr_text(node, key)
+}
+
+fn inline_html(node: &ProseMirrorNode) -> String {
+    let mut out = String::new();
+    for child in node.children() {
+        if let Some(text) = &child.text {
+            let mut piece = html_escape(text);
+            let marks = child.marks.as_deref().unwrap_or(&[]);
+            let has = |kind: &str| marks.iter().any(|mark| mark.mark_type == kind);
+            if has("code") {
+                piece = format!("<code>{piece}</code>");
+            }
+            if has("strike") {
+                piece = format!("<s>{piece}</s>");
+            }
+            if has("italic") {
+                piece = format!("<em>{piece}</em>");
+            }
+            if has("bold") {
+                piece = format!("<strong>{piece}</strong>");
+            }
+            if let Some(href) = marks
+                .iter()
+                .find(|mark| mark.mark_type == "link")
+                .and_then(|mark| mark.attrs.as_ref())
+                .and_then(|attrs| attrs.get("href"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(safe_html_url)
+            {
+                piece = format!("<a href=\"{href}\">{piece}</a>");
+            }
+            out.push_str(&piece);
+        } else if child.node_type == "hardBreak" {
+            out.push_str("<br>\n");
+        } else {
+            out.push_str(&inline_html(child));
+        }
+    }
+    out
+}
+
+fn write_html_block(node: &ProseMirrorNode, out: &mut String) {
+    match node.node_type.as_str() {
+        "heading" => {
+            let level = node
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("level"))
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1)
+                .clamp(1, 6) as usize;
+            out.push_str(&format!("<h{level}>"));
+            out.push_str(&inline_html(node));
+            out.push_str(&format!("</h{level}>\n"));
+        }
+        "paragraph" => {
+            out.push_str("<p>");
+            out.push_str(&inline_html(node));
+            out.push_str("</p>\n");
+        }
+        "codeBlock" => {
+            out.push_str("<pre><code>");
+            out.push_str(&html_escape(&node.inline_text()));
+            out.push_str("</code></pre>\n");
+        }
+        "bulletList" | "orderedList" | "taskList" => write_html_list(node, out),
+        "blockquote" => {
+            out.push_str("<blockquote>\n");
+            for child in node.children() {
+                write_html_block(child, out);
+            }
+            out.push_str("</blockquote>\n");
+        }
+        "callout" => {
+            let kind = match attr_text(node, "type").to_lowercase().as_str() {
+                "tip" => "tip",
+                "warning" => "warning",
+                "danger" => "danger",
+                _ => "info",
+            };
+            out.push_str(&format!("<aside class=\"callout callout-{kind}\">\n"));
+            for child in node.children() {
+                write_html_block(child, out);
+            }
+            out.push_str("</aside>\n");
+        }
+        "toggleBlock" => {
+            let summary = node
+                .children()
+                .iter()
+                .find(|child| child.node_type == "toggleSummary")
+                .or_else(|| node.children().first());
+            let collapsed = node
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.get("collapsed"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            out.push_str("<details");
+            if !collapsed {
+                out.push_str(" open");
+            }
+            out.push_str(">\n<summary>");
+            if let Some(summary) = summary {
+                out.push_str(&inline_html(summary));
+            }
+            out.push_str("</summary>\n");
+            for child in node.children() {
+                if child.node_type != "toggleSummary" {
+                    write_html_block(child, out);
+                }
+            }
+            out.push_str("</details>\n");
+        }
+        "horizontalRule" => out.push_str("<hr>\n"),
+        "table" => write_html_table(node, out),
+        "database" => write_html_database(node, out),
+        "pageEmbed" => {
+            let title = attr_text(node, "title");
+            let title = if title.trim().is_empty() {
+                "Untitled"
+            } else {
+                title.trim()
+            };
+            out.push_str("<p class=\"page-embed\">[[");
+            out.push_str(&html_escape(title));
+            out.push_str("]]</p>\n");
+        }
+        "bookmark" => {
+            let url = attr_text(node, "url");
+            let title = attr_text(node, "title");
+            let title = if title.trim().is_empty() {
+                url.clone()
+            } else {
+                title
+            };
+            out.push_str("<p class=\"bookmark\">");
+            if let Some(href) = safe_html_url(&url) {
+                out.push_str(&format!("<a href=\"{href}\">{}</a>", html_escape(&title)));
+            } else {
+                out.push_str(&html_escape(&title));
+            }
+            out.push_str("</p>\n");
+        }
+        "image" => {
+            let alt = html_attr(node, "alt");
+            let src = html_attr(node, "src");
+            if let Some(src) = safe_html_url(&src) {
+                out.push_str(&format!(
+                    "<figure><img src=\"{src}\" alt=\"{}\" loading=\"lazy\"></figure>\n",
+                    html_escape(&alt)
+                ));
+            } else {
+                out.push_str(&format!("<p>[Image: {}]</p>\n", html_escape(&alt)));
+            }
+        }
+        _ => {
+            if node.children().is_empty() {
+                let text = inline_html(node);
+                if !text.is_empty() {
+                    out.push_str("<p>");
+                    out.push_str(&text);
+                    out.push_str("</p>\n");
+                }
+            } else {
+                for child in node.children() {
+                    write_html_block(child, out);
+                }
+            }
+        }
+    }
+}
+
+fn write_html_list(node: &ProseMirrorNode, out: &mut String) {
+    let ordered = node.node_type == "orderedList";
+    let task = node.node_type == "taskList";
+    if ordered {
+        let start = node
+            .attrs
+            .as_ref()
+            .and_then(|attrs| attrs.get("start"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1);
+        if start != 1 {
+            out.push_str(&format!("<ol start=\"{start}\">\n"));
+        } else {
+            out.push_str("<ol>\n");
+        }
+    } else if task {
+        out.push_str("<ul class=\"task-list\">\n");
+    } else {
+        out.push_str("<ul>\n");
+    }
+    for item in node.children() {
+        let checked = item
+            .attrs
+            .as_ref()
+            .and_then(|attrs| attrs.get("checked"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if task {
+            out.push_str(if checked {
+                "<li class=\"done\">"
+            } else {
+                "<li>"
+            });
+            out.push_str(if checked {
+                "<input type=\"checkbox\" disabled checked> "
+            } else {
+                "<input type=\"checkbox\" disabled> "
+            });
+        } else {
+            out.push_str("<li>");
+        }
+        for child in item.children() {
+            if child.is_text_block() {
+                out.push_str(&inline_html(child));
+            } else if matches!(
+                child.node_type.as_str(),
+                "bulletList" | "orderedList" | "taskList"
+            ) {
+                out.push('\n');
+                write_html_list(child, out);
+            } else {
+                out.push('\n');
+                write_html_block(child, out);
+            }
+        }
+        out.push_str("</li>\n");
+    }
+    out.push_str(if ordered { "</ol>\n" } else { "</ul>\n" });
+}
+
+fn write_html_table(node: &ProseMirrorNode, out: &mut String) {
+    out.push_str("<table>\n");
+    for (row_index, row) in node.children().iter().enumerate() {
+        out.push_str("<tr>");
+        for cell in row.children() {
+            let tag = if row_index == 0 || cell.node_type == "tableHeader" {
+                "th"
+            } else {
+                "td"
+            };
+            out.push('<');
+            out.push_str(tag);
+            out.push('>');
+            for child in cell.children() {
+                if child.is_text_block() {
+                    out.push_str(&inline_html(child));
+                } else {
+                    write_html_block(child, out);
+                }
+            }
+            out.push_str("</");
+            out.push_str(tag);
+            out.push('>');
+        }
+        out.push_str("</tr>\n");
+    }
+    out.push_str("</table>\n");
+}
+
+fn write_html_database(node: &ProseMirrorNode, out: &mut String) {
+    let Some(database) = crate::database::parse(&attr_text(node, "data")) else {
+        return;
+    };
+    if database.columns.is_empty() {
+        return;
+    }
+    out.push_str("<table class=\"database\">\n<thead><tr>");
+    for column in &database.columns {
+        out.push_str("<th>");
+        out.push_str(&html_escape(if column.name.trim().is_empty() {
+            "Column"
+        } else {
+            column.name.trim()
+        }));
+        out.push_str("</th>");
+    }
+    out.push_str("</tr></thead>\n<tbody>\n");
+    for row in &database.rows {
+        out.push_str("<tr>");
+        for column in &database.columns {
+            let value = row.cells.get(&column.id);
+            out.push_str("<td>");
+            if crate::database::is_checkbox(column) {
+                if crate::database::cell_checked(value) {
+                    out.push_str("<input type=\"checkbox\" disabled checked>");
+                } else {
+                    out.push_str("<input type=\"checkbox\" disabled>");
+                }
+            } else {
+                out.push_str(&html_escape(&crate::database::cell_text(value)));
+            }
+            out.push_str("</td>");
+        }
+        out.push_str("</tr>\n");
+    }
+    out.push_str("</tbody>\n</table>\n");
+}
+
 fn write_list(node: &ProseMirrorNode, depth: usize, out: &mut String) {
     let ordered = node.node_type == "orderedList";
     let task = node.node_type == "taskList";
@@ -1008,6 +1388,60 @@ mod tests {
         let doc = from_markdown(&quotes);
         assert_eq!(doc.content.len(), 1);
         assert!(!to_markdown(&doc).is_empty());
+    }
+
+    #[test]
+    fn exports_html_with_escaping_and_safe_links() {
+        let mut doc = from_markdown(
+            "# Title <x>\n\nHello **bold** and *soft* and `code` and [link](https://example.com/a?x=1&y=2).\n\n- one\n\n- [ ] todo\n- [x] done\n\n```\n<script>alert(1)</script>\n```\n\n---\n",
+        );
+        let extra = ProseMirrorDoc::from_json_str(
+            r#"{"type":"doc","content":[
+                {"type":"bookmark","attrs":{"url":"https://example.com/a?x=1&y=2","title":"Site <b>"}},
+                {"type":"bookmark","attrs":{"url":"javascript:alert(1)","title":"Bad"}},
+                {"type":"pageEmbed","attrs":{"docId":"d","title":"Linked & page"}},
+                {"type":"callout","attrs":{"type":"warning"},"content":[{"type":"paragraph","content":[{"type":"text","text":"Careful"}]}]},
+                {"type":"toggleBlock","attrs":{"collapsed":true},"content":[
+                    {"type":"toggleSummary","content":[{"type":"text","text":"More"}]},
+                    {"type":"paragraph","content":[{"type":"text","text":"Inside"}]}
+                ]},
+                {"type":"table","content":[
+                    {"type":"tableRow","content":[
+                        {"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"A"}]}]},
+                        {"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"B"}]}]}
+                    ]},
+                    {"type":"tableRow","content":[
+                        {"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"1"}]}]},
+                        {"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"2"}]}]}
+                    ]}
+                ]}
+            ]}"#,
+        )
+        .expect("extra nodes");
+        doc.content.extend(extra.content);
+
+        let html = to_html(&doc, "A <Title>");
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains("<title>A &lt;Title&gt;</title>"));
+        assert!(html.contains("<h1>Title &lt;x&gt;</h1>"));
+        assert!(html.contains("<strong>bold</strong>"));
+        assert!(html.contains("<em>soft</em>"));
+        assert!(html.contains("<code>code</code>"));
+        assert!(html.contains("<a href=\"https://example.com/a?x=1&amp;y=2\">link</a>"));
+        assert!(html.contains("<li>one</li>"));
+        assert!(html.contains("<ul class=\"task-list\">"));
+        assert!(html.contains("<li class=\"done\"><input type=\"checkbox\" disabled checked> done"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("<hr>"));
+        assert!(html.contains("<p class=\"bookmark\"><a href=\"https://example.com/a?x=1&amp;y=2\">Site &lt;b&gt;</a></p>"));
+        assert!(html.contains("<p class=\"bookmark\">Bad</p>"));
+        assert!(!html.contains("javascript:"));
+        assert!(html.contains("<p class=\"page-embed\">[[Linked &amp; page]]</p>"));
+        assert!(html.contains("<aside class=\"callout callout-warning\">"));
+        assert!(html.contains("<details>\n<summary>More</summary>"));
+        assert!(html.contains("<th>A</th>"));
+        assert!(html.contains("<td>1</td>"));
     }
 
     #[test]

@@ -39,7 +39,7 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **77 core tests · 96 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
+| **77 core tests · 97 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
@@ -122,7 +122,7 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 - Nested lists, tasks, quotes, callouts, toggles, dividers and fenced code.
 - Tables with headers, cell editing and row/column operations.
 - Slash commands, bubble formatting menu, block drag handles and block menu (desktop).
-- Markdown source toggle, Markdown export (clipboard or `.md` file in the exports folder) and Markdown file drop import on desktop; encrypted whole-vault backup and restore on both apps (Android SAF picker, desktop Settings → Vault). HTML export, rich attachment blocks and native file dialogs are planned.
+- Markdown source toggle, Markdown and self-contained HTML export (clipboard, `.md` or `.html` in the exports folder) and Markdown file drop import on desktop; encrypted whole-vault backup and restore on both apps (Android SAF picker, desktop Settings → Vault). Rich attachment blocks and native file dialogs are planned.
 - Find and replace in the open page on desktop (case-sensitive toggle, match count/snippet, previous/next, replace and one-step replace all).
 - Undo/redo, autosave and a native text surface that respects the platform's IME.
 
@@ -146,7 +146,7 @@ Start with the [website](https://pranesh-selvaraj.github.io/Enclave/) for the in
 - **Private by default.** The vault is encrypted at rest; the encryption key exists in memory only while unlocked.
 - **Offline by default.** Create, edit and organise pages with no network. Sync is an enhancement, not a requirement.
 - **Yours for the long term.** The vault is a SQLite file you can back up, restore and read with an open format. The recovery phrase is the root of access.
-- **No lock-in.** Markdown export and drop-import per page on desktop; encrypted whole-vault backup and restore on Android.
+- **No lock-in.** Markdown and self-contained HTML export, plus Markdown drop-import, on desktop; encrypted whole-vault backup and restore on both apps.
 
 ## For developers
 

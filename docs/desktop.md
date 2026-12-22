@@ -251,7 +251,10 @@ The divider position and split state are session-only.
 The page ⋯ menu's **Markdown source…** action opens the page body as editable
 Markdown. **Copy Markdown** exports that text to the clipboard, and **Save .md
 file** writes it into the app's exports folder and reports the saved path in a
-toast; **Apply to page** parses the text back into blocks as one undoable edit,
+toast; **Save .html file** writes a complete self-contained HTML page (`<title>`
+from the page title, embedded styles, escaped text and sanitised
+http/https/mailto/fragment/relative URLs) into the same folder; **Apply to
+page** parses the text back into blocks as one undoable edit,
 so Ctrl/Cmd+Z restores the previous document. Escape or **Cancel** dismisses
 the dialog.
 
@@ -267,9 +270,9 @@ The conversion covers headings 1–6, paragraphs, bold, italic, bold+italic,
 strikethrough, inline code, links, bullet/ordered/task lists, code fences,
 blockquotes, callouts (`> [!TYPE]`), collapsible toggles (`<details>` +
 `<summary>`), horizontal rules, pipe tables and images (`![alt](src)`). The
-page title is not included in the Markdown body. Native file dialogs, HTML
-export, nested-list indentation preservation and language-tagged code fences
-are not implemented yet
+page title is not included in the Markdown body. Native file dialogs,
+nested-list indentation preservation and language-tagged code fences are not
+implemented yet
 ([#237](https://github.com/Pranesh-Selvaraj/Enclave/issues/237),
 [#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)). Bookmarks
 export as ordinary Markdown links, and page embeds export as `[[title]]`
