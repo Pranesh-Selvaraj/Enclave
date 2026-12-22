@@ -245,7 +245,7 @@ Sync is **LAN-only and peer-to-peer**:
 4. Peers exchange a digest, request what they need, send documents/blocks/folders, merge with document-level last-write-wins and acknowledge.
 5. The Android foreground service keeps sync alive with a visible notification. The desktop **Sync** screen enables the same core network, shows this device's address, discovered peers (Connected/Waiting), last-sync time and a manual host:port connect for mDNS-blocked networks; the preference is stored device-locally in vault settings.
 
-No relay, no cloud, no account. Devices on the same Wi-Fi see only ciphertext and an mDNS name. Sync assumes a network you control; do not sync across an untrusted network.
+No relay, no cloud, no account. Devices on the same Wi-Fi see only ciphertext and an mDNS name. On Android the automatic-sync policy can be limited to **Always**, **Charging only**, **Wi-Fi only** (unmetered Wi-Fi) or **Manual** (a **Sync now** action); sync is still LAN-only in every mode. Sync assumes a network you control; do not sync across an untrusted network.
 
 ## Local AI
 
