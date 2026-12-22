@@ -410,8 +410,11 @@ engine. The canonical document shape is
   **Shift+Tab** to the previous cell, wrapping at the table edges. Cell
   navigation does not mark the note dirty or create undo history. The
   **Table** toolbar menu inserts a 2 × 2 table, adds rows/columns below or to
-  the right, and deletes the current row/column while keeping at least one of
-  each.
+  the right, deletes the current row/column while keeping at least one of
+  each, and changes the current column's width (**Wider column** / **Narrower
+  column**, clamped 60–600 px, or **Reset column widths**); each action is one
+  undoable edit. Widths are stored as the retired editor's `colwidth` attrs on
+  cells. Merged cells are not implemented.
 - **Images** embed locally: choose **Image** from the slash menu or Insert block
   grid, **Insert image…** or **Paste image from clipboard** from the page ⋯
   menu, or drop a PNG onto the unlocked window with a page open. **PNG** files
@@ -503,8 +506,8 @@ The desktop is still missing the native editing-bar gate (real IME coverage,
 screen-reader and keyboard-only acceptance, and a real-UI 2,000-block latency
 pass — automated engine and headless-frame budgets exist), attachment sync and
 cleanup, non-PNG image attachments, OS-native file dialogs/menus, background
-sync notifications, bundled local AI inference, table merged cells and
-configurable column widths. List-item mouse hit-testing needs a manual pass
+sync notifications, bundled local AI inference and table merged cells.
+List-item mouse hit-testing needs a manual pass
 (#249). The release workflow builds and signs installers, but the tag cut is
 paused until versions, signing secrets and the Apple notarisation setup are in
 place.

@@ -1446,6 +1446,19 @@ impl EnclaveApp {
                                 table_action = Some(TableAction::DeleteColumn);
                                 ui.close();
                             }
+                            ui.separator();
+                            if ui.button("Wider column").clicked() {
+                                table_action = Some(TableAction::WidenColumn);
+                                ui.close();
+                            }
+                            if ui.button("Narrower column").clicked() {
+                                table_action = Some(TableAction::NarrowColumn);
+                                ui.close();
+                            }
+                            if ui.button("Reset column widths").clicked() {
+                                table_action = Some(TableAction::ResetColumnWidths);
+                                ui.close();
+                            }
                         }
                     })
                     .response
@@ -1553,6 +1566,9 @@ impl EnclaveApp {
                     TableAction::DeleteRow => editor.delete_table_row(),
                     TableAction::AddColumn => editor.add_table_column(),
                     TableAction::DeleteColumn => editor.delete_table_column(),
+                    TableAction::WidenColumn => editor.resize_table_column(32),
+                    TableAction::NarrowColumn => editor.resize_table_column(-32),
+                    TableAction::ResetColumnWidths => editor.reset_table_column_widths(),
                 };
                 if changed {
                     self.pending_focus = Some(editor.selection().path.clone());
@@ -9932,6 +9948,9 @@ enum TableAction {
     DeleteRow,
     AddColumn,
     DeleteColumn,
+    WidenColumn,
+    NarrowColumn,
+    ResetColumnWidths,
 }
 
 enum EditorAction {
@@ -14820,6 +14839,24 @@ fn render_table(
     focus_request: &mut Option<NodePath>,
 ) {
     ui.push_id(path.clone(), |ui| {
+        let columns = node
+            .children()
+            .iter()
+            .map(|row| row.children().len())
+            .max()
+            .unwrap_or(0);
+        let widths: Vec<Option<f32>> = (0..columns)
+            .map(|column| {
+                node.children()
+                    .iter()
+                    .find_map(|row| {
+                        row.children()
+                            .get(column)
+                            .and_then(crate::editor::cell_colwidth)
+                    })
+                    .map(|width| width as f32)
+            })
+            .collect();
         egui::Grid::new("table")
             .striped(true)
             .min_col_width(80.0)
@@ -14828,7 +14865,11 @@ fn render_table(
                     path.push(row_index);
                     for (cell_index, cell) in row.children().iter().enumerate() {
                         path.push(cell_index);
+                        let width = widths.get(cell_index).copied().flatten();
                         ui.vertical(|ui| {
+                            if let Some(width) = width {
+                                ui.set_min_width(width);
+                            }
                             for (child_index, child) in cell.children().iter().enumerate() {
                                 path.push(child_index);
                                 render_block(
