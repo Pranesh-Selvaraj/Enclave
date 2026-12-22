@@ -4026,7 +4026,7 @@ impl EnclaveApp {
             FilePickerPurpose::RestoreBackup => (
                 "Choose a vault backup",
                 "Select backup",
-                "Only .db / .sqlite backups are shown.",
+                "Only .enclave / .db / .sqlite backups are shown.",
             ),
             FilePickerPurpose::ImportMarkdown => (
                 "Import a Markdown file",
@@ -4198,9 +4198,11 @@ impl EnclaveApp {
             .default_width(500.0)
             .show(ctx, |ui| {
                 ui.label(
-                    "Restoring replaces the current vault with a backup of this same vault, \
-                     then locks the app. The backup does not unlock with a different vault's \
-                     password or recovery phrase.",
+                    "Restoring replaces this vault with the backup and locks the app. \
+                     A self-contained Enclave backup carries its password-protected key, so \
+                     it restores on a fresh install with its password or recovery phrase. \
+                     Legacy database-only backups need the recovery phrase unless this install \
+                     already has the matching key file.",
                 );
                 ui.add_space(8.0);
                 ui.label("Backup file");
@@ -4208,7 +4210,7 @@ impl EnclaveApp {
                     let button_width = 92.0;
                     let path = ui.add(
                         egui::TextEdit::singleline(&mut self.restore_path)
-                            .hint_text("/path/to/enclave-backup-YYYYMMDD-HHMMSS.db")
+                            .hint_text("/path/to/enclave-backup-YYYYMMDD-HHMMSS.enclave")
                             .desired_width((ui.available_width() - button_width).max(120.0)),
                     );
                     if self.restore_focus_pending {
@@ -12724,7 +12726,7 @@ fn picker_extension_allowed(purpose: FilePickerPurpose, path: &Path) -> bool {
         .unwrap_or_default();
     match purpose {
         FilePickerPurpose::RestoreBackup => {
-            matches!(extension.as_str(), "db" | "sqlite" | "sqlite3")
+            matches!(extension.as_str(), "enclave" | "db" | "sqlite" | "sqlite3")
         }
         FilePickerPurpose::ImportMarkdown => {
             matches!(extension.as_str(), "md" | "markdown" | "txt")
@@ -15854,6 +15856,7 @@ mod tests {
         std::fs::write(dir.path().join("note.md"), "hello").expect("write md");
         std::fs::write(dir.path().join("image.png"), [0u8; 4]).expect("write png");
         std::fs::write(dir.path().join("backup.db"), b"encrypted").expect("write db");
+        std::fs::write(dir.path().join("backup.enclave"), b"container").expect("write container");
         std::fs::write(dir.path().join(".hidden.db"), b"hidden").expect("write hidden");
 
         let markdown =
@@ -15866,7 +15869,7 @@ mod tests {
         let backups =
             read_picker_entries(dir.path(), FilePickerPurpose::RestoreBackup).expect("entries");
         let names: Vec<&str> = backups.iter().map(|entry| entry.name.as_str()).collect();
-        assert_eq!(names, ["sub", "backup.db"]);
+        assert_eq!(names, ["sub", "backup.db", "backup.enclave"]);
         assert!(!names.contains(&".hidden.db"));
 
         let images = read_picker_entries(dir.path(), FilePickerPurpose::InsertImage { after: 0 })
@@ -15884,7 +15887,14 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["sub", "backup.db", "image.png", "note.md", "report.pdf"],
+            [
+                "sub",
+                "backup.db",
+                "backup.enclave",
+                "image.png",
+                "note.md",
+                "report.pdf"
+            ],
             "the attachment picker shows every regular file"
         );
         assert_eq!(

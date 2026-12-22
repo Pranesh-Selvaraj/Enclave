@@ -5,6 +5,7 @@
 - **Deciders:** Pranesh Selvaraj
 - **Supersedes:** —
 - **Superseded by:** —
+- **Amended by:** [0017](0017-self-contained-vault-backups.md) (backup container carries the password-wrapped key file; fresh-install password restore)
 
 ## Context
 
@@ -40,3 +41,7 @@ Export shipped first (ADR 0005): the core writes a consistent, still-encrypted s
 ## Prior art / what this replaces
 
 Extends the export added in ADR 0005 and uses the schema version from ADR 0006 (a backup from a newer build is refused rather than opened by an older one).
+
+## Amendment (2026-12-22, ADR 0017)
+
+ADR 0017 changes the backup file format to a self-contained container carrying the password-wrapped `vault.key` beside the SQLCipher database, so a fresh install can restore with the password as well as the recovery phrase. Re-authentication, validation, atomic swap and ends-locked semantics in this ADR still apply; "same-vault only" now applies to legacy DB-only backups, while a container adopts the vault whose key it carries. The original rejection of embedding `vault.key` is kept above as history.
