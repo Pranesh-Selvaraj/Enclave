@@ -328,11 +328,25 @@ fn safe_html_url(url: &str) -> Option<String> {
         || lower.starts_with("mailto:")
         || lower.starts_with('#')
         || (!lower.contains(':') && !lower.starts_with("//"))
-        || (lower.starts_with("data:image/png;base64,")
-            && trimmed[22..]
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '/' | '=')));
+        || safe_data_image_uri(trimmed);
     safe.then(|| html_escape(trimmed))
+}
+
+/// Inline base64 raster images the desktop embeds (no SVG or remote data).
+fn safe_data_image_uri(raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix("data:") else {
+        return false;
+    };
+    let Some((meta, data)) = rest.split_once(',') else {
+        return false;
+    };
+    matches!(
+        meta,
+        "image/png;base64" | "image/jpeg;base64" | "image/gif;base64" | "image/webp;base64"
+    ) && !data.is_empty()
+        && data
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '/' | '='))
 }
 
 fn html_attr(node: &ProseMirrorNode, key: &str) -> String {
@@ -1549,6 +1563,27 @@ mod tests {
         let doc = from_markdown(&quotes);
         assert_eq!(doc.content.len(), 1);
         assert!(!to_markdown(&doc).is_empty());
+    }
+
+    #[test]
+    fn html_allows_only_embedded_raster_data_uris() {
+        for uri in [
+            "data:image/png;base64,AAAA",
+            "data:image/jpeg;base64,AAAA",
+            "data:image/gif;base64,AAAA",
+            "data:image/webp;base64,AAAA",
+        ] {
+            assert!(safe_data_image_uri(uri), "{uri}");
+        }
+        for uri in [
+            "data:image/svg+xml;base64,AAAA",
+            "data:text/html;base64,AAAA",
+            "data:image/png;base64,",
+            "data:image/png;base64,AA AA",
+            "data:image/bmp;base64,AAAA",
+        ] {
+            assert!(!safe_data_image_uri(uri), "{uri}");
+        }
     }
 
     #[test]

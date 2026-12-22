@@ -406,7 +406,7 @@ engine. The canonical document shape is
   links, toggles, page embeds, page links, images, file attachments, databases
   and a 2 × 2 table. **Page link** opens a searchable page picker and inserts a plain
   `[[Title]]` wikilink into the block, which the backlinks rail resolves;
-  **Image** opens the OS-native PNG picker (**Insert image (in-app picker)…)**
+  **Image** opens the OS-native image picker (**Insert image (in-app picker)…)**
   uses the built-in browser) and **File attachment** opens the OS-native file
   dialog (with **Attach file (in-app picker)…** as fallback).
 - **Code blocks:** the block header shows its language (or **Plain text**);
@@ -423,16 +423,17 @@ engine. The canonical document shape is
   cells. Merged cells are not implemented.
 - **Images** embed locally: choose **Image** from the slash menu or Insert block
   grid, **Insert image…** or **Paste image from clipboard** from the page ⋯
-  menu, or drop a PNG onto the unlocked window with a page open. **PNG** files
-  up to 2 MB are stored as a `data:image/png;base64,...` source inside the
-  encrypted `image` block, so they render inline, travel with the document in
-  backups and LAN sync, and survive HTML export. Clipboard images (RGB/RGBA)
-  are encoded to PNG first. Other image formats and external attachment
-  storage are not implemented; remote/path sources render as a placeholder
-  with their alt text.
+  menu, or drop a PNG, JPEG, GIF or WebP onto the unlocked window with a page
+  open. Files up to 2 MB are sniffed by magic bytes and stored as a
+  `data:image/<type>;base64,...` source inside the encrypted `image` block,
+  so they render inline, travel with the document in backups and LAN sync,
+  and survive HTML export. Clipboard images (RGB/RGBA) are encoded to PNG
+  first. Unsupported formats (for example SVG) are not embedded and drop as
+  attachments; remote/path sources render as a placeholder with their alt
+  text. External attachment storage is not implemented.
 - **File attachments:** choose **File attachment** from the slash menu or
   Insert block grid, **Attach file…** from the page ⋯ menu, or drop a file
-  that is not Markdown or PNG onto the unlocked window with a page open. Any
+  that is not Markdown or a supported image onto the unlocked window with a page open. Any
   regular file up to 25 MB is copied by the core into
   `attachments/<page id>/` under the app data directory and the page gets a
   `file` block (`path`, `name`) compatible with the retired editor's file
@@ -511,8 +512,8 @@ required before desktop can leave the preview state.
 The desktop is still missing the native editing-bar gate (real IME coverage,
 screen-reader and keyboard-only acceptance, and a real-UI 2,000-block latency
 pass — automated engine and headless-frame budgets exist), attachment sync and
-cleanup, non-PNG image attachments, OS-native menus, background sync
-notifications, bundled local AI inference and table merged cells.
+cleanup, OS-native menus, background sync notifications, bundled local AI
+inference and table merged cells.
 List-item mouse hit-testing needs a manual pass
 (#249). The release workflow builds and signs installers, but the tag cut is
 paused until versions, signing secrets and the Apple notarisation setup are in
