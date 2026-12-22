@@ -219,8 +219,8 @@ remote provider you explicitly consent to.
   configured endpoint. Prompts, answers and keys are never logged. Locking
   clears the key and the panel state; the settings live in vault settings
   (device-local today). The Android app has a matching opt-in **AI** screen
-  (settings, model fetching, encrypted-vault indexing and streaming Ask with
-  clickable sources).
+  (settings, model fetching, encrypted-vault indexing, streaming Ask with
+  clickable sources and the same bounded read-only tool loop).
 
 ## Whiteboard
 
