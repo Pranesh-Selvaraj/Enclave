@@ -73,7 +73,7 @@ right. Narrow windows stack the rail above the pages.
 - **Today's Journal** opens or creates the page titled with today's local date
   (`YYYY-MM-DD`).
 - **New Page** opens the title composer. The composer offers the retired app's
-  five templates — **Blank**, **Checklist**, **Meeting Notes**, **Project
+  six built-in templates — **Blank**, **Checklist**, **Meeting Notes**, **Project
   Plan**, **Daily Journal** and **Book Notes** — and pre-fills the title from
   the chosen template when the title is still empty. Templates are plain
   ProseMirror v1 documents, so they open on Android and older vaults too.
@@ -256,8 +256,9 @@ palette; it is not itself persisted as a setting.
 Press **Ctrl/Cmd+K** or select **Search** (or **Command** in the footer). The
 palette debounces full-text search as you type, matching page titles, body text
 (with a snippet) and tags. With an empty query it lists recent pages. It also
-lists actions matching the query: new page, new folder, search, show/hide
-trash, and lock. Use **Up/Down**, **Enter** and **Esc**.
+lists matching actions: new page, new folder, search, graph view, trash,
+settings, light/dark theme, keyboard shortcuts and lock. Use **Up/Down**,
+**Enter** and **Esc**.
 
 ## Document editing
 

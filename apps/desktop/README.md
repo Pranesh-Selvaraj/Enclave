@@ -5,15 +5,14 @@ This is the native desktop app. It is a Rust binary that depends on the shared
 stays Kotlin + Jetpack Compose; the Rust core is the only shared implementation
 of vault, crypto, storage, search and sync.
 
-**Status:** branded shell + editable text engine. The app opens with the
-official Enclave lockup, a centred welcome/login/register gate, the Inter
-typeface and the Android palette; it then lists notes, loads a note through the
-core and edits it with autosave. The in-house
-headless engine supports text insertion/deletion, block split/merge, headings,
-marks, task toggles, toolbar list creation, list/task-item Enter, Tab/Shift+Tab
-nesting, undo/redo and save through the core.
-The next gate is real IME, screen-reader/keyboard-only acceptance, table-editing polish and 2,000-block latency. The retired Tauri app is
-the feature baseline; [`docs/plans/desktop-feature-parity.md`](../../docs/plans/desktop-feature-parity.md)
+**Status:** native desktop development preview. The app opens with the official
+Enclave lockup, a centred welcome/login/register gate, the Inter typeface and
+the vault gate, then provides a warm-charcoal sidebar, Home dashboard, rich
+block editor, whiteboard, databases, graph view, split view, Markdown
+round-trip and appearance settings. The hit-test acceptance gates (real IME,
+screen-reader/keyboard-only pass, 2,000-block latency) and the release pipeline
+are the open gates. The retired Tauri app is the feature baseline;
+[`docs/plans/desktop-feature-parity.md`](../../docs/plans/desktop-feature-parity.md)
 tracks the transfer. It is not the shipping desktop anymore (ADR 0014).
 
 Tracking issue: [#233](https://github.com/Pranesh-Selvaraj/Enclave/issues/233).
@@ -55,9 +54,10 @@ cargo test --manifest-path apps/desktop/Cargo.toml
 cargo clippy --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
 ```
 
-There are 36 tests: the direct core path (create vault → create document → list),
-the worker lifecycle (create/unlock/list/lock/save/load/rename), the headless editor
-engine and a headless render of the canonical fixture. The engine tests cover
+There are 88 tests: the direct core path (create vault → create document → list),
+the worker lifecycle (create/unlock/list/lock/save/load/rename), appearance
+persistence and allowlisting, the headless editor engine and a headless render
+of the canonical fixture. The engine tests cover
 the canonical ProseMirror fixture
 (`core/core-db/tests/fixtures/block-schema-v1.json`), text insertion/deletion,
 paragraph merges, block splitting (including new list/task items), list wrapping/type-switching, empty-list-item Backspace, list nesting/outdenting, headings, marks, task toggles, table-cell edits/navigation, table insertion, row/column changes, AccessKit labels, undo/redo, unknown nodes/attributes and JSON round-trips.
@@ -67,9 +67,13 @@ paragraph merges, block splitting (including new list/task items), list wrapping
 - `src/main.rs` — eframe entry point (initial shell candidate; replaceable).
 - `src/brand.rs` — shared palette, Inter/JetBrains Mono loading, vector lockup
   and the branded field/button primitives.
-- `src/app.rs` — branded welcome/login/register gate, numbered recovery grid,
-  notes list, editable title and document view, mark toolbar, debounced
-  autosave and save-on-switch/lock.
+- `src/app.rs` — the native shell: gate, sidebar, Home dashboard, editor,
+  whiteboard, databases, graph, split view, command palette, settings and
+  appearance.
+- `src/database.rs` — database block views, cell editing and linked mirrors.
+- `src/markdown.rs` — Markdown import/export and round-trip conversion.
+- `src/brand.rs` — shared palettes (including Monochrome), Inter/JetBrains Mono
+  loading, vector lockups and the branded field/button primitives.
 - `src/core_worker.rs` — one `EnclaveCore` on a worker thread; typed events to
   the UI (load/save notes included). Vault work stays off the UI thread.
 - `src/editor/model.rs` — ProseMirror contract, validation, JSON, paths.
@@ -78,12 +82,12 @@ paragraph merges, block splitting (including new list/task items), list wrapping
 
 ## Next
 
-1. Real IME and screen-reader passes; CJK/combining input and a keyboard-only acceptance run.
-2. Table editing polish (merged cells, column widths), keyboard shortcuts
-   (undo/redo, save) and true bold typography.
-3. Daily-driver shell: attachments, search, folders, settings, sync.
-4. AI service: local embeddings + retrieval, opt-in remote, read-only agent.
-5. Sync v4: deltas, compression, attachments, settings/templates.
+1. Real IME and screen-reader passes; CJK/combining input and a keyboard-only
+   acceptance run.
+2. Table polish (merged cells, column widths) and the 2,000-block latency pass.
+3. Sync screen, backup/restore, attachments, native menus/dialogs and clipboard.
+4. Signed installers and verified auto-update.
+5. AI service and sync v4 (core work first, benefiting Android too).
 
 ## Brand assets
 
