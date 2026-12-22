@@ -138,7 +138,7 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 
 ### Android integration
 
-- **Android:** home-screen widgets, pinned note, quick capture, Quick Settings tile, launcher shortcuts and share target; foreground sync service; Keystore-wrapped widget cache; SAF backup; release-build screenshot protection.
+- **Android:** home-screen widgets, pinned note, quick capture, Quick Settings tile, launcher shortcuts and share target; foreground sync service; Keystore-wrapped widget cache; SAF backup; release-build screenshot protection (gate, recovery, home and notes; note screenshots are opt-in) and a recent-apps preview toggle.
 - **Desktop:** keyboard shortcuts, themes (Auto/Dark/Light/Monochrome), accent colours, density, typefaces, Monochrome and OLED mode, a LAN sync screen (enable/disable, discovered peers, manual host:port connect, last sync), vault backup/restore, and opt-in update check with verified download. Native menus, file pickers, tray quick capture, wallpaper widget, notifications and global shortcuts are planned ([#240](https://github.com/Pranesh-Selvaraj/Enclave/issues/240)).
 - **Updates:** opt-in only, with **Stable** and **Beta (pre-releases)** channels on desktop and Android. The core verifies downloads against SHA-256 and a pinned Ed25519 signature; desktop Settings → About and Android Settings → Updates check for and download the verified platform asset (desktop into `updates/`). Launching the installer automatically and signed/notarised installer assets await the native release cut ([#241](https://github.com/Pranesh-Selvaraj/Enclave/issues/241)).
 

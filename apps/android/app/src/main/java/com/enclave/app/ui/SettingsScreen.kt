@@ -315,6 +315,23 @@ fun SettingsScreen(
                 }
             }
 
+            item {
+                SettingsToggle(
+                    title = "Allow screenshots in notes",
+                    subtitle = "Release builds block note screenshots and screen recording; the gate and recovery phrase always stay blocked.",
+                    checked = AppPrefs.allowNoteScreenshots,
+                    onCheckedChange = { AppPrefs.setAllowNoteScreenshots(context, it) },
+                )
+            }
+            item {
+                SettingsToggle(
+                    title = "Hide preview in recent apps",
+                    subtitle = "Hides this app's card in the recent-apps switcher on Android 13+ (newer systems hide rather than blur it).",
+                    checked = AppPrefs.hideRecentsPreview,
+                    onCheckedChange = { AppPrefs.setHideRecentsPreview(context, it) },
+                )
+            }
+
             item { SectionTitle("Data") }
             item {
                 SettingsRow(

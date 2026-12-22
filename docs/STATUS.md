@@ -83,7 +83,7 @@ Last updated: 2026-12-22 — `main` is **native-only**. The Tauri/Svelte desktop
 ## Native Android — done
 
 - Vault gate: create, recovery phrase acknowledgement, unlock, lock; recovery-phrase restore and forgotten-PIN flow.
-- Branded gate, no length policy (ADR 0011), four-dot placeholder, unlock throttling, `FLAG_SECURE` in release builds.
+- Branded gate, no length policy (ADR 0011), four-dot placeholder, unlock throttling. Screen privacy: release builds block screenshots/screen recording on gate, recovery, home, settings and notes (notes can be opted in), and Android 13+ hides the recent-apps preview by default; debug builds stay capturable for device passes.
 - Notes home: search, four layouts, sort (remembered per folder), folder chips, create stack, default new-note type, user templates, long-press actions with a one-time discoverability tip, emoji icons, Trash screen with restore and confirmed permanent delete, Keep-inspired drawer.
 - Editable block editor over the ProseMirror contract, task toggles, debounced saves, golden-fixture round-trip.
 - Sync controller, foreground service, mDNS/manual peer, encrypted frames, background policy (Always / Charging only / Wi-Fi only / Manual with Sync now); widgets (following the selected accent preset or custom colour), Quick Settings tile, launcher shortcuts and share target over the Keystore-wrapped cache.

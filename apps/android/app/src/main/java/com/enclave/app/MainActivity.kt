@@ -2,6 +2,7 @@ package com.enclave.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.Build
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -83,6 +84,27 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 var screen by remember { mutableStateOf<Screen>(Screen.Vault) }
                 var notice by remember { mutableStateOf<String?>(null) }
+
+                // Screen privacy policy (#199): release builds block
+                // screenshots everywhere except opted-in notes; the gate and
+                // recovery phrase always stay secure. Android 13+ can also
+                // hide the recent-apps preview instead of blurring it.
+                LaunchedEffect(screen, AppPrefs.allowNoteScreenshots, AppPrefs.hideRecentsPreview) {
+                    val screenName = if (screen is Screen.Note) "note" else "vault"
+                    val secure = shouldBlockScreenshots(
+                        screenName = screenName,
+                        allowNoteScreenshots = AppPrefs.allowNoteScreenshots,
+                        isDebug = BuildConfig.DEBUG,
+                    )
+                    if (secure) {
+                        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        setRecentsScreenshotEnabled(!AppPrefs.hideRecentsPreview)
+                    }
+                }
 
                 val lock: () -> Unit = {
                     scope.launch {
