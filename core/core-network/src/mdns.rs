@@ -1,7 +1,7 @@
 //! mDNS service advertisement and discovery using `mdns-sd`.
 //! Advertises `_enclave._tcp.local.` with peer ID + port in TXT records.
 
-use mdns_sd::{ServiceDaemon, ServiceInfo, ServiceEvent};
+use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::time::Duration;
@@ -18,22 +18,24 @@ pub struct MdnsHandle {
 pub(crate) fn local_ip() -> Result<String, String> {
     // Prefer a private IPv4 (RFC 1918) on an up interface — that's the
     // interface peers on the same Wi-Fi can reach.
-    if let Some(ip) = if_addrs::get_if_addrs()
-        .ok()
-        .and_then(|ifs| {
-            ifs.into_iter()
-                .filter_map(|i| match i.addr {
-                    if_addrs::IfAddr::V4(v4) => Some(v4.ip.to_string()),
-                    _ => None,
-                })
-                .find(|ip| ip.parse::<std::net::Ipv4Addr>().map(|v| v.is_private()).unwrap_or(false))
-        })
-    {
+    if let Some(ip) = if_addrs::get_if_addrs().ok().and_then(|ifs| {
+        ifs.into_iter()
+            .filter_map(|i| match i.addr {
+                if_addrs::IfAddr::V4(v4) => Some(v4.ip.to_string()),
+                _ => None,
+            })
+            .find(|ip| {
+                ip.parse::<std::net::Ipv4Addr>()
+                    .map(|v| v.is_private())
+                    .unwrap_or(false)
+            })
+    }) {
         return Ok(ip);
     }
     use std::net::UdpSocket;
     let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
-    sock.connect("10.255.255.255:1").map_err(|e| e.to_string())?;
+    sock.connect("10.255.255.255:1")
+        .map_err(|e| e.to_string())?;
     let addr = sock.local_addr().map_err(|e| e.to_string())?;
     let ip = addr.ip().to_string();
     if ip == "0.0.0.0" {
@@ -76,7 +78,9 @@ pub async fn start(
         .map_err(|e| format!("mDNS register: {e}"))?;
 
     // Browse for other Enclave peers; resolved events trigger connections.
-    let receiver = daemon.browse(SERVICE_TYPE).map_err(|e| format!("mDNS browse: {e}"))?;
+    let receiver = daemon
+        .browse(SERVICE_TYPE)
+        .map_err(|e| format!("mDNS browse: {e}"))?;
 
     std::thread::spawn(move || {
         while let Ok(event) = receiver.recv() {
@@ -93,7 +97,8 @@ pub async fn start(
                 // multi-homed device (WiFi + VPN/docker) can resolve to a
                 // wrong-interface IP, and mDNS does not reliably re-fire
                 // resolved events, so the dial must fall through the list.
-                let mut hosts: Vec<String> = info.get_addresses().iter().map(|a| a.to_string()).collect();
+                let mut hosts: Vec<String> =
+                    info.get_addresses().iter().map(|a| a.to_string()).collect();
                 hosts.sort_by_key(|h| addr_priority(h));
                 if !hosts.is_empty() {
                     let _ = discovery_tx.send((id, hosts, port));

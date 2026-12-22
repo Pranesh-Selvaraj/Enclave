@@ -133,7 +133,8 @@ pub async fn connect(
 /// One step of the handshake: wait for a frame of `kind`, returning its
 /// fields. Any other first frame, a timeout, or a socket error aborts.
 async fn await_frame(
-    read: &mut (impl futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
+    read: &mut (impl futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+              + Unpin),
     kind: &str,
 ) -> Result<serde_json::Value, String> {
     tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
@@ -141,8 +142,7 @@ async fn await_frame(
         // `loop` (clippy::never_loop is deny-by-default and the loop hid it).
         match read.next().await {
             Some(Ok(Message::Text(t))) => {
-                let v: serde_json::Value =
-                    serde_json::from_str(&t).map_err(|e| e.to_string())?;
+                let v: serde_json::Value = serde_json::from_str(&t).map_err(|e| e.to_string())?;
                 if v["kind"] == kind {
                     return Ok(v);
                 }
@@ -160,21 +160,6 @@ async fn await_frame(
 pub(crate) fn b64(v: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(v)
-}
-
-#[cfg(test)]
-mod version_tests {
-    use super::{version_ok, PROTOCOL_VERSION};
-
-    #[test]
-    fn version_check_matches_and_rejects() {
-        assert!(version_ok(Some(PROTOCOL_VERSION)).is_ok());
-        // Older peer / pre-versioning peer (v1): refuse with update guidance.
-        assert!(version_ok(Some(1)).is_err());
-        assert!(version_ok(None).is_err());
-        // Newer peer: this install must update.
-        assert!(version_ok(Some(PROTOCOL_VERSION + 1)).is_err());
-    }
 }
 
 fn unb64(s: &str, expected: usize) -> Result<[u8; 32], Box<dyn std::error::Error + Send + Sync>> {
@@ -226,22 +211,22 @@ where
         .as_str()
         .ok_or("auth missing peer_id")?
         .to_string();
-    version_ok(peer_auth["v"].as_u64())
-        .map_err(|e| {
-            // Surface like wrong-key rejections — "update both devices" is a
-            // user-actionable state, not a quiet close.
-            let _ = message_tx.send(PeerMessage {
-                from_peer: peer_id.clone(),
-                payload: serde_json::to_string(&TransportFrame::SessionFailed {
-                    host: host.clone(),
-                    error: e.clone(),
-                })
-                .expect("transport frame serializes"),
-            });
-            e
-        })?;
+    version_ok(peer_auth["v"].as_u64()).inspect_err(|e| {
+        // Surface like wrong-key rejections — "update both devices" is a
+        // user-actionable state, not a quiet close.
+        let _ = message_tx.send(PeerMessage {
+            from_peer: peer_id.clone(),
+            payload: serde_json::to_string(&TransportFrame::SessionFailed {
+                host: host.clone(),
+                error: e.clone(),
+            })
+            .expect("transport frame serializes"),
+        });
+    })?;
     let peer_challenge = unb64(
-        peer_auth["challenge"].as_str().ok_or("auth missing challenge")?,
+        peer_auth["challenge"]
+            .as_str()
+            .ok_or("auth missing challenge")?,
         32,
     )?;
 
@@ -254,10 +239,18 @@ where
 
     let peer_proof_frame = await_frame(&mut read, "auth_proof").await?;
     let peer_proof = unb64(
-        peer_proof_frame["proof"].as_str().ok_or("auth_proof missing proof")?,
+        peer_proof_frame["proof"]
+            .as_str()
+            .ok_or("auth_proof missing proof")?,
         32,
     )?;
-    if !crypto::verify_proof(&sync_key, &peer_challenge, &my_challenge, &peer_id, &peer_proof) {
+    if !crypto::verify_proof(
+        &sync_key,
+        &peer_challenge,
+        &my_challenge,
+        &peer_id,
+        &peer_proof,
+    ) {
         // Surface to the app layer (UI toast): someone on the LAN has a
         // different vault key trying to pair. Not a quiet failure.
         let _ = message_tx.send(PeerMessage {
@@ -375,4 +368,19 @@ where
     }
     let _ = write.close().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::{version_ok, PROTOCOL_VERSION};
+
+    #[test]
+    fn version_check_matches_and_rejects() {
+        assert!(version_ok(Some(PROTOCOL_VERSION)).is_ok());
+        // Older peer / pre-versioning peer (v1): refuse with update guidance.
+        assert!(version_ok(Some(1)).is_err());
+        assert!(version_ok(None).is_err());
+        // Newer peer: this install must update.
+        assert!(version_ok(Some(PROTOCOL_VERSION + 1)).is_err());
+    }
 }

@@ -138,9 +138,24 @@ fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     // Migration for pre-sync vaults: CREATE TABLE IF NOT EXISTS won't add
     // columns to an existing database.
-    ensure_column(conn, "documents", "rev", "ALTER TABLE documents ADD COLUMN rev INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "documents", "deleted_at", "ALTER TABLE documents ADD COLUMN deleted_at TEXT")?;
-    ensure_column(conn, "documents", "folder_id", "ALTER TABLE documents ADD COLUMN folder_id TEXT")?;
+    ensure_column(
+        conn,
+        "documents",
+        "rev",
+        "ALTER TABLE documents ADD COLUMN rev INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        conn,
+        "documents",
+        "deleted_at",
+        "ALTER TABLE documents ADD COLUMN deleted_at TEXT",
+    )?;
+    ensure_column(
+        conn,
+        "documents",
+        "folder_id",
+        "ALTER TABLE documents ADD COLUMN folder_id TEXT",
+    )?;
     Ok(())
 }
 
@@ -159,8 +174,8 @@ fn set_schema_version(conn: &Connection, version: i32) -> rusqlite::Result<()> {
 /// (`user_version` is still 0), and on a vault already at this version. A vault
 /// written by a newer build is refused rather than half-read.
 fn migrate(conn: &Connection) -> Result<(), String> {
-    let mut version =
-        schema_version(conn).map_err(|e| format!("Failed to read the vault schema version: {e}"))?;
+    let mut version = schema_version(conn)
+        .map_err(|e| format!("Failed to read the vault schema version: {e}"))?;
 
     if version > SCHEMA_VERSION {
         return Err(format!(
@@ -172,7 +187,8 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     // on every open. Existing vaults already have it.
     if version < 1 {
         create_tables(conn).map_err(|e| format!("Failed to apply vault schema v1: {e}"))?;
-        set_schema_version(conn, 1).map_err(|e| format!("Failed to record vault schema v1: {e}"))?;
+        set_schema_version(conn, 1)
+            .map_err(|e| format!("Failed to record vault schema v1: {e}"))?;
         version = 1;
     }
 
@@ -272,12 +288,18 @@ fn fts_match_query(query: &str) -> String {
 // ── FTS sync (kept manual — 5 mutation sites, zero trigger cleverness) ──────
 
 fn fts_remove_doc(db: &Connection, doc_id: &str) -> rusqlite::Result<()> {
-    db.execute("DELETE FROM blocks_fts WHERE doc_id = ?1", rusqlite::params![doc_id])?;
+    db.execute(
+        "DELETE FROM blocks_fts WHERE doc_id = ?1",
+        rusqlite::params![doc_id],
+    )?;
     Ok(())
 }
 
 fn fts_remove_block(db: &Connection, block_id: &str) -> rusqlite::Result<()> {
-    db.execute("DELETE FROM blocks_fts WHERE block_id = ?1", rusqlite::params![block_id])?;
+    db.execute(
+        "DELETE FROM blocks_fts WHERE block_id = ?1",
+        rusqlite::params![block_id],
+    )?;
     Ok(())
 }
 
@@ -376,7 +398,9 @@ pub fn ensure_vec_extension() {
             rusqlite::auto_extension::register_auto_extension(std::mem::transmute::<
                 *const (),
                 rusqlite::auto_extension::RawAutoExtension,
-            >(sqlite_vec::sqlite3_vec_init as *const ()))
+            >(
+                sqlite_vec::sqlite3_vec_init as *const (),
+            ))
             .expect("failed to register sqlite-vec auto-extension");
         }
     });
@@ -501,7 +525,9 @@ pub fn query_embeddings_topk(
     if query.is_empty() || limit == 0 {
         return Ok(vec![]);
     }
-    let indexed = vec_table_names(db)?.iter().any(|t| *t == vec_table(query.len()));
+    let indexed = vec_table_names(db)?
+        .iter()
+        .any(|t| *t == vec_table(query.len()));
     let mut scored: Vec<(f64, Embedding)> = if indexed {
         let want = (limit.saturating_mul(4)).max(limit) as i64;
         let table = vec_table(query.len());
@@ -715,15 +741,20 @@ pub fn home_notes(db: &Connection) -> rusqlite::Result<Vec<HomeNoteRow>> {
     let mut stmt = db.prepare(&format!(
         "{DOC_COLS} WHERE is_archived = 0 AND deleted_at IS NULL ORDER BY updated_at DESC"
     ))?;
-    let documents: Vec<Document> = stmt.query_map([], row_to_document)?.collect::<rusqlite::Result<_>>()?;
+    let documents: Vec<Document> = stmt
+        .query_map([], row_to_document)?
+        .collect::<rusqlite::Result<_>>()?;
 
     let mut icons: HashMap<String, String> = HashMap::new();
     let mut docs: HashMap<String, String> = HashMap::new();
-    let mut blocks = db.prepare(
-        "SELECT document_id, type, content FROM blocks WHERE type IN ('icon', 'doc')",
-    )?;
+    let mut blocks =
+        db.prepare("SELECT document_id, type, content FROM blocks WHERE type IN ('icon', 'doc')")?;
     let rows = blocks.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
     })?;
     for row in rows {
         let (document_id, block_type, content) = row?;
@@ -780,9 +811,14 @@ pub fn insert_document(db: &Connection, doc: &Document) -> rusqlite::Result<()> 
 // whose folder_id it doesn't know simply shows it at the root.
 
 pub fn query_folders(db: &Connection) -> rusqlite::Result<Vec<Folder>> {
-    let mut stmt = db.prepare("SELECT id, name, created_at FROM folders ORDER BY name COLLATE NOCASE")?;
+    let mut stmt =
+        db.prepare("SELECT id, name, created_at FROM folders ORDER BY name COLLATE NOCASE")?;
     let rows = stmt.query_map([], |r| {
-        Ok(Folder { id: r.get(0)?, name: r.get(1)?, created_at: r.get(2)? })
+        Ok(Folder {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            created_at: r.get(2)?,
+        })
     })?;
     rows.collect()
 }
@@ -828,7 +864,12 @@ pub fn move_document(
     .map(|_| ())
 }
 
-pub fn update_document_title(db: &Connection, id: &str, title: &str, updated_at: &str) -> rusqlite::Result<()> {
+pub fn update_document_title(
+    db: &Connection,
+    id: &str,
+    title: &str,
+    updated_at: &str,
+) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE documents SET title = ?1, updated_at = ?2 WHERE id = ?3",
         rusqlite::params![title, updated_at, id],
@@ -848,8 +889,14 @@ pub fn delete_document(db: &Connection, id: &str, now: &str) -> rusqlite::Result
         "UPDATE documents SET deleted_at = ?1, rev = rev + 1, updated_at = ?2 WHERE id = ?3",
         rusqlite::params![now, now, id],
     )?;
-    db.execute("DELETE FROM blocks WHERE document_id = ?1", rusqlite::params![id])?;
-    db.execute("DELETE FROM embeddings WHERE document_id = ?1", rusqlite::params![id])?;
+    db.execute(
+        "DELETE FROM blocks WHERE document_id = ?1",
+        rusqlite::params![id],
+    )?;
+    db.execute(
+        "DELETE FROM embeddings WHERE document_id = ?1",
+        rusqlite::params![id],
+    )?;
     vec_remove_doc(db, id)?;
     fts_remove_doc(db, id)
 }
@@ -922,8 +969,13 @@ pub fn insert_block(db: &Connection, block: &Block) -> rusqlite::Result<()> {
         "INSERT INTO blocks (id, document_id, type, content, sort_order, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         rusqlite::params![
-            block.id, block.document_id, block.block_type,
-            block.content.to_string(), block.sort_order, block.created_at, block.updated_at
+            block.id,
+            block.document_id,
+            block.block_type,
+            block.content.to_string(),
+            block.sort_order,
+            block.created_at,
+            block.updated_at
         ],
     )?;
     fts_index_block(db, block)
@@ -942,8 +994,12 @@ pub fn upsert_block(db: &Connection, block: &Block) -> rusqlite::Result<Block> {
              sort_order = excluded.sort_order,
              updated_at = excluded.updated_at",
         rusqlite::params![
-            block.id, block.document_id, block.block_type,
-            block.content.to_string(), block.sort_order, block.updated_at
+            block.id,
+            block.document_id,
+            block.block_type,
+            block.content.to_string(),
+            block.sort_order,
+            block.updated_at
         ],
     )?;
     fts_index_block(db, block)?;
@@ -957,10 +1013,17 @@ pub fn upsert_block(db: &Connection, block: &Block) -> rusqlite::Result<Block> {
 
 pub fn delete_block(db: &Connection, id: &str) -> rusqlite::Result<()> {
     let doc_id: Option<String> = db
-        .query_row("SELECT document_id FROM blocks WHERE id = ?1", rusqlite::params![id], |r| r.get(0))
+        .query_row(
+            "SELECT document_id FROM blocks WHERE id = ?1",
+            rusqlite::params![id],
+            |r| r.get(0),
+        )
         .ok();
     db.execute("DELETE FROM blocks WHERE id = ?1", rusqlite::params![id])?;
-    db.execute("DELETE FROM embeddings WHERE block_id = ?1", rusqlite::params![id])?;
+    db.execute(
+        "DELETE FROM embeddings WHERE block_id = ?1",
+        rusqlite::params![id],
+    )?;
     vec_remove_block(db, id)?;
     fts_remove_block(db, id)?;
     if let Some(doc_id) = doc_id {
@@ -981,7 +1044,9 @@ pub struct Backlink {
 
 /// Escape LIKE wildcards so `%`/`_`/`\` in titles and queries match literally.
 fn like_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 pub fn query_backlinks(db: &Connection, page_title: &str) -> rusqlite::Result<Vec<Backlink>> {
@@ -990,7 +1055,7 @@ pub fn query_backlinks(db: &Connection, page_title: &str) -> rusqlite::Result<Ve
         "SELECT d.id, d.title, b.content FROM blocks b
          JOIN documents d ON d.id = b.document_id
          WHERE b.content LIKE ?1 ESCAPE '\\'
-         ORDER BY d.updated_at DESC"
+         ORDER BY d.updated_at DESC",
     )?;
     let rows = stmt.query_map(rusqlite::params![pattern], |row| {
         Ok(Backlink {
@@ -1004,7 +1069,7 @@ pub fn query_backlinks(db: &Connection, page_title: &str) -> rusqlite::Result<Ve
 
 /// Collect database-block payloads (their `attrs.data`) found anywhere in a
 /// doc's JSON — top-level blocks or nested content.
-fn collect_databases<'a>(v: &'a serde_json::Value, out: &mut Vec<serde_json::Value>) {
+fn collect_databases(v: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
     if v.get("type").and_then(|t| t.as_str()) == Some("database") {
         if let Some(data) = v
             .pointer("/attrs/data")
@@ -1106,9 +1171,13 @@ pub struct PageInfo {
 // Returns objects, not tuples — tuples serialize to JSON arrays, which the
 // frontend would misread as { id, title }.
 pub fn query_all_page_titles(db: &Connection) -> rusqlite::Result<Vec<PageInfo>> {
-    let mut stmt = db.prepare("SELECT id, title FROM documents WHERE is_archived = 0 ORDER BY title ASC")?;
+    let mut stmt =
+        db.prepare("SELECT id, title FROM documents WHERE is_archived = 0 ORDER BY title ASC")?;
     let rows = stmt.query_map([], |row| {
-        Ok(PageInfo { id: row.get(0)?, title: row.get(1)? })
+        Ok(PageInfo {
+            id: row.get(0)?,
+            title: row.get(1)?,
+        })
     })?;
     rows.collect()
 }
@@ -1133,12 +1202,17 @@ pub fn query_all_tags(db: &Connection) -> rusqlite::Result<Vec<TagInfo>> {
         let tags = serde_json::from_str::<serde_json::Value>(&content)
             .ok()
             .and_then(|v| {
-                v.get("tags")
-                    .and_then(|t| t.as_array())
-                    .map(|arr| arr.iter().filter_map(|t| t.as_str().map(String::from)).collect())
+                v.get("tags").and_then(|t| t.as_array()).map(|arr| {
+                    arr.iter()
+                        .filter_map(|t| t.as_str().map(String::from))
+                        .collect()
+                })
             })
             .unwrap_or_default();
-        Ok(TagInfo { doc_id: row.get(0)?, tags })
+        Ok(TagInfo {
+            doc_id: row.get(0)?,
+            tags,
+        })
     })?;
     rows.collect()
 }
@@ -1206,7 +1280,11 @@ pub fn query_archived_documents(db: &Connection) -> rusqlite::Result<Vec<Documen
     rows.collect()
 }
 
-pub fn find_or_create_document(db: &Connection, title: &str, now: &str) -> rusqlite::Result<Document> {
+pub fn find_or_create_document(
+    db: &Connection,
+    title: &str,
+    now: &str,
+) -> rusqlite::Result<Document> {
     let doc = query_document_by_title(db, title);
     match doc {
         Ok(d) => Ok(d),
@@ -1248,7 +1326,11 @@ fn query_document_by_title(db: &Connection, title: &str) -> rusqlite::Result<Doc
 
 // ── Favorites ──────────────────────────────────────────────────────────────────
 
-pub fn toggle_document_favorite(db: &Connection, id: &str, updated_at: &str) -> rusqlite::Result<()> {
+pub fn toggle_document_favorite(
+    db: &Connection,
+    id: &str,
+    updated_at: &str,
+) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE documents SET is_favorite = CASE WHEN is_favorite = 0 THEN 1 ELSE 0 END, updated_at = ?1 WHERE id = ?2",
         rusqlite::params![updated_at, id],
@@ -1333,9 +1415,8 @@ pub struct DocIndexEntry {
 }
 
 pub fn query_doc_index(db: &Connection) -> rusqlite::Result<Vec<DocIndexEntry>> {
-    let mut stmt = db.prepare(
-        "SELECT id, rev, updated_at, deleted_at FROM documents ORDER BY id",
-    )?;
+    let mut stmt =
+        db.prepare("SELECT id, rev, updated_at, deleted_at FROM documents ORDER BY id")?;
     let rows = stmt.query_map([], |row| {
         Ok(DocIndexEntry {
             id: row.get("id")?,
@@ -1381,7 +1462,8 @@ pub fn query_sync_data_for(
             "{DOC_COLS} WHERE id IN ({}) ORDER BY id",
             ids.iter().map(|_| "?").collect::<Vec<_>>().join(",")
         ))?;
-        let refs: Vec<&dyn rusqlite::ToSql> = ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        let refs: Vec<&dyn rusqlite::ToSql> =
+            ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
         let rows = stmt.query_map(refs.as_slice(), row_to_document)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
@@ -1392,7 +1474,8 @@ pub fn query_sync_data_for(
             "{BLOCK_COLS} JOIN documents d ON d.id = b.document_id WHERE d.deleted_at IS NULL AND b.document_id IN ({}) ORDER BY b.id",
             ids.iter().map(|_| "?").collect::<Vec<_>>().join(",")
         ))?;
-        let refs: Vec<&dyn rusqlite::ToSql> = ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        let refs: Vec<&dyn rusqlite::ToSql> =
+            ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
         let rows = stmt.query_map(refs.as_slice(), row_to_block)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
@@ -1436,7 +1519,11 @@ pub fn merge_folders(db: &Connection, folders: &[Folder]) -> rusqlite::Result<us
 /// ponytail: doc-level LWW, not block CRDT — concurrent edits to the same doc
 /// on two devices can silently lose one side. Upgrade path: per-block LWW
 /// with tombstones, or a full CRDT (automerge/yjs) in a later tranche.
-pub fn sync_merge(db: &Connection, docs: &[Document], blocks: &[Block]) -> rusqlite::Result<SyncStats> {
+pub fn sync_merge(
+    db: &Connection,
+    docs: &[Document],
+    blocks: &[Block],
+) -> rusqlite::Result<SyncStats> {
     let mut stats = SyncStats::default();
     for doc in docs {
         let local = query_document(db, &doc.id).ok();
@@ -1449,7 +1536,8 @@ pub fn sync_merge(db: &Connection, docs: &[Document], blocks: &[Block]) -> rusql
                     std::cmp::Ordering::Greater => true,
                     std::cmp::Ordering::Less => false,
                     std::cmp::Ordering::Equal => {
-                        (doc.title.as_str(), doc.deleted_at.as_deref()) > (l.title.as_str(), l.deleted_at.as_deref())
+                        (doc.title.as_str(), doc.deleted_at.as_deref())
+                            > (l.title.as_str(), l.deleted_at.as_deref())
                     }
                 }
             }
@@ -1462,8 +1550,14 @@ pub fn sync_merge(db: &Connection, docs: &[Document], blocks: &[Block]) -> rusql
         if doc.deleted_at.is_none() {
             // Swap the whole block set of this doc.
             fts_remove_doc(db, &doc.id)?;
-            db.execute("DELETE FROM blocks WHERE document_id = ?1", rusqlite::params![doc.id])?;
-            db.execute("DELETE FROM embeddings WHERE document_id = ?1", rusqlite::params![doc.id])?;
+            db.execute(
+                "DELETE FROM blocks WHERE document_id = ?1",
+                rusqlite::params![doc.id],
+            )?;
+            db.execute(
+                "DELETE FROM embeddings WHERE document_id = ?1",
+                rusqlite::params![doc.id],
+            )?;
             vec_remove_doc(db, &doc.id)?;
             for b in blocks.iter().filter(|b| b.document_id == doc.id) {
                 insert_block(db, b)?;
@@ -1471,8 +1565,14 @@ pub fn sync_merge(db: &Connection, docs: &[Document], blocks: &[Block]) -> rusql
             }
             fts_index_doc_title(db, &doc.id, &doc.title)?;
         } else {
-            db.execute("DELETE FROM blocks WHERE document_id = ?1", rusqlite::params![doc.id])?;
-            db.execute("DELETE FROM embeddings WHERE document_id = ?1", rusqlite::params![doc.id])?;
+            db.execute(
+                "DELETE FROM blocks WHERE document_id = ?1",
+                rusqlite::params![doc.id],
+            )?;
+            db.execute(
+                "DELETE FROM embeddings WHERE document_id = ?1",
+                rusqlite::params![doc.id],
+            )?;
             vec_remove_doc(db, &doc.id)?;
             fts_remove_doc(db, &doc.id)?;
         }
@@ -1511,7 +1611,11 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         create_tables(&conn).unwrap();
 
-        let f = Folder { id: "f1".into(), name: "Work".into(), created_at: "c".into() };
+        let f = Folder {
+            id: "f1".into(),
+            name: "Work".into(),
+            created_at: "c".into(),
+        };
         insert_folder(&conn, &f).unwrap();
         assert_eq!(query_folders(&conn).unwrap().len(), 1);
 
@@ -1536,7 +1640,12 @@ mod tests {
         move_document(&conn, "d1", Some("f1"), "u1").unwrap();
         move_document(&conn, "d2", Some("f1"), "u2").unwrap();
         let docs = query_documents(&conn).unwrap();
-        assert_eq!(docs.iter().filter(|d| d.folder_id.as_deref() == Some("f1")).count(), 2);
+        assert_eq!(
+            docs.iter()
+                .filter(|d| d.folder_id.as_deref() == Some("f1"))
+                .count(),
+            2
+        );
 
         move_document(&conn, "d1", None, "u3").unwrap();
         let docs = query_documents(&conn).unwrap();
@@ -1586,9 +1695,11 @@ mod tests {
         )
         .unwrap();
         let row: (String, String) = conn
-            .query_row("SELECT created_at, updated_at FROM blocks WHERE id = 'b1'", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT created_at, updated_at FROM blocks WHERE id = 'b1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!(row, ("old-created".to_string(), "new-now".to_string()));
     }
@@ -1666,7 +1777,9 @@ mod tests {
         // Referenced docs may be archived; the REFERENCING doc's status matters
         let hit_d3 = find_relation_backlinks(&conn, "d3").unwrap();
         assert_eq!(hit_d3.len(), 1, "d1 also references archived d3");
-        assert!(find_relation_backlinks(&conn, "missing").unwrap().is_empty());
+        assert!(find_relation_backlinks(&conn, "missing")
+            .unwrap()
+            .is_empty());
         // Archiving the referencing doc removes the backlink
         conn.execute("UPDATE documents SET is_archived = 1 WHERE id = 'd1'", [])
             .unwrap();
@@ -1721,10 +1834,18 @@ mod tests {
         let tags = query_all_tags(&conn).unwrap();
         // d1-tags, d1-bad (malformed -> empty), d2-tags; d3 excluded (archived)
         assert_eq!(tags.len(), 3);
-        let d1 = tags.iter().find(|t| t.doc_id == "d1" && !t.tags.is_empty()).unwrap();
+        let d1 = tags
+            .iter()
+            .find(|t| t.doc_id == "d1" && !t.tags.is_empty())
+            .unwrap();
         assert_eq!(d1.tags, vec!["work", "urgent"]);
-        assert!(tags.iter().any(|t| t.doc_id == "d2" && t.tags == vec!["work"]));
-        assert!(tags.iter().all(|t| t.doc_id != "d3"), "archived doc's tags excluded");
+        assert!(tags
+            .iter()
+            .any(|t| t.doc_id == "d2" && t.tags == vec!["work"]));
+        assert!(
+            tags.iter().all(|t| t.doc_id != "d3"),
+            "archived doc's tags excluded"
+        );
     }
 
     #[test]
@@ -1771,7 +1892,10 @@ mod tests {
         let hits = search_all(&conn, "quarterly").unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].doc_id, "d1");
-        assert!(!hits[0].block_content.contains("secret"), "whiteboard JSON not indexed");
+        assert!(
+            !hits[0].block_content.contains("secret"),
+            "whiteboard JSON not indexed"
+        );
         assert!(hits[0].block_content.contains("sales team"));
 
         // Title search matches the title-only row
@@ -1780,19 +1904,23 @@ mod tests {
 
         // Renaming the doc must re-index the title
         update_document_title(&conn, "d1", "Renamed Doc", now).unwrap();
-        assert!(search_all(&conn, "renamed").unwrap().len() >= 1);
+        assert!(!search_all(&conn, "renamed").unwrap().is_empty());
         assert!(search_all(&conn, "meeting").unwrap().is_empty());
 
         // Updating block content refreshes the index
-        upsert_block(&conn, &Block {
-            id: "b1".into(),
-            document_id: "d1".into(),
-            block_type: "doc".into(),
-            content: serde_json::json!({"type":"doc","content":[]}),
-            sort_order: 0.0,
-            created_at: now.into(),
-            updated_at: now.into(),
-        }).unwrap();
+        upsert_block(
+            &conn,
+            &Block {
+                id: "b1".into(),
+                document_id: "d1".into(),
+                block_type: "doc".into(),
+                content: serde_json::json!({"type":"doc","content":[]}),
+                sort_order: 0.0,
+                created_at: now.into(),
+                updated_at: now.into(),
+            },
+        )
+        .unwrap();
         assert!(search_all(&conn, "quarterly").unwrap().is_empty());
 
         // Archived docs drop out of search but stay in the trash
@@ -1801,7 +1929,7 @@ mod tests {
         let trash = query_archived_documents(&conn).unwrap();
         assert_eq!(trash.len(), 1);
         restore_document(&conn, "d1", now).unwrap();
-        assert!(search_all(&conn, "renamed").unwrap().len() >= 1);
+        assert!(!search_all(&conn, "renamed").unwrap().is_empty());
     }
 
     #[test]
@@ -1859,7 +1987,10 @@ mod tests {
         assert_eq!(fts_match_query("hello"), "\"hello\"*");
         assert_eq!(fts_match_query("a b"), "\"a\"* AND \"b\"*");
         // Double quotes become doubled (FTS5 string escaping), no injection
-        assert_eq!(fts_match_query("say \"hi\""), "\"say\"* AND \"\"\"hi\"\"\"*");
+        assert_eq!(
+            fts_match_query("say \"hi\""),
+            "\"say\"* AND \"\"\"hi\"\"\"*"
+        );
     }
 
     #[test]
@@ -2046,9 +2177,15 @@ mod tests {
         create_tables(&conn).unwrap();
         assert_eq!(get_setting(&conn, "ai").unwrap(), None);
         set_setting(&conn, "ai", "{\"enabled\":true}").unwrap();
-        assert_eq!(get_setting(&conn, "ai").unwrap().as_deref(), Some("{\"enabled\":true}"));
+        assert_eq!(
+            get_setting(&conn, "ai").unwrap().as_deref(),
+            Some("{\"enabled\":true}")
+        );
         set_setting(&conn, "ai", "{\"enabled\":false}").unwrap();
-        assert_eq!(get_setting(&conn, "ai").unwrap().as_deref(), Some("{\"enabled\":false}"));
+        assert_eq!(
+            get_setting(&conn, "ai").unwrap().as_deref(),
+            Some("{\"enabled\":false}")
+        );
         assert_eq!(get_setting(&conn, "nope").unwrap(), None);
     }
 
@@ -2074,11 +2211,19 @@ mod tests {
             "INSERT INTO documents (id, title, created_at, updated_at, rev, deleted_at)\n             VALUES ('d2', 'gone', 'c', '2026-01-02T00:00:00Z', 2, '2026-01-03T00:00:00Z')",
             [],
         ).unwrap();
-        insert_block(&conn, &Block {
-            id: "b1".into(), document_id: "d1".into(), block_type: "p".into(),
-            content: serde_json::json!("text"), sort_order: 0.0,
-            created_at: "c".into(), updated_at: "u".into(),
-        }).unwrap();
+        insert_block(
+            &conn,
+            &Block {
+                id: "b1".into(),
+                document_id: "d1".into(),
+                block_type: "p".into(),
+                content: serde_json::json!("text"),
+                sort_order: 0.0,
+                created_at: "c".into(),
+                updated_at: "u".into(),
+            },
+        )
+        .unwrap();
 
         // Index covers live + tombstoned docs.
         let index = query_doc_index(&conn).unwrap();
@@ -2087,7 +2232,8 @@ mod tests {
         assert!(d2.deleted_at.is_some());
 
         // Partial fetch: deleted doc arrives with tombstone, no blocks.
-        let (docs, blocks, folders) = query_sync_data_for(&conn, &["d1".into(), "d2".into(), "missing".into()]).unwrap();
+        let (docs, blocks, folders) =
+            query_sync_data_for(&conn, &["d1".into(), "d2".into(), "missing".into()]).unwrap();
         assert_eq!(docs.len(), 2);
         assert_eq!(blocks.len(), 1, "blocks only for the live doc");
         assert!(docs.iter().all(|d| d.deleted_at.is_some() || d.id == "d1"));
@@ -2098,7 +2244,15 @@ mod tests {
     fn folders_travel_with_snapshots_and_merge_without_overwriting() {
         let conn = Connection::open_in_memory().unwrap();
         create_tables(&conn).unwrap();
-        insert_folder(&conn, &Folder { id: "f1".into(), name: "Work".into(), created_at: "c".into() }).unwrap();
+        insert_folder(
+            &conn,
+            &Folder {
+                id: "f1".into(),
+                name: "Work".into(),
+                created_at: "c".into(),
+            },
+        )
+        .unwrap();
 
         // Every snapshot carries the folder list.
         let (_, _, folders) = query_sync_data_for(&conn, &[]).unwrap();
@@ -2107,21 +2261,35 @@ mod tests {
 
         // Merging adds missing folders and leaves existing names alone.
         let incoming = vec![
-            Folder { id: "f1".into(), name: "Renamed remotely".into(), created_at: "c2".into() },
-            Folder { id: "f2".into(), name: "Personal".into(), created_at: "c3".into() },
+            Folder {
+                id: "f1".into(),
+                name: "Renamed remotely".into(),
+                created_at: "c2".into(),
+            },
+            Folder {
+                id: "f2".into(),
+                name: "Personal".into(),
+                created_at: "c3".into(),
+            },
         ];
         let added = merge_folders(&conn, &incoming).unwrap();
         assert_eq!(added, 1);
         let after = query_folders(&conn).unwrap();
         assert_eq!(after.len(), 2);
         assert_eq!(after.iter().find(|f| f.id == "f1").unwrap().name, "Work");
-        assert_eq!(after.iter().find(|f| f.id == "f2").unwrap().name, "Personal");
+        assert_eq!(
+            after.iter().find(|f| f.id == "f2").unwrap().name,
+            "Personal"
+        );
     }
 
     #[test]
     fn diff_doc_index_is_symmetric_and_minimal() {
         let e = |id: &str, rev: i64, ts: &str, deleted: Option<&str>| DocIndexEntry {
-            id: id.into(), rev, updated_at: ts.into(), deleted_at: deleted.map(|s| s.to_string()),
+            id: id.into(),
+            rev,
+            updated_at: ts.into(),
+            deleted_at: deleted.map(|s| s.to_string()),
         };
         let local = vec![
             e("same", 1, "t1", None),
@@ -2183,18 +2351,18 @@ mod tests {
         // Each device applies its own edit, then they exchange snapshots.
         let edit_a = mk("d1", "title from A", 4, "t4");
         let edit_b = mk("d1", "title from B", 4, "t4");
-        sync_merge(&a, &[edit_a.clone()], &[]).unwrap();
-        sync_merge(&b, &[edit_b.clone()], &[]).unwrap();
-        sync_merge(&a, &[edit_b.clone()], &[]).unwrap();
-        sync_merge(&b, &[edit_a.clone()], &[]).unwrap();
+        sync_merge(&a, std::slice::from_ref(&edit_a), &[]).unwrap();
+        sync_merge(&b, std::slice::from_ref(&edit_b), &[]).unwrap();
+        sync_merge(&a, std::slice::from_ref(&edit_b), &[]).unwrap();
+        sync_merge(&b, std::slice::from_ref(&edit_a), &[]).unwrap();
         let (a_docs, _) = query_sync_data(&a).unwrap();
         let (b_docs, _) = query_sync_data(&b).unwrap();
         assert_eq!(a_docs[0].title, b_docs[0].title, "tie must converge");
 
         // A newer edit on A (higher rev) wins on B.
         let newer = mk("d1", "title from A v2", 5, "t5");
-        sync_merge(&a, &[newer.clone()], &[],).unwrap();
-        sync_merge(&b, &[newer.clone()], &[],).unwrap();
+        sync_merge(&a, std::slice::from_ref(&newer), &[]).unwrap();
+        sync_merge(&b, std::slice::from_ref(&newer), &[]).unwrap();
         let (b_docs, _) = query_sync_data(&b).unwrap();
         assert_eq!(b_docs[0].title, "title from A v2");
 
@@ -2204,7 +2372,7 @@ mod tests {
             deleted_at: Some("t6".into()),
             ..newer.clone()
         };
-        sync_merge(&a, &[tomb.clone()], &[]).unwrap();
+        sync_merge(&a, std::slice::from_ref(&tomb), &[]).unwrap();
         sync_merge(&b, &[tomb], &[]).unwrap();
         let (a_docs, _) = query_sync_data(&a).unwrap();
         let (b_docs, _) = query_sync_data(&b).unwrap();
@@ -2212,11 +2380,14 @@ mod tests {
         assert!(b_docs[0].deleted_at.is_some());
         sync_merge(&b, &[mk("d1", "stale", 4, "t4")], &[]).unwrap();
         let (b_docs, _) = query_sync_data(&b).unwrap();
-        assert!(b_docs[0].deleted_at.is_some(), "stale edit must not resurrect");
+        assert!(
+            b_docs[0].deleted_at.is_some(),
+            "stale edit must not resurrect"
+        );
 
         // A higher-rev alive doc resurrects the tombstone.
         let alive = mk("d1", "resurrected", 7, "t7");
-        sync_merge(&b, &[alive], &[],).unwrap();
+        sync_merge(&b, &[alive], &[]).unwrap();
         let (b_docs, _) = query_sync_data(&b).unwrap();
         assert!(b_docs[0].deleted_at.is_none());
         assert_eq!(b_docs[0].title, "resurrected");
@@ -2224,13 +2395,18 @@ mod tests {
 
     #[test]
     fn vault_stamps_and_migrates_schema_version() {
-        let dir = std::env::temp_dir().join(format!("enclave-schema-test-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("enclave-schema-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("test.db");
         let key = [9u8; 32];
 
         let conn = init_vault(&db_path, &key).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION, "fresh vault is stamped");
+        assert_eq!(
+            schema_version(&conn).unwrap(),
+            SCHEMA_VERSION,
+            "fresh vault is stamped"
+        );
         conn.execute(
             "INSERT INTO documents (id, title, created_at, updated_at) VALUES ('d1', 'Doc', 'c', 'u')",
             [],
@@ -2261,7 +2437,8 @@ mod tests {
 
     #[test]
     fn vault_refuses_a_newer_schema() {
-        let dir = std::env::temp_dir().join(format!("enclave-schema-newer-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("enclave-schema-newer-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("test.db");
         let key = [10u8; 32];
@@ -2295,7 +2472,10 @@ mod tests {
             .filter_map(Result::ok)
             .collect();
         for expected in ["documents", "blocks", "folders", "embeddings", "settings"] {
-            assert!(tables.iter().any(|t| t == expected), "missing table {expected}");
+            assert!(
+                tables.iter().any(|t| t == expected),
+                "missing table {expected}"
+            );
         }
 
         let mut stmt = conn.prepare("PRAGMA table_info(documents)").unwrap();

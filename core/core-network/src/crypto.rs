@@ -27,7 +27,8 @@ const SESSION_INFO: &[u8] = b"enclave-session-v1";
 pub fn derive_sync_key(vault_key: &[u8]) -> [u8; 32] {
     let hk = Hkdf::<Sha256>::new(Some(SYNC_SALT), vault_key);
     let mut out = [0u8; 32];
-    hk.expand(b"sync-key", &mut out).expect("32-byte HKDF expand");
+    hk.expand(b"sync-key", &mut out)
+        .expect("32-byte HKDF expand");
     out
 }
 
@@ -49,7 +50,8 @@ pub fn session_key(sync_key: &[u8; 32], c_a: &[u8; 32], c_b: &[u8; 32]) -> [u8; 
     salt[32..].copy_from_slice(second);
     let hk = Hkdf::<Sha256>::new(Some(&salt), sync_key);
     let mut out = [0u8; 32];
-    hk.expand(SESSION_INFO, &mut out).expect("32-byte HKDF expand");
+    hk.expand(SESSION_INFO, &mut out)
+        .expect("32-byte HKDF expand");
     out
 }
 
@@ -69,7 +71,12 @@ fn auth_mac(sync_key: &[u8; 32], c1: &[u8; 32], c2: &[u8; 32], id: &str) -> Hmac
 
 /// Proof of PSK knowledge: HMAC over the auth label, both challenges
 /// (sorted) and the prover's peer id.
-pub fn proof(sync_key: &[u8; 32], my_challenge: &[u8; 32], peer_challenge: &[u8; 32], my_id: &str) -> Vec<u8> {
+pub fn proof(
+    sync_key: &[u8; 32],
+    my_challenge: &[u8; 32],
+    peer_challenge: &[u8; 32],
+    my_id: &str,
+) -> Vec<u8> {
     auth_mac(sync_key, my_challenge, peer_challenge, my_id)
         .finalize()
         .into_bytes()
@@ -91,14 +98,22 @@ pub fn verify_proof(
 }
 
 /// Encrypt one frame: 24-byte random nonce || ciphertext || 16-byte tag.
-pub fn encrypt(session_key: &[u8; 32], nonce: &[u8; 24], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+pub fn encrypt(
+    session_key: &[u8; 32],
+    nonce: &[u8; 24],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, String> {
     XChaCha20Poly1305::new(session_key.into())
         .encrypt(nonce.into(), plaintext)
         .map_err(|e| format!("encrypt failed: {e}"))
 }
 
 /// Decrypt a frame; returns Err on any forgery/tamper (bad MAC).
-pub fn decrypt(session_key: &[u8; 32], nonce: &[u8; 24], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+pub fn decrypt(
+    session_key: &[u8; 32],
+    nonce: &[u8; 24],
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, String> {
     XChaCha20Poly1305::new(session_key.into())
         .decrypt(nonce.into(), ciphertext)
         .map_err(|_| "decrypt failed (bad MAC — frame forged or key mismatch)".to_string())
@@ -139,7 +154,10 @@ mod tests {
         let k = session_key(&derive_sync_key(b"key"), &[4u8; 32], &[5u8; 32]);
         let nonce = [7u8; 24];
         let enc = encrypt(&k, &nonce, b"hello snapshot payload").unwrap();
-        assert_eq!(decrypt(&k, &nonce, &enc).unwrap(), b"hello snapshot payload");
+        assert_eq!(
+            decrypt(&k, &nonce, &enc).unwrap(),
+            b"hello snapshot payload"
+        );
         // Flip one bit → MAC fails.
         let mut tampered = enc.clone();
         tampered[30] ^= 0x01;

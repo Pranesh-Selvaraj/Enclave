@@ -105,7 +105,9 @@ async fn handle_client(stream: &mut TcpStream, code: &str, seed: &str) -> Handle
     payload.extend_from_slice(&ciphertext);
 
     let _ = stream.write_all(b"OK\n").await;
-    let _ = stream.write_all(&(payload.len() as u32).to_le_bytes()).await;
+    let _ = stream
+        .write_all(&(payload.len() as u32).to_le_bytes())
+        .await;
     let _ = stream.write_all(&payload).await;
     let _ = stream.flush().await;
     Handled::Delivered
@@ -200,7 +202,7 @@ pub async fn redeem(code: &str, address: &str) -> CoreResult<String> {
         .await
         .map_err(|e| CoreError::Network(e.to_string()))?;
     let len = u32::from_le_bytes(len_buf) as usize;
-    if len < 16 + 24 || len > MAX_PAYLOAD {
+    if !(16 + 24..=MAX_PAYLOAD).contains(&len) {
         return Err(CoreError::InvalidInput("Corrupt pairing payload".into()));
     }
     let mut payload = vec![0u8; len];

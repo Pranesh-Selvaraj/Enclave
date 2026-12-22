@@ -16,8 +16,9 @@ use std::sync::Arc;
 
 use super::{
     Backlink as CoreBacklink, Block as CoreBlock, CoreError, Document as CoreDocument,
-    Embedding as CoreEmbedding, EnclaveCore, Folder as CoreFolder, NetworkStatus as CoreNetworkStatus,
-    PageInfo as CorePageInfo, Peer as CorePeer, SearchResult as CoreSearchResult, TagInfo as CoreTagInfo,
+    Embedding as CoreEmbedding, EnclaveCore, Folder as CoreFolder,
+    NetworkStatus as CoreNetworkStatus, PageInfo as CorePageInfo, Peer as CorePeer,
+    SearchResult as CoreSearchResult, TagInfo as CoreTagInfo,
 };
 
 // ── Errors ──────────────────────────────────────────────────────────────────
@@ -42,7 +43,9 @@ impl std::error::Error for EnclaveError {}
 
 impl From<CoreError> for EnclaveError {
     fn from(e: CoreError) -> Self {
-        EnclaveError::Core { message: e.to_string() }
+        EnclaveError::Core {
+            message: e.to_string(),
+        }
     }
 }
 
@@ -107,7 +110,11 @@ pub struct Folder {
 
 impl From<CoreFolder> for Folder {
     fn from(f: CoreFolder) -> Self {
-        Self { id: f.id, name: f.name, created_at: f.created_at }
+        Self {
+            id: f.id,
+            name: f.name,
+            created_at: f.created_at,
+        }
     }
 }
 
@@ -190,7 +197,10 @@ pub struct TagInfo {
 
 impl From<CoreTagInfo> for TagInfo {
     fn from(t: CoreTagInfo) -> Self {
-        Self { doc_id: t.doc_id, tags: t.tags }
+        Self {
+            doc_id: t.doc_id,
+            tags: t.tags,
+        }
     }
 }
 
@@ -202,7 +212,10 @@ pub struct PageInfo {
 
 impl From<CorePageInfo> for PageInfo {
     fn from(p: CorePageInfo) -> Self {
-        Self { id: p.id, title: p.title }
+        Self {
+            id: p.id,
+            title: p.title,
+        }
     }
 }
 
@@ -235,7 +248,11 @@ pub struct Backlink {
 
 impl From<CoreBacklink> for Backlink {
     fn from(b: CoreBacklink) -> Self {
-        Self { doc_id: b.doc_id, doc_title: b.doc_title, block_content: b.block_content }
+        Self {
+            doc_id: b.doc_id,
+            doc_title: b.doc_title,
+            block_content: b.block_content,
+        }
     }
 }
 
@@ -323,7 +340,9 @@ impl FfiCore {
     #[uniffi::constructor]
     pub fn new(app_dir: String) -> Arc<Self> {
         // Shared by native shells in one process.
-        Arc::new(Self { core: EnclaveCore::global(app_dir) })
+        Arc::new(Self {
+            core: EnclaveCore::global(app_dir),
+        })
     }
 
     /// Consume peer sync messages for the process lifetime (merges snapshots
@@ -426,7 +445,11 @@ impl FfiCore {
     }
 
     /// After a mnemonic unlock, store a password for next time.
-    pub fn set_vault_password(&self, mnemonic: String, password: String) -> Result<(), EnclaveError> {
+    pub fn set_vault_password(
+        &self,
+        mnemonic: String,
+        password: String,
+    ) -> Result<(), EnclaveError> {
         Ok(self.core.set_vault_password(&mnemonic, &password)?)
     }
 
@@ -438,7 +461,12 @@ impl FfiCore {
     // ── Documents ───────────────────────────────────────────────────────────
 
     pub fn list_documents(&self) -> Result<Vec<Document>, EnclaveError> {
-        Ok(self.core.list_documents()?.into_iter().map(Document::from).collect())
+        Ok(self
+            .core
+            .list_documents()?
+            .into_iter()
+            .map(Document::from)
+            .collect())
     }
 
     /// Every live note with its icon and preview, in one call.
@@ -485,10 +513,19 @@ impl FfiCore {
     }
 
     pub fn list_archived_documents(&self) -> Result<Vec<Document>, EnclaveError> {
-        Ok(self.core.list_archived_documents()?.into_iter().map(Document::from).collect())
+        Ok(self
+            .core
+            .list_archived_documents()?
+            .into_iter()
+            .map(Document::from)
+            .collect())
     }
 
-    pub fn update_document_title(&self, id: String, title: String) -> Result<Document, EnclaveError> {
+    pub fn update_document_title(
+        &self,
+        id: String,
+        title: String,
+    ) -> Result<Document, EnclaveError> {
         Ok(self.core.update_document_title(&id, &title)?.into())
     }
 
@@ -504,14 +541,23 @@ impl FfiCore {
         Ok(self.core.duplicate_document(&id)?.into())
     }
 
-    pub fn move_document(&self, id: String, folder_id: Option<String>) -> Result<Document, EnclaveError> {
+    pub fn move_document(
+        &self,
+        id: String,
+        folder_id: Option<String>,
+    ) -> Result<Document, EnclaveError> {
         Ok(self.core.move_document(&id, folder_id.as_deref())?.into())
     }
 
     // ── Folders ─────────────────────────────────────────────────────────────
 
     pub fn list_folders(&self) -> Result<Vec<Folder>, EnclaveError> {
-        Ok(self.core.list_folders()?.into_iter().map(Folder::from).collect())
+        Ok(self
+            .core
+            .list_folders()?
+            .into_iter()
+            .map(Folder::from)
+            .collect())
     }
 
     pub fn create_folder(&self, name: String) -> Result<Folder, EnclaveError> {
@@ -529,7 +575,12 @@ impl FfiCore {
     // ── Blocks ──────────────────────────────────────────────────────────────
 
     pub fn get_blocks(&self, document_id: String) -> Result<Vec<Block>, EnclaveError> {
-        Ok(self.core.get_blocks(&document_id)?.into_iter().map(Block::from).collect())
+        Ok(self
+            .core
+            .get_blocks(&document_id)?
+            .into_iter()
+            .map(Block::from)
+            .collect())
     }
 
     pub fn upsert_block(
@@ -571,23 +622,48 @@ impl FfiCore {
     // ── Search / tags / pages / backlinks ───────────────────────────────────
 
     pub fn search_all(&self, query: String) -> Result<Vec<SearchResult>, EnclaveError> {
-        Ok(self.core.search_all(&query)?.into_iter().map(SearchResult::from).collect())
+        Ok(self
+            .core
+            .search_all(&query)?
+            .into_iter()
+            .map(SearchResult::from)
+            .collect())
     }
 
     pub fn get_all_tags(&self) -> Result<Vec<TagInfo>, EnclaveError> {
-        Ok(self.core.get_all_tags()?.into_iter().map(TagInfo::from).collect())
+        Ok(self
+            .core
+            .get_all_tags()?
+            .into_iter()
+            .map(TagInfo::from)
+            .collect())
     }
 
     pub fn get_page_list(&self) -> Result<Vec<PageInfo>, EnclaveError> {
-        Ok(self.core.get_page_list()?.into_iter().map(PageInfo::from).collect())
+        Ok(self
+            .core
+            .get_page_list()?
+            .into_iter()
+            .map(PageInfo::from)
+            .collect())
     }
 
     pub fn get_backlinks(&self, title: String) -> Result<Vec<Backlink>, EnclaveError> {
-        Ok(self.core.get_backlinks(&title)?.into_iter().map(Backlink::from).collect())
+        Ok(self
+            .core
+            .get_backlinks(&title)?
+            .into_iter()
+            .map(Backlink::from)
+            .collect())
     }
 
     pub fn find_relation_backlinks(&self, doc_id: String) -> Result<Vec<Backlink>, EnclaveError> {
-        Ok(self.core.find_relation_backlinks(&doc_id)?.into_iter().map(Backlink::from).collect())
+        Ok(self
+            .core
+            .find_relation_backlinks(&doc_id)?
+            .into_iter()
+            .map(Backlink::from)
+            .collect())
     }
 
     // ── Settings ────────────────────────────────────────────────────────────
@@ -609,11 +685,22 @@ impl FfiCore {
         text: String,
         vector: Vec<f64>,
     ) -> Result<(), EnclaveError> {
-        Ok(self.core.upsert_embedding(&block_id, &document_id, &text, &vector)?)
+        Ok(self
+            .core
+            .upsert_embedding(&block_id, &document_id, &text, &vector)?)
     }
 
-    pub fn search_embeddings(&self, query: Vec<f64>, limit: u32) -> Result<Vec<Embedding>, EnclaveError> {
-        Ok(self.core.search_embeddings(&query, limit as usize)?.into_iter().map(Embedding::from).collect())
+    pub fn search_embeddings(
+        &self,
+        query: Vec<f64>,
+        limit: u32,
+    ) -> Result<Vec<Embedding>, EnclaveError> {
+        Ok(self
+            .core
+            .search_embeddings(&query, limit as usize)?
+            .into_iter()
+            .map(Embedding::from)
+            .collect())
     }
 
     // ── Network ─────────────────────────────────────────────────────────────
@@ -644,11 +731,19 @@ impl FfiCore {
         self.core.sync_snapshot_for(&ids)
     }
 
-    pub fn merge_snapshot(&self, docs_json: String, blocks_json: String) -> Result<SyncStats, EnclaveError> {
-        let docs: Vec<super::Document> = serde_json::from_str(&docs_json)
-            .map_err(|e| EnclaveError::Core { message: format!("invalid docs: {e}") })?;
-        let blocks: Vec<super::Block> = serde_json::from_str(&blocks_json)
-            .map_err(|e| EnclaveError::Core { message: format!("invalid blocks: {e}") })?;
+    pub fn merge_snapshot(
+        &self,
+        docs_json: String,
+        blocks_json: String,
+    ) -> Result<SyncStats, EnclaveError> {
+        let docs: Vec<super::Document> =
+            serde_json::from_str(&docs_json).map_err(|e| EnclaveError::Core {
+                message: format!("invalid docs: {e}"),
+            })?;
+        let blocks: Vec<super::Block> =
+            serde_json::from_str(&blocks_json).map_err(|e| EnclaveError::Core {
+                message: format!("invalid blocks: {e}"),
+            })?;
         let stats = self.core.merge_snapshot(&docs, &blocks)?;
         Ok(SyncStats {
             docs_changed: stats.docs_changed as u64,
