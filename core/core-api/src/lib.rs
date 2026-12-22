@@ -55,6 +55,8 @@ const KEY_FILENAME: &str = "vault.key";
 const BACKUP_MAGIC: &[u8] = b"ENCLAVEBK2\n";
 const BACKUP_PREFIX_LEN: usize = BACKUP_MAGIC.len() + 4;
 const MAX_BACKUP_KEY_BYTES: usize = 1024 * 1024;
+/// Total bytes allowed across all local attachment files for one vault.
+const MAX_ATTACHMENTS_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Process-wide core. One process = one vault, one network stack, one sync
 /// loop. Native shells live in the same process,
@@ -630,7 +632,13 @@ impl EnclaveCore {
             core_db::delete_document(db, id, &now).map_err(db_err)?;
             self.bump_revision();
             Ok(())
-        })
+        })?;
+        // Permanent delete removes the document's attachment folder too;
+        // archiving (trash) keeps it so restore still finds the files.
+        if is_safe_storage_id(id) {
+            let _ = std::fs::remove_dir_all(self.app_dir.join("attachments").join(id));
+        }
+        Ok(())
     }
 
     pub fn archive_document(&self, id: &str) -> CoreResult<Document> {
@@ -877,13 +885,39 @@ impl EnclaveCore {
 
     /// Writes an attachment under <app_data>/attachments/<document_id>/ and
     /// returns the absolute path (the web UI serves it via the asset protocol).
+    /// Storage is capped per vault so attachments cannot grow without bound.
     pub fn save_attachment(
         &self,
         document_id: &str,
         filename: &str,
         data: &[u8],
     ) -> CoreResult<String> {
-        let dir = self.app_dir.join("attachments").join(document_id);
+        self.save_attachment_limited(document_id, filename, data, MAX_ATTACHMENTS_TOTAL_BYTES)
+    }
+
+    fn save_attachment_limited(
+        &self,
+        document_id: &str,
+        filename: &str,
+        data: &[u8],
+        max_total: u64,
+    ) -> CoreResult<String> {
+        if !is_safe_storage_id(document_id) {
+            return Err(CoreError::InvalidInput("Invalid document id".into()));
+        }
+        let root = self.app_dir.join("attachments");
+        let existing = directory_size(&root);
+        if existing.saturating_add(data.len() as u64) > max_total {
+            let limit = if max_total >= 1024 * 1024 {
+                format!("{} MiB", max_total / (1024 * 1024))
+            } else {
+                format!("{max_total} bytes")
+            };
+            return Err(CoreError::InvalidInput(format!(
+                "Attachment storage limit of {limit} would be exceeded; delete some attachments or pages first."
+            )));
+        }
+        let dir = root.join(document_id);
         std::fs::create_dir_all(&dir).map_err(io_err)?;
         let base = sanitize_filename(filename);
         let mut path = dir.join(&base);
@@ -1277,6 +1311,40 @@ impl EnclaveCore {
 
 /// Keep unicode letters/digits (CJK, accents survive); only path separators
 /// and control characters become underscores.
+/// Document ids become directory names under attachments/; reject path
+/// separators, traversal and control characters instead of trusting callers.
+fn is_safe_storage_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id != "."
+        && id != ".."
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+}
+
+fn directory_size(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            let Ok(meta) = path.symlink_metadata() else {
+                return 0;
+            };
+            if meta.is_dir() {
+                directory_size(&path)
+            } else if meta.is_file() {
+                meta.len()
+            } else {
+                0
+            }
+        })
+        .sum()
+}
+
 fn sanitize_filename(name: &str) -> String {
     let safe: String = name
         .chars()
@@ -1536,6 +1604,42 @@ mod tests {
         core.store_vault_key(b"encrypted-seed").unwrap();
         assert_eq!(core.load_vault_key().unwrap(), b"encrypted-seed");
         assert!(dir.path().join("vault.key").exists());
+    }
+
+    #[test]
+    fn attachment_lifecycle_cleanup_quota_and_safe_ids() {
+        let (dir, core) = unlocked();
+        let doc = core.create_document("Attachments").unwrap();
+        let path = core
+            .save_attachment(&doc.id, "report.txt", b"hello")
+            .unwrap();
+        assert!(Path::new(&path).exists());
+
+        // Doc ids are used as directory names: traversal and separators fail.
+        for bad in ["", ".", "..", "../escape", "a/b", "a\\b"] {
+            assert!(
+                core.save_attachment(bad, "x.txt", b"x").is_err(),
+                "unsafe id accepted: {bad:?}"
+            );
+        }
+
+        // Total attachment storage is bounded (raw limit, then default).
+        assert!(core
+            .save_attachment_limited(&doc.id, "part-a.txt", b"12345", 8)
+            .is_err());
+        assert!(core
+            .save_attachment_limited(&doc.id, "part-a.txt", b"123", 8)
+            .is_ok());
+        assert!(core
+            .save_attachment_limited(&doc.id, "part-b.txt", b"12345", 8)
+            .is_err());
+
+        // Archiving for trash keeps attachments; permanent delete removes them.
+        core.archive_document(&doc.id).unwrap();
+        assert!(Path::new(&path).exists());
+        core.delete_document(&doc.id).unwrap();
+        assert!(!Path::new(&path).exists());
+        assert!(!dir.path().join("attachments").join(&doc.id).exists());
     }
 
     #[test]

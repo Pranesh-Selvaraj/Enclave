@@ -439,9 +439,13 @@ engine. The canonical document shape is
   `file` block (`path`, `name`) compatible with the retired editor's file
   node. The card shows a 📎, the file name and path, and **Open** launches the
   system handler through a percent-encoded `file://` URL. Markdown export
-  writes `[name](<path>)` and HTML export writes a sanitized
-  `<div data-file>` link. Attachments stay on this device until sync v4 and
-  the copied files are not removed when the page is deleted yet.
+  writes `[name](<attachments/<page id>/<name>>)` and HTML export writes a
+  sanitized `<div data-file>` link using the same vault-relative path (other
+  absolute paths degrade to their basename) so host directories are not
+  leaked. Total attachment storage is capped at 512 MiB per vault, and
+  permanently deleting a page from Trash removes its attachment folder
+  (archiving keeps it so restore works). Attachment bytes stay on this device
+  until sync v4.
 - **Page links:** typing `[[` inside a paragraph opens a floating page picker
   filtered by page title. **Up/Down** choose, **Enter** or a click inserts
   `[[Title]] ` as one undoable edit with the caret after the link, and **Esc**
@@ -511,9 +515,9 @@ required before desktop can leave the preview state.
 
 The desktop is still missing the native editing-bar gate (real IME coverage,
 screen-reader and keyboard-only acceptance, and a real-UI 2,000-block latency
-pass — automated engine and headless-frame budgets exist), attachment sync and
-cleanup, OS-native menus, background sync notifications, bundled local AI
-inference and table merged cells.
+pass — automated engine and headless-frame budgets exist), attachment sync
+and backup inclusion, OS-native menus, background sync notifications, bundled
+local AI inference and table merged cells.
 List-item mouse hit-testing needs a manual pass
 (#249). The release workflow builds and signs installers, but the tag cut is
 paused until versions, signing secrets and the Apple notarisation setup are in

@@ -233,7 +233,7 @@ fn write_block(node: &ProseMirrorNode, depth: usize, out: &mut String) {
             } else {
                 name.replace(['[', ']'], "")
             };
-            let path = attr_text(node, "path");
+            let path = export_attachment_path(&attr_text(node, "path"));
             out.push('[');
             out.push_str(&name);
             out.push_str("](");
@@ -351,6 +351,34 @@ fn safe_data_image_uri(raw: &str) -> bool {
 
 fn html_attr(node: &ProseMirrorNode, key: &str) -> String {
     attr_text(node, key)
+}
+
+/// Attachment nodes store a host-local absolute path so the app can open the
+/// file, but exports must not leak user directories. Vault-managed paths export
+/// relative to the app data root (`attachments/<doc>/<name>`); any other
+/// absolute path degrades to its basename.
+fn export_attachment_path(path: &str) -> String {
+    let normalized = path.trim().replace('\\', "/");
+    if normalized.is_empty() {
+        return normalized;
+    }
+    if normalized.starts_with("attachments/") {
+        return normalized;
+    }
+    if let Some(index) = normalized.find("/attachments/") {
+        return normalized[index + 1..].to_owned();
+    }
+    let absolute =
+        normalized.starts_with('/') || (normalized.len() >= 2 && normalized.as_bytes()[1] == b':');
+    if absolute {
+        normalized
+            .rsplit('/')
+            .find(|part| !part.is_empty())
+            .unwrap_or("")
+            .to_owned()
+    } else {
+        normalized
+    }
 }
 
 /// Markdown link destination for a local attachment path. Paths with spaces
@@ -569,7 +597,7 @@ fn write_html_block(node: &ProseMirrorNode, out: &mut String) {
             } else {
                 name
             };
-            let path = html_attr(node, "path");
+            let path = export_attachment_path(&html_attr(node, "path"));
             out.push_str("<div data-file=\"\">");
             if let Some(href) = safe_file_href(&path) {
                 out.push_str(&format!("<a href=\"{href}\">📎 {}</a>", html_escape(&name)));
@@ -1646,21 +1674,34 @@ mod tests {
             r#"{"type":"doc","content":[
                 {"type":"file","attrs":{"path":"/vault/attachments/d1/Report Q3.pdf","name":"Report Q3.pdf"}},
                 {"type":"file","attrs":{"path":"javascript:alert(1)","name":"Bad <file>"}},
-                {"type":"file","attrs":{"path":"relative/plain.pdf","name":"Plain"}}
+                {"type":"file","attrs":{"path":"relative/plain.pdf","name":"Plain"}},
+                {"type":"file","attrs":{"path":"C:\\Users\\me\\AppData\\attachments\\d2\\Photo 1.png","name":"Photo 1.png"}},
+                {"type":"file","attrs":{"path":"/private/tmp/secret/note.txt","name":"Note"}}
             ]}"#,
         )
         .expect("file nodes");
         let markdown = to_markdown(&doc);
-        assert!(markdown.contains("[Report Q3.pdf](</vault/attachments/d1/Report Q3.pdf>)"));
+        assert!(markdown.contains("[Report Q3.pdf](<attachments/d1/Report Q3.pdf>)"));
         assert!(markdown.contains("[Plain](relative/plain.pdf)"));
+        assert!(markdown.contains("[Photo 1.png](<attachments/d2/Photo 1.png>)"));
+        assert!(markdown.contains("[Note](note.txt)"));
+        assert!(!markdown.contains("/vault/"), "host paths are not exported");
+        assert!(!markdown.contains("C:\\"));
+        assert!(!markdown.contains("/private/tmp"));
         let html = to_html(&doc, "Files");
         assert!(html.contains(
-            "<div data-file=\"\"><a href=\"/vault/attachments/d1/Report Q3.pdf\">📎 Report Q3.pdf</a></div>"
+            "<div data-file=\"\"><a href=\"attachments/d1/Report Q3.pdf\">📎 Report Q3.pdf</a></div>"
         ));
         assert!(html.contains("<div data-file=\"\">📎 Bad &lt;file&gt;</div>"));
         assert!(
             html.contains("<div data-file=\"\"><a href=\"relative/plain.pdf\">📎 Plain</a></div>")
         );
+        assert!(html.contains(
+            "<div data-file=\"\"><a href=\"attachments/d2/Photo 1.png\">📎 Photo 1.png</a></div>"
+        ));
+        assert!(html.contains("<div data-file=\"\"><a href=\"note.txt\">📎 Note</a></div>"));
+        assert!(!html.contains("/vault/"));
+        assert!(!html.contains("/private/tmp"));
         assert!(!html.contains("javascript:"));
     }
 
