@@ -396,6 +396,9 @@ engine. The canonical document shape is
   `[[Title]]` wikilink into the block, which the backlinks rail resolves;
   **Image** opens the PNG file picker and **File attachment** opens the
   attachment browser.
+- **Code blocks:** the block header shows its language (or **Plain text**);
+  open the menu to pick one of 18 common languages. The choice is one undoable
+  edit and round-trips through Markdown fences and HTML export.
 - **Tables:** click a cell and edit it. **Tab** moves to the next cell and
   **Shift+Tab** to the previous cell, wrapping at the table edges. Cell
   navigation does not mark the note dirty or create undo history. The

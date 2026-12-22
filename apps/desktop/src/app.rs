@@ -1732,6 +1732,15 @@ impl EnclaveApp {
                         false
                     }
                 }
+                EditorAction::SetCodeLanguage { path, language } => {
+                    editor.set_selection(Selection::caret(path, 0));
+                    let next = if language == "plaintext" {
+                        None
+                    } else {
+                        Some(language.as_str())
+                    };
+                    editor.set_code_language(next)
+                }
                 EditorAction::EditBookmark(path) => {
                     if let Some(node) = editor.doc().node(&path) {
                         edit_bookmark = Some((
@@ -7428,6 +7437,15 @@ impl EnclaveApp {
                     self.open_page_request = Some(doc_id);
                     false
                 }
+                EditorAction::SetCodeLanguage { path, language } => {
+                    editor.set_selection(Selection::caret(path, 0));
+                    let next = if language == "plaintext" {
+                        None
+                    } else {
+                        Some(language.as_str())
+                    };
+                    editor.set_code_language(next)
+                }
                 EditorAction::EditBookmark(path) => {
                     if let Some(node) = editor.doc().node(&path) {
                         edit_bookmark = Some((
@@ -9903,6 +9921,10 @@ enum EditorAction {
     CreateLinkedDatabase {
         path: NodePath,
     },
+    SetCodeLanguage {
+        path: NodePath,
+        language: String,
+    },
     Tab {
         path: NodePath,
         backwards: bool,
@@ -10582,6 +10604,28 @@ fn home_rail_ui(
         }
     }
 }
+
+const CODE_LANGUAGES: [&str; 19] = [
+    "plaintext",
+    "rust",
+    "python",
+    "javascript",
+    "typescript",
+    "json",
+    "bash",
+    "sql",
+    "go",
+    "java",
+    "kotlin",
+    "c",
+    "cpp",
+    "csharp",
+    "html",
+    "css",
+    "yaml",
+    "markdown",
+    "toml",
+];
 
 const PAGE_ICONS: [&str; 16] = [
     "📄", "📝", "✅", "💡", "🎯", "📚", "🧠", "🔥", "⭐", "📌", "🗂", "🧭", "☀", "🌱", "🎨", "🔒",
@@ -12887,7 +12931,30 @@ fn render_block(
             ui.add_space(4.0);
         }
         "codeBlock" => {
+            let language = attr_str(node, "language").unwrap_or("");
+            let mut chosen_language: Option<String> = None;
             egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let label = if language.is_empty() {
+                        "Plain text"
+                    } else {
+                        language
+                    };
+                    ui.menu_button(
+                        egui::RichText::new(label).size(10.5).color(ui.muted()),
+                        |ui| {
+                            for option in CODE_LANGUAGES {
+                                let id = if option == "plaintext" { "" } else { option };
+                                if ui.selectable_label(language == id, option).clicked() {
+                                    chosen_language = Some(option.to_owned());
+                                    ui.close();
+                                }
+                            }
+                        },
+                    )
+                    .response
+                    .on_hover_text("Code language");
+                });
                 render_text_block(
                     ui,
                     node,
@@ -12899,6 +12966,12 @@ fn render_block(
                     Some(14.0),
                 );
             });
+            if let Some(language) = chosen_language {
+                actions.push(EditorAction::SetCodeLanguage {
+                    path: path.clone(),
+                    language,
+                });
+            }
             ui.add_space(6.0);
         }
         "bulletList" | "orderedList" | "taskList" => {

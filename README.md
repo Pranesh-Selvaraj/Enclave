@@ -39,7 +39,7 @@
 | **2 native apps** | Rust desktop and Kotlin/Compose Android, sharing one core |
 | **1 encrypted vault** | SQLCipher, AES-256-CBC + HMAC-SHA512, Argon2id key derivation |
 | **0 cloud services** | No account, no telemetry, no Enclave server |
-| **79 core tests · 116 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
+| **79 core tests · 118 desktop tests** | Contract fixtures, crypto, storage, editor, worker and latency tests |
 | **v1 vault · v1 block JSON · v3 sync** | Versioned, fixture-tested, forward-migrated |
 | **12-word recovery** | BIP39 mnemonic; the only copy of the key is yours |
 | **LAN-only** | mDNS discovery, WebSocket transport, XChaCha20-Poly1305 frames |
@@ -121,6 +121,7 @@ Sync carries **documents, blocks and folders**. Full-text indexes, embeddings an
 - Marks: bold, italic, strike, inline code and links.
 - Nested lists, tasks, quotes, callouts, toggles, dividers and fenced code.
 - Tables with headers, cell editing and row/column operations.
+- Code blocks with a language picker; the language round-trips through Markdown fences and HTML export.
 - Embedded PNG images on desktop (up to 2 MB, chosen via slash/insert **Image**, page ⋯ **Insert image…**, page ⋯ **Paste image from clipboard**, or dropped onto the window) stored inline in the encrypted page block so they render offline and sync with the document; other image formats are planned.
 - File attachments on desktop (any file up to 25 MB, via slash/insert **File attachment**, page ⋯ **Attach file…**, or dropped onto the window) copied into the vault's per-page attachments folder and opened with the system app; attachments are local to the device until sync v4.
 - Slash commands, bubble formatting menu, block drag handles and block menu (desktop).
