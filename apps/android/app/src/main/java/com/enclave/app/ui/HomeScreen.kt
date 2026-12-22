@@ -58,6 +58,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
@@ -562,6 +563,7 @@ fun HomeScreen(
                 open = createOpen,
                 onToggle = { createOpen.value = !createOpen.value },
                 templates = templates,
+                default = AppPrefs.createDefault,
                 onCreate = ::create,
                 onNewTemplate = {
                     createOpen.value = false
@@ -1292,12 +1294,14 @@ private fun CreateStack(
     open: androidx.compose.runtime.State<Boolean>,
     onToggle: () -> Unit,
     templates: List<com.enclave.app.editor.UserTemplate>,
+    default: CreateDefault,
     onCreate: (CreateTarget) -> Unit,
     onNewTemplate: () -> Unit,
     onDeleteTemplate: (com.enclave.app.editor.UserTemplate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isOpen = open.value
+    val defaultKind = default.kind
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.End,
@@ -1347,24 +1351,53 @@ private fun CreateStack(
 
         // The glyph pops: the plus shrinks away as the close springs in. No
         // spin — a rotating plus reads as a loading spinner, not a state.
-        FloatingActionButton(
-            onClick = onToggle,
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // The glyph only crossfades: the motion belongs to the stack
-            // growing out of the button, not to the icon itself.
-            AnimatedContent(
-                targetState = isOpen,
-                transitionSpec = {
-                    fadeIn(tween(90)) togetherWith fadeOut(tween(70))
+            // With a default note type chosen, + creates it straight away and
+            // this secondary button keeps the full create stack one tap away.
+            if (!isOpen && defaultKind != null) {
+                SmallFloatingActionButton(
+                    onClick = onToggle,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    Icon(
+                        Icons.Filled.KeyboardArrowUp,
+                        contentDescription = "Choose note type",
+                    )
+                }
+            }
+            FloatingActionButton(
+                onClick = {
+                    if (!isOpen && defaultKind != null) {
+                        onCreate(CreateTarget.Builtin(defaultKind))
+                    } else {
+                        onToggle()
+                    }
                 },
-                label = "create-glyph",
-            ) { isOpen ->
-                Icon(
-                    if (isOpen) Icons.Filled.Close else Icons.Filled.Add,
-                    contentDescription = if (isOpen) "Close create menu" else "New",
-                )
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ) {
+                // The glyph only crossfades: the motion belongs to the stack
+                // growing out of the button, not to the icon itself.
+                AnimatedContent(
+                    targetState = isOpen,
+                    transitionSpec = {
+                        fadeIn(tween(90)) togetherWith fadeOut(tween(70))
+                    },
+                    label = "create-glyph",
+                ) { isOpen ->
+                    Icon(
+                        if (isOpen) Icons.Filled.Close else Icons.Filled.Add,
+                        contentDescription = when {
+                            isOpen -> "Close create menu"
+                            defaultKind != null -> "New ${default.label.lowercase()}"
+                            else -> "New"
+                        },
+                    )
+                }
             }
         }
     }

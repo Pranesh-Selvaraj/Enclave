@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.enclave.app.editor.CreateKind
 
 /** Theme mode preference. */
 enum class ThemeMode(val id: String, val label: String) {
@@ -88,6 +89,21 @@ enum class AuthMode(val id: String, val label: String) {
 }
 
 /**
+ * What the home screen's + button creates by default. [STACK] keeps today's
+ * behaviour (open the full create menu); a concrete kind makes + create that
+ * note directly while a small secondary button still opens the full stack.
+ */
+enum class CreateDefault(val id: String, val label: String, val kind: CreateKind?) {
+    STACK("stack", "Open create menu", null),
+    TEXT("text", "Text", CreateKind.TEXT),
+    CHECKLIST("checklist", "Checklist", CreateKind.CHECKLIST);
+
+    companion object {
+        fun fromId(id: String?): CreateDefault = entries.firstOrNull { it.id == id } ?: STACK
+    }
+}
+
+/**
  * Device-local appearance and unlock preferences. Theme, accent and the
  * PIN/password choice describe *this* screen, so they are not vault data
  * (which would sync them to every device).
@@ -101,6 +117,7 @@ object AppPrefs {
     private const val KEY_TEXT_SIZE = "editor_text_size"
     private const val KEY_PAGE_WIDTH = "editor_page_width"
     private const val KEY_CUSTOM_ACCENT = "custom_accent"
+    private const val KEY_CREATE_DEFAULT = "create_default"
 
     var themeMode by mutableStateOf(ThemeMode.SYSTEM)
         private set
@@ -136,6 +153,9 @@ object AppPrefs {
     var editorWidth by mutableStateOf(EditorWidth.STANDARD)
         private set
 
+    var createDefault by mutableStateOf(CreateDefault.STACK)
+        private set
+
     fun load(context: Context) {
         val prefs = prefs(context)
         themeMode = ThemeMode.fromId(prefs.getString(KEY_THEME, null))
@@ -145,6 +165,7 @@ object AppPrefs {
         autoLock = AutoLock.fromId(prefs.getString(KEY_AUTO_LOCK, null))
         editorTextSize = EditorTextSize.fromId(prefs.getString(KEY_TEXT_SIZE, null))
         editorWidth = EditorWidth.fromId(prefs.getString(KEY_PAGE_WIDTH, null))
+        createDefault = CreateDefault.fromId(prefs.getString(KEY_CREATE_DEFAULT, null))
     }
 
     fun setThemeMode(context: Context, mode: ThemeMode) {
@@ -184,6 +205,11 @@ object AppPrefs {
     fun setEditorWidth(context: Context, value: EditorWidth) {
         editorWidth = value
         prefs(context).edit().putString(KEY_PAGE_WIDTH, value.id).apply()
+    }
+
+    fun setCreateDefault(context: Context, value: CreateDefault) {
+        createDefault = value
+        prefs(context).edit().putString(KEY_CREATE_DEFAULT, value.id).apply()
     }
 
     private fun prefs(context: Context) =
