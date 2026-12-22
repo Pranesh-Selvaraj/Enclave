@@ -153,6 +153,7 @@ fun HomeScreen(
     onOpenNote: (String) -> Unit,
     onOpenSync: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenTrash: () -> Unit,
     onNewTemplate: () -> Unit,
     onLock: () -> Unit,
 ) {
@@ -181,7 +182,6 @@ fun HomeScreen(
     var templateToDelete by remember { mutableStateOf<UserTemplate?>(null) }
     var noteMenuShared by remember { mutableStateOf(false) }
     var iconTarget by remember { mutableStateOf<Document?>(null) }
-    var noteToDelete by remember { mutableStateOf<Document?>(null) }
     // Tiles key their lazy icon load on this, so setting an icon from this
     // screen refreshes the grid without reloading the whole list.
     var helpOpen by remember { mutableStateOf(false) }
@@ -339,10 +339,11 @@ fun HomeScreen(
         }
     }
 
-    fun deleteNote(doc: Document) {
+    fun trashNote(doc: Document) {
         scope.launch {
-            withContext(Dispatchers.IO) { Core.ffi.deleteDocument(doc.id) }
+            withContext(Dispatchers.IO) { runCatching { Core.ffi.archiveDocument(doc.id) } }
             documents = withContext(Dispatchers.IO) { Core.ffi.homeNotes() }
+            NotesCache.documents = documents
             WidgetCacheBridge.requestRefresh()
         }
     }
@@ -409,6 +410,15 @@ fun HomeScreen(
                     onClick = {
                         scope.launch { drawerState.close() }
                         openNewFolder()
+                    },
+                )
+                DrawerRow(
+                    label = "Trash",
+                    icon = Icons.Filled.Delete,
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        onOpenTrash()
                     },
                 )
                 if (folders.isNotEmpty()) {
@@ -627,31 +637,6 @@ fun HomeScreen(
         )
     }
 
-    noteToDelete?.let { doc ->
-        AlertDialog(
-            onDismissRequest = { noteToDelete = null },
-            title = { Text("Delete “${doc.title.ifBlank { "Untitled note" }}”?") },
-            text = {
-                Text(
-                    "Its content is removed from this vault. This cannot be undone.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        noteToDelete = null
-                        deleteNote(doc)
-                    },
-                ) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { noteToDelete = null }) { Text("Cancel") }
-            },
-        )
-    }
 
     iconTarget?.let { doc ->
         EmojiPickerDialog(
@@ -684,7 +669,7 @@ fun HomeScreen(
                 ) { setWidgetSharing(doc, !noteMenuShared) },
                 ActionItem(Icons.Filled.Face, "Set icon") { iconTarget = doc },
                 ActionItem(Icons.Filled.Create, "Make a copy") { duplicate(doc) },
-                ActionItem(Icons.Filled.Delete, "Delete", destructive = true) { noteToDelete = doc },
+                ActionItem(Icons.Filled.Delete, "Move to trash", destructive = true) { trashNote(doc) },
             ),
             onDismiss = { noteMenu = null },
         )

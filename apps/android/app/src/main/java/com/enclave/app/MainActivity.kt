@@ -33,6 +33,7 @@ import com.enclave.app.ui.NotesCache
 import com.enclave.app.ui.SettingsScreen
 import com.enclave.app.ui.TemplateEditorScreen
 import com.enclave.app.ui.SyncScreen
+import com.enclave.app.ui.TrashScreen
 import com.enclave.app.ui.VaultScreen
 import kotlinx.coroutines.launch
 
@@ -43,6 +44,7 @@ sealed interface Screen {
     data class Note(val id: String) : Screen
     data object Sync : Screen
     data object Settings : Screen
+    data object Trash : Screen
     data object TemplateEditor : Screen
 }
 
@@ -187,9 +189,12 @@ class MainActivity : ComponentActivity() {
                         onOpenNote = { screen = Screen.Note(it) },
                         onOpenSync = { screen = Screen.Sync },
                         onOpenSettings = { screen = Screen.Settings },
+                        onOpenTrash = { screen = Screen.Trash },
                         onNewTemplate = { screen = Screen.TemplateEditor },
                         onLock = lock,
                     )
+
+                    Screen.Trash -> TrashScreen(onBack = { screen = Screen.Home })
 
                     Screen.TemplateEditor -> {
                         BackHandler { screen = Screen.Home }
